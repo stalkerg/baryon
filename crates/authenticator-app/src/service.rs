@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use authenticator_domain::{AuthenticatorItem, GeneratedCode, ItemUpdate, NewItem, generate_codes};
-use authenticator_security::{SecretStore, StorageKey, StorageKeyRef, StorageKeySource};
+use authenticator_security::{
+    OfflineVerifier, PasswordKdf, PasswordVerifier, SecretStore, StorageKey, StorageKeyRef,
+    StorageKeySource,
+};
 use authenticator_storage::{ItemRepository, LibsqlItemRepository, StorageError};
 use thiserror::Error;
 use uuid::Uuid;
@@ -31,6 +34,10 @@ pub enum AppError {
     NotUnlocked,
     #[error("service is not waiting for fallback consent")]
     NotWaitingForFallbackConsent,
+    #[error("password error: {0}")]
+    Password(#[from] authenticator_security::password::PasswordError),
+    #[error("storage key ref does not contain a password verifier")]
+    MissingPasswordVerifier,
 }
 
 pub struct LocalAuthenticatorService<S>
@@ -41,6 +48,9 @@ where
     secret_store: S,
     storage_key: Option<StorageKey>,
     startup_status: StartupStatus,
+    password_verifier: PasswordVerifier,
+    failed_unlock_attempts: u8,
+    max_failed_unlock_attempts: u8,
 }
 
 impl<S> LocalAuthenticatorService<S>
@@ -52,11 +62,29 @@ where
         secret_store: S,
         allow_fallback_creation: bool,
     ) -> Result<Self, AppError> {
+        Self::open_with_password_kdf(
+            repository,
+            secret_store,
+            allow_fallback_creation,
+            PasswordKdf::default(),
+        )
+        .await
+    }
+
+    pub async fn open_with_password_kdf(
+        repository: LibsqlItemRepository,
+        secret_store: S,
+        allow_fallback_creation: bool,
+        password_kdf: PasswordKdf,
+    ) -> Result<Self, AppError> {
         let mut service = Self {
             repository,
             secret_store,
             storage_key: None,
             startup_status: StartupStatus::Ready,
+            password_verifier: PasswordVerifier::new(password_kdf),
+            failed_unlock_attempts: 0,
+            max_failed_unlock_attempts: 5,
         };
         service.resolve_storage_key(allow_fallback_creation).await?;
         Ok(service)
@@ -68,6 +96,14 @@ where
 
     pub fn is_ready(&self) -> bool {
         matches!(self.startup_status, StartupStatus::Ready) && self.storage_key.is_some()
+    }
+
+    pub fn failed_unlock_attempts(&self) -> u8 {
+        self.failed_unlock_attempts
+    }
+
+    pub fn max_failed_unlock_attempts(&self) -> u8 {
+        self.max_failed_unlock_attempts
     }
 
     pub fn repository(&self) -> &LibsqlItemRepository {
@@ -87,6 +123,44 @@ where
         self.storage_key = Some(key);
         self.startup_status = StartupStatus::Ready;
         Ok(())
+    }
+
+    pub async fn enable_password_lock(&mut self, password: &str) -> Result<(), AppError> {
+        let old_key = self.storage_key()?.clone();
+        let (new_key, verifier) = self.password_verifier.create(password)?;
+        let key_ref = StorageKeyRef::new_password(verifier.salt, verifier.encrypted_payload);
+        self.repository
+            .rotate_storage_key(&old_key, &new_key, &key_ref)
+            .await?;
+        self.storage_key = Some(new_key);
+        self.startup_status = StartupStatus::Ready;
+        self.failed_unlock_attempts = 0;
+        Ok(())
+    }
+
+    pub async fn unlock_with_password(&mut self, password: &str) -> Result<(), AppError> {
+        let key_ref = self.repository.get_storage_key_ref().await?;
+        if key_ref.source != StorageKeySource::Password {
+            return Err(AppError::NotUnlocked);
+        }
+        let verifier = OfflineVerifier {
+            salt: key_ref.salt,
+            encrypted_payload: key_ref
+                .offline_verifier
+                .ok_or(AppError::MissingPasswordVerifier)?,
+        };
+        match self.password_verifier.verify(password, &verifier) {
+            Ok(key) => {
+                self.storage_key = Some(key);
+                self.startup_status = StartupStatus::Ready;
+                self.failed_unlock_attempts = 0;
+                Ok(())
+            }
+            Err(err) => {
+                self.failed_unlock_attempts = self.failed_unlock_attempts.saturating_add(1);
+                Err(AppError::Password(err))
+            }
+        }
     }
 
     pub async fn add_item(&self, item: NewItem) -> Result<AuthenticatorItem, AppError> {
@@ -284,6 +358,51 @@ mod tests {
         let key_ref = service.repository().get_storage_key_ref().await.unwrap();
         assert_eq!(key_ref.source, StorageKeySource::Fallback);
         assert!(key_ref.unsafe_key.is_some());
+    }
+
+    #[tokio::test]
+    async fn password_lock_rotates_storage_and_requires_unlock() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let mut service = LocalAuthenticatorService::open_with_password_kdf(
+            repo.clone(),
+            store.clone(),
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+        let item = service.add_item(new_item("alice")).await.unwrap();
+        service.enable_password_lock("correct").await.unwrap();
+        assert_eq!(
+            service
+                .repository()
+                .get_storage_key_ref()
+                .await
+                .unwrap()
+                .source,
+            StorageKeySource::Password
+        );
+
+        let mut locked = LocalAuthenticatorService::open_with_password_kdf(
+            repo,
+            store,
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(locked.startup_status(), &StartupStatus::Locked);
+        assert!(matches!(
+            locked.list_items().await,
+            Err(AppError::NotUnlocked)
+        ));
+        assert!(locked.unlock_with_password("wrong").await.is_err());
+        assert_eq!(locked.failed_unlock_attempts(), 1);
+        locked.unlock_with_password("correct").await.unwrap();
+        let restored = locked.list_items().await.unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, item.id);
     }
 
     #[derive(Clone, Copy, Debug)]

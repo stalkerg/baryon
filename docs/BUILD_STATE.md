@@ -62,11 +62,18 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 - Added native clipboard copy on code click through GPUI clipboard APIs.
 - Added explicit fallback warning screen and consent button.
 - Added a temporary native local “Add sample TOTP” action that exercises the real encrypted add/list/delete flow; the full add/edit form remains next.
+
+- Added password-lock service foundation:
+  - Argon2id password-derived storage key;
+  - encrypted offline verifier;
+  - key rotation from current storage key to password-derived key;
+  - locked startup detection for password-keyed storage;
+  - password unlock with failed-attempt accounting.
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
 
 ## Test Coverage Snapshot
 
-- 30 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync crates.
+- 31 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync crates.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, Proton export round trips, encrypted export round trips, backup pruning, and local pending sync operation mapping.
 
 ## Next Actions
@@ -75,7 +82,8 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 2. Add search input UI backed by the already implemented clear-metadata search service.
 3. Add delete confirmation before destructive deletion.
 4. Add Steam entry creation in the UI.
-5. Continue Phase 2 after local UI flows are usable: password app lock, key rotation UI, reset/recovery flow.
+5. Add password unlock / enable-lock UI over the implemented password-lock service.
+6. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
 
 ## Open Decisions / Blockers
 
