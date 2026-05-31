@@ -91,18 +91,22 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - secure native text input masking for password fields;
   - locked startup unlock screen;
   - password-lock enable/change panel that rotates local encrypted storage to a password-derived key.
+- Added local reset/recovery flow:
+  - repository-level transaction that clears local items, remote keys, storage key references, settings, and backup state;
+  - app-service reset that also removes obsolete keyring secrets when applicable and creates a fresh first-run storage key;
+  - automatic destructive local reset after the configured maximum failed password unlock attempts;
+  - explicit two-step GPUI reset confirmation with destructive-data warnings.
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
 
 ## Test Coverage Snapshot
 
-- 35 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
-- Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, Proton export round trips, encrypted export round trips, backup pruning, and local pending sync operation mapping.
+- 37 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
+- Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, backup pruning, and local pending sync operation mapping.
 
 ## Next Actions
 
-1. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
-2. Add automatic encrypted backups and backup pruning UI.
-3. Continue Phase 4 UX completion: countdown ring, settings screen, modal/toast polish, keyboard shortcuts, issuer initials/icons.
+1. Add automatic encrypted backups and backup pruning UI.
+2. Continue Phase 4 UX completion: countdown ring, settings screen, modal/toast polish, keyboard shortcuts, issuer initials/icons.
 
 ## Open Decisions / Blockers
 

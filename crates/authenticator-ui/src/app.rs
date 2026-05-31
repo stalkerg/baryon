@@ -162,6 +162,7 @@ struct RootView {
     export_password: Entity<TextInput>,
     add_form: Option<AddForm>,
     pending_delete: Option<String>,
+    pending_reset: bool,
 }
 
 impl RootView {
@@ -188,6 +189,7 @@ impl RootView {
             export_password,
             add_form: None,
             pending_delete: None,
+            pending_reset: false,
         };
         this.reload_current_items("Native GPUI app is using local libSQL storage".to_string());
         this
@@ -505,6 +507,63 @@ impl RootView {
         cx.notify();
     }
 
+    fn request_local_reset(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_reset = true;
+        self.state.notification =
+            Some("Confirm the destructive local reset before data is removed.".to_string());
+        cx.notify();
+    }
+
+    fn cancel_local_reset(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_reset = false;
+        cx.notify();
+    }
+
+    fn confirm_local_reset(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.service.as_mut() {
+            Ok(service) => match self.runtime.block_on(service.reset_local_data()) {
+                Ok(()) => {
+                    self.pending_reset = false;
+                    self.loaded_items.clear();
+                    self.state.search_query.clear();
+                    self.search_input
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    self.unlock_password
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    self.lock_password
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    self.lock_password_confirmation
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    self.import_password
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    self.export_password
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    self.reload_current_items("Local app data reset".to_string());
+                }
+                Err(err) => {
+                    self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
+                }
+            },
+            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+        }
+        cx.notify();
+    }
+
     fn move_item(&mut self, id: String, direction: MoveDirection, cx: &mut Context<Self>) {
         if !self.state.search_query.trim().is_empty() {
             self.state.notification = Some("Clear search before reordering entries".to_string());
@@ -573,19 +632,29 @@ impl RootView {
                     result,
                     service.failed_unlock_attempts(),
                     service.max_failed_unlock_attempts(),
+                    service.startup_status().clone(),
                 ))
             }
             Err(err) => Err(err.clone()),
         };
 
         match result {
-            Ok((Ok(()), _, _)) => {
+            Ok((Ok(()), _, _, _)) => {
                 self.unlock_password
                     .update(cx, |input, cx| input.set_text("", cx));
                 self.reload_current_items("Storage unlocked".to_string());
             }
-            Ok((Err(err), attempts, max_attempts)) => {
-                self.state = AuthenticatorAppState::new(AppStatus::Locked);
+            Ok((Err(authenticator_app::AppError::TooManyFailedUnlockAttempts), _, _, _)) => {
+                self.unlock_password
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.loaded_items.clear();
+                self.state.search_query.clear();
+                self.reload_current_items(
+                    "Maximum unlock attempts reached; local app data was reset.".to_string(),
+                );
+            }
+            Ok((Err(err), attempts, max_attempts, startup_status)) => {
+                self.state = AuthenticatorAppState::new(AppStatus::from(&startup_status));
                 self.state.notification = Some(format!(
                     "Unlock failed: {err}. Attempts: {attempts}/{max_attempts}"
                 ));
@@ -832,6 +901,9 @@ impl RootView {
 impl Render for RootView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        let reset_panel = self
+            .pending_reset
+            .then(|| reset_confirmation(theme, cx).into_any_element());
         let content: AnyElement = match &self.state.status {
             AppStatus::NeedsFallbackConsent { reason } => {
                 fallback_consent(theme, reason.clone(), cx).into_any_element()
@@ -885,6 +957,7 @@ impl Render for RootView {
             .gap_4()
             .child(header(theme, self.status_label()))
             .child(content)
+            .children(reset_panel)
             .children(self.state.notification.iter().map(|message| {
                 div()
                     .rounded_md()
@@ -1051,10 +1124,19 @@ fn unlock_panel(
                 .text_color(theme.danger)
                 .child(format!("Failed attempts: {failed_attempts}/{max_attempts}"))
         }))
-        .child(primary_button(
-            "Unlock",
-            cx.listener(RootView::unlock_with_password),
-        ))
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(primary_button(
+                    "Unlock",
+                    cx.listener(RootView::unlock_with_password),
+                ))
+                .child(danger_button(
+                    "Reset local data",
+                    cx.listener(RootView::request_local_reset),
+                )),
+        )
 }
 
 fn security_panel(
@@ -1095,6 +1177,10 @@ fn security_panel(
                 .child(primary_button(
                     "Set password lock",
                     cx.listener(RootView::enable_password_lock),
+                ))
+                .child(danger_button(
+                    "Reset local data",
+                    cx.listener(RootView::request_local_reset),
                 )),
         )
 }
@@ -1240,6 +1326,38 @@ fn delete_confirmation(theme: Theme, id: String, cx: &mut Context<RootView>) -> 
                 .child(secondary_button(
                     "Cancel",
                     cx.listener(RootView::cancel_delete),
+                )),
+        )
+}
+
+fn reset_confirmation(theme: Theme, cx: &mut Context<RootView>) -> impl IntoElement {
+    div()
+        .rounded_md()
+        .bg(theme.panel)
+        .border_1()
+        .border_color(theme.danger)
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(div().text_xl().child("Reset local app data?"))
+        .child("This permanently removes local authenticator entries, storage keys, settings, and backup state from this device.")
+        .child(
+            div()
+                .text_color(theme.danger)
+                .child("Only continue if you have an external backup or accept losing the local data."),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(danger_button(
+                    "Confirm reset",
+                    cx.listener(RootView::confirm_local_reset),
+                ))
+                .child(secondary_button(
+                    "Cancel",
+                    cx.listener(RootView::cancel_local_reset),
                 )),
         )
 }

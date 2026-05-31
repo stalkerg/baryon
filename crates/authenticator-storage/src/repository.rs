@@ -45,6 +45,7 @@ pub trait ItemRepository {
     async fn delete_item(&self, id: &str) -> Result<(), StorageError>;
     async fn reorder_items(&self, ordered_ids: &[String]) -> Result<(), StorageError>;
     async fn max_order(&self) -> Result<Option<f64>, StorageError>;
+    async fn reset_local_data(&self) -> Result<(), StorageError>;
 }
 
 #[derive(Clone)]
@@ -302,6 +303,17 @@ impl ItemRepository for LibsqlItemRepository {
         let row = rows.next().await?.expect("aggregate query returns a row");
         Ok(row.get(0)?)
     }
+
+    async fn reset_local_data(&self) -> Result<(), StorageError> {
+        let tx = self.conn.transaction().await?;
+        tx.execute("DELETE FROM items", ()).await?;
+        tx.execute("DELETE FROM remote_keys", ()).await?;
+        tx.execute("DELETE FROM storage_key_ref", ()).await?;
+        tx.execute("DELETE FROM settings", ()).await?;
+        tx.execute("DELETE FROM backup_state", ()).await?;
+        tx.commit().await?;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -461,5 +473,24 @@ mod tests {
         let restored = repo.get_item(&item.id, &new_key).await.unwrap();
         assert_eq!(restored.secret, item.secret);
         assert_eq!(repo.get_storage_key_ref().await.unwrap(), new_ref);
+    }
+
+    #[tokio::test]
+    async fn reset_local_data_removes_items_and_storage_key_ref() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let key = StorageKey::generate();
+        let item = new_test_item(1.0);
+        repo.upsert_item(&item, &key).await.unwrap();
+        repo.put_storage_key_ref(&StorageKeyRef::new_fallback(&key))
+            .await
+            .unwrap();
+
+        repo.reset_local_data().await.unwrap();
+
+        assert!(repo.list_items(&key).await.unwrap().is_empty());
+        assert!(matches!(
+            repo.get_storage_key_ref().await,
+            Err(StorageError::StorageKeyRefNotFound)
+        ));
     }
 }

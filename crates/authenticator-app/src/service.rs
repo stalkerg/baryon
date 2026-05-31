@@ -43,6 +43,8 @@ pub enum AppError {
     MissingPasswordVerifier,
     #[error("import/export error: {0}")]
     ImportExport(#[from] authenticator_import::ImportError),
+    #[error("maximum unlock attempts reached; local app data was reset")]
+    TooManyFailedUnlockAttempts,
 }
 
 pub struct LocalAuthenticatorService<S>
@@ -163,9 +165,26 @@ where
             }
             Err(err) => {
                 self.failed_unlock_attempts = self.failed_unlock_attempts.saturating_add(1);
-                Err(AppError::Password(err))
+                if self.failed_unlock_attempts >= self.max_failed_unlock_attempts {
+                    self.reset_local_data().await?;
+                    Err(AppError::TooManyFailedUnlockAttempts)
+                } else {
+                    Err(AppError::Password(err))
+                }
             }
         }
+    }
+
+    pub async fn reset_local_data(&mut self) -> Result<(), AppError> {
+        if let Ok(key_ref) = self.repository.get_storage_key_ref().await {
+            self.delete_keyring_secret_if_needed(&key_ref)?;
+        }
+        self.repository.reset_local_data().await?;
+        self.storage_key = None;
+        self.startup_status = StartupStatus::Ready;
+        self.failed_unlock_attempts = 0;
+        self.create_first_run_key(false).await?;
+        Ok(())
     }
 
     pub async fn add_item(&self, item: NewItem) -> Result<AuthenticatorItem, AppError> {
@@ -325,6 +344,22 @@ where
 
     fn storage_key(&self) -> Result<&StorageKey, AppError> {
         self.storage_key.as_ref().ok_or(AppError::NotUnlocked)
+    }
+
+    fn delete_keyring_secret_if_needed(&self, key_ref: &StorageKeyRef) -> Result<(), AppError> {
+        if key_ref.source != StorageKeySource::Keyring {
+            return Ok(());
+        }
+        let key_id = key_ref
+            .adapter_key_id
+            .as_ref()
+            .ok_or(AppError::MissingAdapterKeyId)?;
+        match self.secret_store.delete_secret(key_id) {
+            Ok(()) | Err(authenticator_security::keyring_store::SecretStoreError::NotFound) => {
+                Ok(())
+            }
+            Err(err) => Err(AppError::SecretStore(err)),
+        }
     }
 }
 
@@ -497,6 +532,40 @@ mod tests {
         let restored = locked.list_items().await.unwrap();
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].id, item.id);
+    }
+
+    #[tokio::test]
+    async fn too_many_failed_unlock_attempts_reset_local_data() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let mut service = LocalAuthenticatorService::open_with_password_kdf(
+            repo.clone(),
+            store,
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+        service.max_failed_unlock_attempts = 2;
+        service.add_item(new_item("alice")).await.unwrap();
+        service.enable_password_lock("correct").await.unwrap();
+
+        let mut locked = LocalAuthenticatorService::open_with_password_kdf(
+            repo,
+            MemorySecretStore::default(),
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+        locked.max_failed_unlock_attempts = 2;
+        assert!(locked.unlock_with_password("wrong").await.is_err());
+        assert!(matches!(
+            locked.unlock_with_password("wrong").await,
+            Err(AppError::TooManyFailedUnlockAttempts)
+        ));
+        assert_eq!(locked.startup_status(), &StartupStatus::Ready);
+        assert!(locked.list_items().await.unwrap().is_empty());
     }
 
     #[derive(Clone, Copy, Debug)]
