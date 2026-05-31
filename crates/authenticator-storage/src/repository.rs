@@ -115,6 +115,41 @@ impl LibsqlItemRepository {
         })
     }
 
+    pub async fn put_backup_state(&self, key: &str, value: &str) -> Result<(), StorageError> {
+        self.conn
+            .execute(
+                "INSERT INTO backup_state (key, value) VALUES (?1, ?2) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key.to_string(), value.to_string()],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn get_backup_state(&self, key: &str) -> Result<Option<String>, StorageError> {
+        let mut rows = self
+            .conn
+            .query(
+                "SELECT value FROM backup_state WHERE key = ?1",
+                params![key.to_string()],
+            )
+            .await?;
+        Ok(match rows.next().await? {
+            Some(row) => Some(row.get(0)?),
+            None => None,
+        })
+    }
+
+    pub async fn delete_backup_state(&self, key: &str) -> Result<(), StorageError> {
+        self.conn
+            .execute(
+                "DELETE FROM backup_state WHERE key = ?1",
+                params![key.to_string()],
+            )
+            .await?;
+        Ok(())
+    }
+
     pub async fn rotate_storage_key(
         &self,
         old_key: &StorageKey,
@@ -492,5 +527,21 @@ mod tests {
             repo.get_storage_key_ref().await,
             Err(StorageError::StorageKeyRefNotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn backup_state_round_trip() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+
+        assert_eq!(repo.get_backup_state("directory").await.unwrap(), None);
+        repo.put_backup_state("directory", "/home/alice/backups")
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.get_backup_state("directory").await.unwrap().as_deref(),
+            Some("/home/alice/backups")
+        );
+        repo.delete_backup_state("directory").await.unwrap();
+        assert_eq!(repo.get_backup_state("directory").await.unwrap(), None);
     }
 }

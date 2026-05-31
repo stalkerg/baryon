@@ -607,6 +607,8 @@ dependencies = [
  "authenticator-import",
  "authenticator-security",
  "authenticator-storage",
+ "base64",
+ "chrono",
  "thiserror 2.0.18",
  "tokio",
  "uuid",

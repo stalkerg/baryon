@@ -81,6 +81,14 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - optional secure import/export password fields;
   - import result notification and real encrypted storage persistence;
   - Proton JSON export with optional password encryption.
+- Added automatic encrypted backup support:
+  - backup configuration persisted in libSQL `backup_state`;
+  - backup password encrypted with the storage key using the `authenticator;backup-password` domain tag;
+  - backup directory validation keeps configured folders inside the user's home directory and rejects symlink paths;
+  - daily encrypted backup writer uses Proton password-protected export format;
+  - retention pruning keeps the latest five daily backup files and ignores unrelated files;
+  - GPUI backup panel selects folders through native portals, enables backups, and can run a backup immediately;
+  - configured backups run automatically after local add/edit/delete/reorder/import changes.
 - Added password-lock service foundation:
   - Argon2id password-derived storage key;
   - encrypted offline verifier;
@@ -100,13 +108,13 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 
 ## Test Coverage Snapshot
 
-- 37 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
-- Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, backup pruning, and local pending sync operation mapping.
+- 39 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
+- Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, and local pending sync operation mapping.
 
 ## Next Actions
 
-1. Add automatic encrypted backups and backup pruning UI.
-2. Continue Phase 4 UX completion: countdown ring, settings screen, modal/toast polish, keyboard shortcuts, issuer initials/icons.
+1. Continue Phase 4 UX completion: countdown ring, settings screen, modal/toast polish, keyboard shortcuts, issuer initials/icons.
+2. Begin Phase 6 Flatpak packaging metadata and documentation for `cargo run`/Flatpak usage.
 
 ## Open Decisions / Blockers
 

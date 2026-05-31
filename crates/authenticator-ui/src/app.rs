@@ -82,10 +82,16 @@ fn default_dialog_dir() -> PathBuf {
     UserDirs::new()
         .and_then(|dirs| {
             dirs.document_dir()
-                .or_else(|| dirs.home_dir().into())
+                .or(Some(dirs.home_dir()))
                 .map(|path| path.to_path_buf())
         })
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn user_home_dir() -> Result<PathBuf, String> {
+    UserDirs::new()
+        .map(|dirs| dirs.home_dir().to_path_buf())
+        .ok_or_else(|| "could not determine user home directory".to_string())
 }
 
 fn display_file_name(path: &std::path::Path) -> String {
@@ -160,6 +166,8 @@ struct RootView {
     import_provider: ImportProvider,
     import_password: Entity<TextInput>,
     export_password: Entity<TextInput>,
+    backup_password: Entity<TextInput>,
+    backup_directory: Option<PathBuf>,
     add_form: Option<AddForm>,
     pending_delete: Option<String>,
     pending_reset: bool,
@@ -174,6 +182,17 @@ impl RootView {
             cx.new(|cx| TextInput::new_secure("Confirm new password", cx));
         let import_password = cx.new(|cx| TextInput::new_secure("Import password", cx));
         let export_password = cx.new(|cx| TextInput::new_secure("Optional export password", cx));
+        let backup_password = cx.new(|cx| TextInput::new_secure("Backup password", cx));
+        let backup_directory = service
+            .as_ref()
+            .ok()
+            .filter(|service| service.is_ready())
+            .and_then(|service| {
+                runtime
+                    .block_on(service.configured_backup_directory())
+                    .ok()
+                    .flatten()
+            });
         let mut this = Self {
             runtime,
             service,
@@ -187,6 +206,8 @@ impl RootView {
             import_provider: ImportProvider::ProtonAuthenticatorJson,
             import_password,
             export_password,
+            backup_password,
+            backup_directory,
             add_form: None,
             pending_delete: None,
             pending_reset: false,
@@ -240,6 +261,33 @@ impl RootView {
                 self.state = AuthenticatorAppState::new(AppStatus::from(service.startup_status()))
             }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+        }
+    }
+
+    fn reload_after_local_change(&mut self, notification: String) {
+        let notification = self.backup_notification(notification);
+        self.reload_current_items(notification);
+    }
+
+    fn backup_notification(&mut self, notification: String) -> String {
+        match self.service.as_ref() {
+            Ok(service) if service.is_ready() => {
+                match self.runtime.block_on(service.run_configured_backup()) {
+                    Ok(Some(summary)) => {
+                        if summary.pruned.is_empty() {
+                            format!("{notification}; encrypted backup updated.")
+                        } else {
+                            format!(
+                                "{notification}; encrypted backup updated and pruned {} old backups.",
+                                summary.pruned.len()
+                            )
+                        }
+                    }
+                    Ok(None) => notification,
+                    Err(err) => format!("{notification}; automatic backup failed: {err}"),
+                }
+            }
+            _ => notification,
         }
     }
 
@@ -455,7 +503,7 @@ impl RootView {
                 match result {
                     Ok(_) => {
                         self.add_form = None;
-                        self.reload_current_items("Saved local entry".to_string());
+                        self.reload_after_local_change("Saved local entry".to_string());
                     }
                     Err(err) => {
                         if let Some(form) = self.add_form.as_mut() {
@@ -494,7 +542,7 @@ impl RootView {
                 match self.runtime.block_on(service.delete_item(&id)) {
                     Ok(()) => {
                         self.pending_delete = None;
-                        self.reload_current_items("Deleted local entry".to_string());
+                        self.reload_after_local_change("Deleted local entry".to_string());
                     }
                     Err(err) => {
                         self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
@@ -595,7 +643,7 @@ impl RootView {
                 });
 
                 match result {
-                    Ok(true) => self.reload_current_items("Entries reordered".to_string()),
+                    Ok(true) => self.reload_after_local_change("Entries reordered".to_string()),
                     Ok(false) => {
                         self.state.notification = Some("Entry is already at that edge".to_string())
                     }
@@ -788,7 +836,7 @@ impl RootView {
                             let imported = summary.imported.len();
                             self.import_password
                                 .update(cx, |input, cx| input.set_text("", cx));
-                            self.reload_current_items(format!(
+                            self.reload_after_local_change(format!(
                                 "Imported {imported} entries from {}. Skipped {skipped}.",
                                 display_file_name(&path)
                             ));
@@ -881,6 +929,141 @@ impl RootView {
         cx.notify();
     }
 
+    fn choose_backup_directory(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Use folder".into()),
+        });
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = receiver.await;
+                let _ = cx.update(|_, cx| {
+                    let _ = view.update(cx, |view, cx| match result {
+                        Ok(Ok(Some(paths))) => {
+                            if let Some(path) = paths.into_iter().next() {
+                                view.backup_directory = Some(path);
+                                view.state.notification =
+                                    Some("Backup directory selected".to_string());
+                                cx.notify();
+                            }
+                        }
+                        Ok(Ok(None)) => {
+                            view.state.notification =
+                                Some("Backup directory selection cancelled".to_string());
+                            cx.notify();
+                        }
+                        Ok(Err(err)) => {
+                            view.state =
+                                AuthenticatorAppState::new(AppStatus::Error(err.to_string()));
+                            cx.notify();
+                        }
+                        Err(_) => {
+                            view.state = AuthenticatorAppState::new(AppStatus::Error(
+                                "Backup directory dialog channel closed".to_string(),
+                            ));
+                            cx.notify();
+                        }
+                    });
+                });
+            })
+            .detach();
+    }
+
+    fn configure_automatic_backup(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(directory) = self.backup_directory.clone() else {
+            self.state.notification = Some("Choose a backup directory first".to_string());
+            cx.notify();
+            return;
+        };
+        let password = self.backup_password.read(cx).text();
+        if password.is_empty() {
+            self.state.notification =
+                Some("Enter a backup password before enabling automatic backups".to_string());
+            cx.notify();
+            return;
+        }
+        let home_dir = match user_home_dir() {
+            Ok(path) => path,
+            Err(err) => {
+                self.state = AuthenticatorAppState::new(AppStatus::Error(err));
+                cx.notify();
+                return;
+            }
+        };
+
+        match self.service.as_ref() {
+            Ok(service) if service.is_ready() => {
+                match self
+                    .runtime
+                    .block_on(service.configure_automatic_backup(&directory, &password, &home_dir))
+                {
+                    Ok(()) => {
+                        self.backup_directory = self
+                            .runtime
+                            .block_on(service.configured_backup_directory())
+                            .ok()
+                            .flatten();
+                        self.backup_password
+                            .update(cx, |input, cx| input.set_text("", cx));
+                        self.state.notification = Some(self.backup_notification(
+                            "Automatic encrypted backup configured".to_string(),
+                        ));
+                    }
+                    Err(err) => {
+                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
+                    }
+                }
+            }
+            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+        }
+        cx.notify();
+    }
+
+    fn run_backup_now(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.service.as_ref() {
+            Ok(service) if service.is_ready() => {
+                match self.runtime.block_on(service.run_configured_backup()) {
+                    Ok(Some(summary)) => {
+                        self.state.notification = Some(format!(
+                            "Encrypted backup written to {}. Pruned {} old backups.",
+                            display_file_name(&summary.path),
+                            summary.pruned.len()
+                        ));
+                    }
+                    Ok(None) => {
+                        self.state.notification =
+                            Some("Automatic encrypted backup is not configured".to_string())
+                    }
+                    Err(err) => {
+                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
+                    }
+                }
+            }
+            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+        }
+        cx.notify();
+    }
+
     fn copied_code(&mut self, cx: &mut Context<Self>) {
         self.state.notification = Some("Code copied to clipboard".to_string());
         cx.notify();
@@ -940,6 +1123,8 @@ impl Render for RootView {
                 self.import_provider,
                 self.import_password.clone(),
                 self.export_password.clone(),
+                self.backup_password.clone(),
+                self.backup_directory.clone(),
                 self.add_form.as_ref(),
                 self.pending_delete.as_ref(),
                 cx,
@@ -1009,6 +1194,8 @@ fn main_content(
     import_provider: ImportProvider,
     import_password: Entity<TextInput>,
     export_password: Entity<TextInput>,
+    backup_password: Entity<TextInput>,
+    backup_directory: Option<PathBuf>,
     add_form: Option<&AddForm>,
     pending_delete: Option<&String>,
     cx: &mut Context<RootView>,
@@ -1083,6 +1270,7 @@ fn main_content(
             export_password,
             cx,
         ))
+        .child(backup_panel(theme, backup_password, backup_directory, cx))
         .children(add_panel)
         .children(delete_panel)
         .when(state.items.is_empty(), |this| {
@@ -1237,6 +1425,55 @@ fn import_export_panel(
                 .child(primary_button(
                     "Export Proton JSON",
                     cx.listener(RootView::choose_export_path),
+                )),
+        )
+}
+
+fn backup_panel(
+    theme: Theme,
+    backup_password: Entity<TextInput>,
+    backup_directory: Option<PathBuf>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let directory_label = backup_directory
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "No backup directory selected".to_string());
+    div()
+        .rounded_md()
+        .bg(theme.panel)
+        .border_1()
+        .border_color(theme.border)
+        .p(px(14.0))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(div().text_xl().child("Encrypted backups"))
+        .child(div().text_color(theme.muted_text).child(
+            "Configured backups are encrypted, stored only in a user-selected home directory folder, and pruned to the latest five daily files.",
+        ))
+        .child(div().text_color(theme.muted_text).child(directory_label))
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(secondary_button(
+                    "Choose folder",
+                    cx.listener(RootView::choose_backup_directory),
+                ))
+                .child(div().w(px(300.0)).child(labeled_input(
+                    theme,
+                    "Backup password",
+                    backup_password,
+                )))
+                .child(primary_button(
+                    "Enable automatic backups",
+                    cx.listener(RootView::configure_automatic_backup),
+                ))
+                .child(secondary_button(
+                    "Back up now",
+                    cx.listener(RootView::run_backup_now),
                 )),
         )
 }

@@ -2,15 +2,23 @@
 
 use authenticator_domain::{AuthenticatorItem, GeneratedCode, ItemUpdate, NewItem, generate_codes};
 use authenticator_import::{
-    ImportProvider, ImportSummary, export_items, export_items_with_password, import_items,
+    ImportProvider, ImportSummary, automatic_backup_file_name, export_items,
+    export_items_with_password, import_items, plan_backup_pruning,
 };
 use authenticator_security::{
-    OfflineVerifier, PasswordKdf, PasswordVerifier, SecretStore, StorageKey, StorageKeyRef,
-    StorageKeySource,
+    CipherTag, OfflineVerifier, PasswordKdf, PasswordVerifier, SecretStore, StorageKey,
+    StorageKeyRef, StorageKeySource, decrypt, encrypt,
 };
 use authenticator_storage::{ItemRepository, LibsqlItemRepository, StorageError};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use chrono::{Local, NaiveDate};
+use std::fs;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 use uuid::Uuid;
+
+const BACKUP_DIRECTORY_KEY: &str = "directory";
+const BACKUP_PASSWORD_KEY: &str = "password";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StartupStatus {
@@ -39,12 +47,30 @@ pub enum AppError {
     NotWaitingForFallbackConsent,
     #[error("password error: {0}")]
     Password(#[from] authenticator_security::password::PasswordError),
+    #[error("crypto error: {0}")]
+    Crypto(#[from] authenticator_security::crypto::CryptoError),
     #[error("storage key ref does not contain a password verifier")]
     MissingPasswordVerifier,
     #[error("import/export error: {0}")]
     ImportExport(#[from] authenticator_import::ImportError),
     #[error("maximum unlock attempts reached; local app data was reset")]
     TooManyFailedUnlockAttempts,
+    #[error("filesystem error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("backup directory must stay inside the user's home directory")]
+    BackupDirectoryOutsideHome,
+    #[error("backup path must not be a symlink")]
+    BackupPathSymlink,
+    #[error("automatic backup is not configured")]
+    BackupNotConfigured,
+    #[error("backup state is corrupted: {0}")]
+    CorruptBackupState(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BackupWriteSummary {
+    pub path: PathBuf,
+    pub pruned: Vec<PathBuf>,
 }
 
 pub struct LocalAuthenticatorService<S>
@@ -266,6 +292,85 @@ where
         self.export_to_proton_json(Some(password)).await
     }
 
+    pub async fn configure_automatic_backup(
+        &self,
+        directory: &Path,
+        password: &str,
+        home_dir: &Path,
+    ) -> Result<(), AppError> {
+        let key = self.storage_key()?;
+        let directory = validate_backup_directory(directory, home_dir)?;
+        let encrypted_password = encrypt(password.as_bytes(), key, CipherTag::BackupPassword)?;
+        self.repository
+            .put_backup_state(BACKUP_DIRECTORY_KEY, &directory.display().to_string())
+            .await?;
+        self.repository
+            .put_backup_state(BACKUP_PASSWORD_KEY, &BASE64.encode(encrypted_password))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn configured_backup_directory(&self) -> Result<Option<PathBuf>, AppError> {
+        Ok(self
+            .repository
+            .get_backup_state(BACKUP_DIRECTORY_KEY)
+            .await?
+            .map(PathBuf::from))
+    }
+
+    pub async fn run_configured_backup(&self) -> Result<Option<BackupWriteSummary>, AppError> {
+        let Some(directory) = self.configured_backup_directory().await? else {
+            return Ok(None);
+        };
+        let Some(encoded_password) = self
+            .repository
+            .get_backup_state(BACKUP_PASSWORD_KEY)
+            .await?
+        else {
+            return Err(AppError::BackupNotConfigured);
+        };
+        let key = self.storage_key()?;
+        let encrypted_password = BASE64
+            .decode(encoded_password.as_bytes())
+            .map_err(|err| AppError::CorruptBackupState(err.to_string()))?;
+        let password = decrypt(&encrypted_password, key, CipherTag::BackupPassword)?;
+        let password = String::from_utf8(password)
+            .map_err(|err| AppError::CorruptBackupState(err.to_string()))?;
+        self.write_encrypted_backup_for_date(&directory, &password, Local::now().date_naive())
+            .await
+            .map(Some)
+    }
+
+    pub async fn write_encrypted_backup_for_date(
+        &self,
+        directory: &Path,
+        password: &str,
+        date: NaiveDate,
+    ) -> Result<BackupWriteSummary, AppError> {
+        reject_symlink(directory)?;
+        let file_name = automatic_backup_file_name(date);
+        let path = directory.join(file_name);
+        if path.exists() {
+            reject_symlink(&path)?;
+        }
+        let json = self.encrypted_backup_json(password).await?;
+        fs::write(&path, json.as_bytes())?;
+
+        let paths = fs::read_dir(directory)?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .collect::<Vec<_>>();
+        let plan = plan_backup_pruning(paths);
+        let mut pruned = Vec::new();
+        for candidate in plan.prune {
+            if candidate.path.symlink_metadata()?.file_type().is_symlink() {
+                continue;
+            }
+            fs::remove_file(&candidate.path)?;
+            pruned.push(candidate.path);
+        }
+        Ok(BackupWriteSummary { path, pruned })
+    }
+
     pub fn generate_codes_for_items(
         &self,
         items: &[AuthenticatorItem],
@@ -361,6 +466,23 @@ where
             Err(err) => Err(AppError::SecretStore(err)),
         }
     }
+}
+
+fn validate_backup_directory(directory: &Path, home_dir: &Path) -> Result<PathBuf, AppError> {
+    reject_symlink(directory)?;
+    let directory = directory.canonicalize()?;
+    let home_dir = home_dir.canonicalize()?;
+    if !directory.starts_with(home_dir) {
+        return Err(AppError::BackupDirectoryOutsideHome);
+    }
+    Ok(directory)
+}
+
+fn reject_symlink(path: &Path) -> Result<(), AppError> {
+    if path.symlink_metadata()?.file_type().is_symlink() {
+        return Err(AppError::BackupPathSymlink);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -566,6 +688,56 @@ mod tests {
         ));
         assert_eq!(locked.startup_status(), &StartupStatus::Ready);
         assert!(locked.list_items().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn encrypted_backup_configuration_writes_and_prunes_backups() {
+        let home_dir =
+            std::env::temp_dir().join(format!("proton-authenticator-gpui-{}", Uuid::new_v4()));
+        let backup_dir = home_dir.join("backups");
+        std::fs::create_dir_all(&backup_dir).unwrap();
+
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let service = LocalAuthenticatorService::open(repo, store, false)
+            .await
+            .unwrap();
+        service.add_item(new_item("alice")).await.unwrap();
+        service
+            .configure_automatic_backup(&backup_dir, "backup-password", &home_dir)
+            .await
+            .unwrap();
+
+        let stored_password = service
+            .repository()
+            .get_backup_state(BACKUP_PASSWORD_KEY)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!stored_password.contains("backup-password"));
+
+        for day in 1..=7 {
+            let path = backup_dir.join(automatic_backup_file_name(
+                NaiveDate::from_ymd_opt(2026, 6, day).unwrap(),
+            ));
+            std::fs::write(path, b"old").unwrap();
+        }
+
+        let summary = service
+            .write_encrypted_backup_for_date(
+                &backup_dir,
+                "backup-password",
+                NaiveDate::from_ymd_opt(2026, 6, 8).unwrap(),
+            )
+            .await
+            .unwrap();
+        let backup = std::fs::read_to_string(&summary.path).unwrap();
+        assert!(!backup.contains("JBSWY3DPEHPK3PXP"));
+        assert_eq!(summary.pruned.len(), 3);
+
+        let remaining_backup_count = std::fs::read_dir(&backup_dir).unwrap().count();
+        assert_eq!(remaining_backup_count, 5);
+        std::fs::remove_dir_all(home_dir).unwrap();
     }
 
     #[derive(Clone, Copy, Debug)]
