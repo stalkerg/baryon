@@ -161,6 +161,10 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - local GPUI move-up/move-down still updates encrypted local ordering first;
   - when a Proton session is available, the app derives the moved remote entry and nearest previous synced entry and calls the Authenticator reorder API asynchronously;
   - unsynced local entries are skipped when deriving the remote `AfterID`, because the server can only order remote entries.
+- Updated development Flatpak packaging for the native sync direction:
+  - runtime network access is now declared because Proton Sync uses the native Rust API client;
+  - sibling path sources now include the full `proton-pass-common` tree and `proton-sdk-rs2`, matching Cargo path dependencies;
+  - `docs/RUNNING.md` documents the required sibling checkout layout and runtime network requirement.
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
 
 ## Test Coverage Snapshot

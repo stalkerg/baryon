@@ -25,12 +25,13 @@ The current supported package target is Flatpak. The development manifest is:
 packaging/flatpak/com.proton.AuthenticatorGPUI.yml
 ```
 
-It expects this checkout to live next to `proton-pass-common`, because the app deliberately reuses the shared Proton Rust authenticator core through the sibling path dependency:
+It expects this checkout to live next to `proton-pass-common` and `proton-sdk-rs2`, because the app deliberately reuses the shared Proton Rust authenticator core and native Proton session SDK through sibling path dependencies:
 
 ```text
 proton/
   proton-authenticator-gpui/
-  proton-pass-common/proton-authenticator/
+  proton-pass-common/
+  proton-sdk-rs2/
 ```
 
 Build locally with:
@@ -49,6 +50,7 @@ flatpak-builder --run build-dir packaging/flatpak/com.proton.AuthenticatorGPUI.y
 
 The Flatpak runtime sandbox is intentionally small:
 
+- network access for Proton Sync;
 - Wayland with fallback X11;
 - GPU/DRI access for native GPUI rendering;
 - Secret Service D-Bus access for the Linux keyring;
@@ -58,6 +60,6 @@ The app does not request broad filesystem access. File access is user-driven thr
 
 ### Release packaging note
 
-The development manifest grants build-time network access so Cargo can fetch crates. Runtime network access is not granted.
+The development manifest grants build-time network access so Cargo can fetch crates. Runtime network access is required for Proton Sync.
 
-For a fully offline/reproducible release build, generate Flatpak Cargo sources from `Cargo.lock` and remove the build-time network permission from the manifest.
+For a fully offline/reproducible release build, generate Flatpak Cargo sources from `Cargo.lock` and remove the build-time network permission from the manifest. Do not remove runtime network access while Proton Sync is enabled.

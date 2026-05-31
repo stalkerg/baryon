@@ -5,6 +5,8 @@ runtime-version: '24.08'
 sdk: org.freedesktop.Sdk
 command: proton-authenticator-gpui
 finish-args:
+  # Proton Sync uses the native Rust API client.
+  - --share=network
   # GPUI renders natively through the desktop graphics stack.
   - --share=ipc
   - --socket=wayland
@@ -18,9 +20,10 @@ modules:
   - name: proton-authenticator-gpui
     buildsystem: simple
     build-options:
-      # Runtime network access is intentionally not granted. Build-time network is used by
-      # this development manifest so Cargo can fetch crates. Release packaging should replace
-      # this with generated cargo-sources.json for fully offline/reproducible Flatpak builds.
+      # Build-time network is used by this development manifest so Cargo can fetch crates.
+      # Release packaging should replace this with generated cargo-sources.json for fully
+      # offline/reproducible Flatpak builds. Runtime network access remains required for
+      # Proton Sync.
       build-args:
         - --share=network
       env:
@@ -30,11 +33,15 @@ modules:
       - type: dir
         path: ../..
         dest: proton-authenticator-gpui
-      # The app intentionally reuses Proton's shared Rust authenticator core through a sibling
-      # path dependency. Keep it as a separate source so the Cargo path remains DRY and native.
+      # The app intentionally reuses Proton's shared Rust authenticator core and SDK through
+      # sibling path dependencies. Keep them as separate sources so the Cargo paths remain DRY
+      # and native.
       - type: dir
-        path: ../../../proton-pass-common/proton-authenticator
-        dest: proton-pass-common/proton-authenticator
+        path: ../../../proton-pass-common
+        dest: proton-pass-common
+      - type: dir
+        path: ../../../proton-sdk-rs2
+        dest: proton-sdk-rs2
       - type: file
         path: com.proton.AuthenticatorGPUI.desktop
       - type: file
