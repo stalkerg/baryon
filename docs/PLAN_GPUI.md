@@ -611,6 +611,8 @@ Native sync responsibilities:
 - calculate local/remote operations;
 - apply local upserts/deletes;
 - push creates/updates/deletes;
+- persist local order changes made while offline or signed out and replay the remote order when
+  Proton Sync is available again;
 - preserve revisions and modify times;
 - recover gracefully from partial sync failures.
 
@@ -625,7 +627,9 @@ Chosen implementation direction:
 - persist Proton session credentials only through Linux Secret Service/keyring;
 - never fall back to plaintext session-token storage;
 - subscribe to token refresh events and update the keyring credentials immediately;
-- implement the Authenticator-specific sync API client natively on top of the restored `ProtonAPISession`.
+- implement the Authenticator-specific sync API client natively on top of the restored `ProtonAPISession`;
+- when Proton Sync is disconnected, clear local sync metadata and remove pending synced-delete
+  tombstones so the local vault stays valid for offline use and can safely relink later.
 
 ## Native Login Direction
 

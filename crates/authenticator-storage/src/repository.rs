@@ -9,6 +9,8 @@ use libsql::{Builder, Connection, params};
 use std::path::Path;
 use thiserror::Error;
 
+const PENDING_ORDER_STATE_ID: &str = "current";
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("libSQL error: {0}")]
@@ -145,6 +147,56 @@ impl LibsqlItemRepository {
             .execute(
                 "DELETE FROM backup_state WHERE key = ?1",
                 params![key.to_string()],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn put_pending_order(&self, ordered_ids: &[String]) -> Result<(), StorageError> {
+        let ordered_ids = serde_json::to_string(ordered_ids)?;
+        self.conn
+            .execute(
+                "INSERT INTO pending_order_state (id, ordered_item_ids, updated_at) VALUES (?1, ?2, unixepoch()) \
+                 ON CONFLICT(id) DO UPDATE SET ordered_item_ids = excluded.ordered_item_ids, updated_at = excluded.updated_at",
+                params![PENDING_ORDER_STATE_ID.to_string(), ordered_ids],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn get_pending_order(&self) -> Result<Option<Vec<String>>, StorageError> {
+        let mut rows = self
+            .conn
+            .query(
+                "SELECT ordered_item_ids FROM pending_order_state WHERE id = ?1",
+                params![PENDING_ORDER_STATE_ID.to_string()],
+            )
+            .await?;
+        Ok(match rows.next().await? {
+            Some(row) => {
+                let value: String = row.get(0)?;
+                Some(serde_json::from_str(&value)?)
+            }
+            None => None,
+        })
+    }
+
+    pub async fn has_pending_order(&self) -> Result<bool, StorageError> {
+        let mut rows = self
+            .conn
+            .query(
+                "SELECT 1 FROM pending_order_state WHERE id = ?1 LIMIT 1",
+                params![PENDING_ORDER_STATE_ID.to_string()],
+            )
+            .await?;
+        Ok(rows.next().await?.is_some())
+    }
+
+    pub async fn clear_pending_order(&self) -> Result<(), StorageError> {
+        self.conn
+            .execute(
+                "DELETE FROM pending_order_state WHERE id = ?1",
+                params![PENDING_ORDER_STATE_ID.to_string()],
             )
             .await?;
         Ok(())
@@ -346,6 +398,7 @@ impl ItemRepository for LibsqlItemRepository {
         tx.execute("DELETE FROM storage_key_ref", ()).await?;
         tx.execute("DELETE FROM settings", ()).await?;
         tx.execute("DELETE FROM backup_state", ()).await?;
+        tx.execute("DELETE FROM pending_order_state", ()).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -543,5 +596,28 @@ mod tests {
         );
         repo.delete_backup_state("directory").await.unwrap();
         assert_eq!(repo.get_backup_state("directory").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn pending_order_round_trips_and_clears() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+
+        assert!(!repo.has_pending_order().await.unwrap());
+        assert_eq!(repo.get_pending_order().await.unwrap(), None);
+
+        repo.put_pending_order(&["first".to_string(), "second".to_string()])
+            .await
+            .unwrap();
+
+        assert!(repo.has_pending_order().await.unwrap());
+        assert_eq!(
+            repo.get_pending_order().await.unwrap(),
+            Some(vec!["first".to_string(), "second".to_string()])
+        );
+
+        repo.clear_pending_order().await.unwrap();
+
+        assert!(!repo.has_pending_order().await.unwrap());
+        assert_eq!(repo.get_pending_order().await.unwrap(), None);
     }
 }

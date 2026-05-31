@@ -3,7 +3,9 @@
 use crate::components::text_input::{TextInput, bind_keys as bind_text_input_keys};
 use crate::state::{AppStatus, AuthenticatorAppState, AuthenticatorItemViewModel, unix_now};
 use crate::theme::Theme;
-use authenticator_app::{ImportProvider, LocalAuthenticatorService, SyncSummary};
+use authenticator_app::{
+    ImportProvider, LocalAuthenticatorService, PendingOrderReplay, SyncSummary,
+};
 use authenticator_domain::{AuthenticatorItem, EntryType, ItemUpdate, NewItem, OtpAlgorithm};
 use authenticator_security::KeyringSecretStore;
 use authenticator_storage::LibsqlItemRepository;
@@ -22,12 +24,17 @@ use std::time::Duration;
 use tokio::runtime::Runtime;
 use unicode_segmentation::UnicodeSegmentation;
 
-actions!(authenticator_root, [NewEntry, FocusSearch, CancelUi]);
+actions!(
+    authenticator_root,
+    [NewEntry, FocusSearch, OpenImport, OpenExport, CancelUi]
+);
 
 fn bind_root_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-n", NewEntry, Some("Root")),
         KeyBinding::new("ctrl-f", FocusSearch, Some("Root")),
+        KeyBinding::new("ctrl-i", OpenImport, Some("Root")),
+        KeyBinding::new("ctrl-e", OpenExport, Some("Root")),
         KeyBinding::new("escape", CancelUi, Some("Root")),
     ]);
 }
@@ -177,7 +184,7 @@ fn issuer_initials(issuer: &str) -> String {
 }
 
 fn sync_summary_message(summary: &SyncSummary) -> String {
-    format!(
+    let mut message = format!(
         "Proton sync complete: {} remote entries fetched, {} local upserts, {} local deletes, {} remote creates, {} remote updates, {} remote deletes.",
         summary.fetched_remote_entries,
         summary.local_upserts,
@@ -185,7 +192,17 @@ fn sync_summary_message(summary: &SyncSummary) -> String {
         summary.remote_creates,
         summary.remote_updates,
         summary.remote_deletes,
-    )
+    );
+    if summary.remote_reorders > 0 {
+        message.push_str(&format!(
+            " {} remote reorder requests replayed.",
+            summary.remote_reorders
+        ));
+    }
+    if summary.pending_order_retained {
+        message.push_str(" Local order is still queued for unsynced entries.");
+    }
+    message
 }
 
 fn requires_proton_key_unlock(message: &str) -> bool {
@@ -559,6 +576,28 @@ impl RootView {
         self.search_input.read(cx).focus_handle(cx).focus(window);
     }
 
+    fn shortcut_open_import(
+        &mut self,
+        _event: &OpenImport,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.state.status, AppStatus::Ready) {
+            self.open_import_dialog(window, cx);
+        }
+    }
+
+    fn shortcut_open_export(
+        &mut self,
+        _event: &OpenExport,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.state.status, AppStatus::Ready) {
+            self.open_export_dialog(window, cx);
+        }
+    }
+
     fn shortcut_cancel(&mut self, _event: &CancelUi, _window: &mut Window, cx: &mut Context<Self>) {
         if self.add_form.take().is_some() {
             cx.notify();
@@ -859,7 +898,7 @@ impl RootView {
 
     fn sync_proton_reorder_after_local_move(
         &mut self,
-        moved_item_id: String,
+        _moved_item_id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -874,7 +913,7 @@ impl RootView {
         let task = self.runtime.spawn(async move {
             let mut session = session;
             service
-                .reorder_remote_entry_with_proton(&mut session, &moved_item_id)
+                .replay_pending_order_with_proton(&mut session)
                 .await
                 .map_err(|err| err.to_string())
         });
@@ -894,13 +933,29 @@ impl RootView {
             .detach();
     }
 
-    fn finish_proton_reorder(&mut self, result: Result<bool, String>, cx: &mut Context<Self>) {
+    fn finish_proton_reorder(
+        &mut self,
+        result: Result<PendingOrderReplay, String>,
+        cx: &mut Context<Self>,
+    ) {
         match result {
-            Ok(true) => {
-                self.state.notification =
-                    Some("Entries reordered and Proton order updated.".to_string());
+            Ok(replay) if replay.remote_reorders > 0 && replay.retained_for_unsynced_items => {
+                self.state.notification = Some(
+                    "Entries reordered locally. Synced entries were reordered in Proton; remaining local order is queued for unsynced entries."
+                        .to_string(),
+                );
             }
-            Ok(false) => {}
+            Ok(replay) if replay.remote_reorders > 0 => {
+                self.state.notification =
+                    Some("Entries reordered locally and in Proton.".to_string());
+            }
+            Ok(replay) if replay.retained_for_unsynced_items => {
+                self.state.notification = Some(
+                    "Entries reordered locally. Remote order is queued until unsynced entries are uploaded."
+                        .to_string(),
+                );
+            }
+            Ok(_) => {}
             Err(message) => {
                 self.state.notification = Some(format!(
                     "Entries reordered locally, but Proton order update failed: {message}"
@@ -1032,6 +1087,10 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_import_dialog(window, cx);
+    }
+
+    fn open_import_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -1117,6 +1176,10 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_export_dialog(window, cx);
+    }
+
+    fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let directory = default_dialog_dir();
         let receiver = cx.prompt_for_new_path(&directory, Some("Proton Authenticator_export.json"));
         let view = cx.entity();
@@ -1529,6 +1592,31 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        match self.service.as_ref() {
+            Ok(service) if service.is_ready() => {
+                if let Err(err) = self
+                    .runtime
+                    .block_on(service.disconnect_proton_sync_state())
+                {
+                    self.state.notification =
+                        Some(format!("Failed to clear local Proton sync state: {err}"));
+                    cx.notify();
+                    return;
+                }
+            }
+            Ok(_) => {
+                self.state.notification =
+                    Some("Unlock local storage before signing out from Proton".to_string());
+                cx.notify();
+                return;
+            }
+            Err(err) => {
+                self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone()));
+                cx.notify();
+                return;
+            }
+        }
+
         if let Err(err) = self.proton_session_service.sign_out() {
             self.state.notification = Some(format!("Failed to remove Proton session: {err}"));
             cx.notify();
@@ -1539,7 +1627,9 @@ impl RootView {
             self.proton_pending_second_factor = None;
             self.proton_key_unlock_required = false;
             self.proton_auth_status = ProtonAuthStatus::SignedOut;
-            self.state.notification = Some("Stored Proton session removed".to_string());
+            self.reload_current_items(
+                "Stored Proton session removed and local sync state cleared.".to_string(),
+            );
             cx.notify();
             return;
         };
@@ -1737,13 +1827,19 @@ impl RootView {
         self.proton_pending_second_factor = None;
         self.proton_key_unlock_required = false;
         self.proton_auth_status = ProtonAuthStatus::SignedOut;
-        self.state.notification = Some(match result {
-            Ok(true) => "Signed out from Proton and removed the local session.".to_string(),
-            Ok(false) => "Removed the local Proton session.".to_string(),
+        let notification = match result {
+            Ok(true) => {
+                "Signed out from Proton, removed the local session, and cleared local sync state."
+                    .to_string()
+            }
+            Ok(false) => {
+                "Removed the local Proton session and cleared local sync state.".to_string()
+            }
             Err(message) => format!(
-                "Removed the local Proton session. Remote sign-out did not complete: {message}"
+                "Removed the local Proton session and cleared local sync state. Remote sign-out did not complete: {message}"
             ),
-        });
+        };
+        self.reload_current_items(notification);
         cx.notify();
     }
 
@@ -1827,6 +1923,8 @@ impl Render for RootView {
             .key_context("Root")
             .on_action(cx.listener(Self::shortcut_new_entry))
             .on_action(cx.listener(Self::shortcut_focus_search))
+            .on_action(cx.listener(Self::shortcut_open_import))
+            .on_action(cx.listener(Self::shortcut_open_export))
             .on_action(cx.listener(Self::shortcut_cancel))
             .bg(theme.background)
             .text_color(theme.text)
@@ -2744,12 +2842,16 @@ mod tests {
             remote_creates: 4,
             remote_updates: 5,
             remote_deletes: 6,
+            remote_reorders: 7,
+            pending_order_retained: true,
             ..SyncSummary::default()
         });
 
         assert!(message.contains("3 remote entries fetched"));
         assert!(message.contains("2 local upserts"));
         assert!(message.contains("6 remote deletes"));
+        assert!(message.contains("7 remote reorder requests replayed"));
+        assert!(message.contains("Local order is still queued"));
     }
 
     #[test]

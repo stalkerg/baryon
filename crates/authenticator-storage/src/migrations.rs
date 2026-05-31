@@ -9,6 +9,10 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
         2,
         include_str!("../migrations/0002_sync_metadata_indexes.sql"),
     ),
+    (
+        3,
+        include_str!("../migrations/0003_pending_order_state.sql"),
+    ),
 ];
 
 #[derive(Debug, Error)]

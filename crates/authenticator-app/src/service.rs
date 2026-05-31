@@ -20,7 +20,7 @@ use authenticator_sync::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use chrono::{Local, NaiveDate, Utc};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -107,6 +107,14 @@ pub struct SyncSummary {
     pub remote_creates: usize,
     pub remote_updates: usize,
     pub remote_deletes: usize,
+    pub remote_reorders: usize,
+    pub pending_order_retained: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PendingOrderReplay {
+    pub remote_reorders: usize,
+    pub retained_for_unsynced_items: bool,
 }
 
 pub struct LocalAuthenticatorService<S>
@@ -314,26 +322,53 @@ where
     pub async fn reorder_items(&self, ordered_ids: &[String]) -> Result<(), AppError> {
         self.storage_key()?;
         self.repository.reorder_items(ordered_ids).await?;
+        self.repository.put_pending_order(ordered_ids).await?;
         Ok(())
     }
 
-    pub async fn reorder_remote_entry_with_proton(
+    pub async fn replay_pending_order_with_proton(
         &self,
         session: &mut ProtonAPISession,
-        moved_item_id: &str,
-    ) -> Result<bool, AppError> {
+    ) -> Result<PendingOrderReplay, AppError> {
         let key = self.storage_key()?.clone();
+        if !self.repository.has_pending_order().await? {
+            return Ok(PendingOrderReplay::default());
+        }
+
         session.ensure_authenticated().await?;
+        self.restore_pending_order_snapshot(&key).await?;
 
         let items = visible_items(self.repository.list_items(&key).await?);
-        let Some(target) = remote_reorder_target(&items, moved_item_id) else {
-            return Ok(false);
-        };
+        let replay = pending_remote_order_replay(&items);
+        let api_client = AuthenticatorApiClient::default();
+        for request in &replay.requests {
+            api_client
+                .reorder_entry(session, &request.entry_id, request.after_id.clone())
+                .await?;
+        }
 
-        AuthenticatorApiClient::default()
-            .reorder_entry(session, &target.entry_id, target.after_id)
-            .await?;
-        Ok(true)
+        if !replay.retained_for_unsynced_items {
+            self.repository.clear_pending_order().await?;
+        }
+
+        Ok(PendingOrderReplay {
+            remote_reorders: replay.requests.len(),
+            retained_for_unsynced_items: replay.retained_for_unsynced_items,
+        })
+    }
+
+    pub async fn disconnect_proton_sync_state(&self) -> Result<(), AppError> {
+        let key = self.storage_key()?.clone();
+        let items = self.repository.list_items(&key).await?;
+        for mut item in items {
+            if is_pending_delete(&item) {
+                self.repository.delete_item(&item.id).await?;
+            } else {
+                item.sync_metadata = None;
+                self.repository.upsert_item(&item, &key).await?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn list_items(&self) -> Result<Vec<AuthenticatorItem>, AppError> {
@@ -463,6 +498,7 @@ where
             .enumerate()
             .map(|(index, entry)| (entry.remote_id.clone(), index))
             .collect::<HashMap<_, _>>();
+        let has_pending_order = self.repository.has_pending_order().await?;
 
         let local_items = self.repository.list_items(&key).await?;
         let local_by_id = local_items
@@ -536,6 +572,8 @@ where
             remote_creates: 0,
             remote_updates: 0,
             remote_deletes: 0,
+            remote_reorders: 0,
+            pending_order_retained: false,
         };
 
         if !remote_delete_pairs.is_empty() {
@@ -549,6 +587,11 @@ where
         }
 
         if !remote_create_items.is_empty() {
+            remote_create_items.sort_by(|left, right| {
+                left.order
+                    .partial_cmp(&right.order)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
             let encrypted =
                 encrypt_items_for_remote_key(&remote_create_items, &primary_remote_key)?;
             let created = api_client
@@ -634,7 +677,13 @@ where
             self.repository.delete_item(item_id).await?;
         }
 
-        self.apply_sync_order(&key, &remote_order_by_id).await?;
+        if has_pending_order {
+            let replay = self.replay_pending_order_with_proton(session).await?;
+            summary.remote_reorders = replay.remote_reorders;
+            summary.pending_order_retained = replay.retained_for_unsynced_items;
+        } else {
+            self.apply_sync_order(&key, &remote_order_by_id).await?;
+        }
 
         Ok(summary)
     }
@@ -708,6 +757,18 @@ where
         if items.len() > 1 {
             let ids = items.into_iter().map(|item| item.id).collect::<Vec<_>>();
             self.repository.reorder_items(&ids).await?;
+        }
+        Ok(())
+    }
+
+    async fn restore_pending_order_snapshot(&self, key: &StorageKey) -> Result<(), AppError> {
+        let Some(pending_ids) = self.repository.get_pending_order().await? else {
+            return Ok(());
+        };
+        let items = visible_items(self.repository.list_items(key).await?);
+        let ordered_ids = pending_ordered_visible_ids(&pending_ids, &items);
+        if ordered_ids.len() > 1 {
+            self.repository.reorder_items(&ordered_ids).await?;
         }
         Ok(())
     }
@@ -864,23 +925,63 @@ fn is_pending_delete(item: &AuthenticatorItem) -> bool {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct RemoteReorderTarget {
+struct RemoteOrderRequest {
     entry_id: String,
     after_id: Option<String>,
 }
 
-fn remote_reorder_target(
-    items: &[AuthenticatorItem],
-    moved_item_id: &str,
-) -> Option<RemoteReorderTarget> {
-    let moved_index = items.iter().position(|item| item.id == moved_item_id)?;
-    let entry_id = synced_remote_entry_id(&items[moved_index])?.to_string();
-    let after_id = items[..moved_index]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct PendingRemoteOrderReplay {
+    requests: Vec<RemoteOrderRequest>,
+    retained_for_unsynced_items: bool,
+}
+
+fn pending_remote_order_replay(items: &[AuthenticatorItem]) -> PendingRemoteOrderReplay {
+    let mut previous_remote_id = None;
+    let mut requests = Vec::new();
+    let mut retained_for_unsynced_items = false;
+
+    for item in items {
+        match synced_remote_entry_id(item) {
+            Some(entry_id) => {
+                let entry_id = entry_id.to_string();
+                requests.push(RemoteOrderRequest {
+                    entry_id: entry_id.clone(),
+                    after_id: previous_remote_id.clone(),
+                });
+                previous_remote_id = Some(entry_id);
+            }
+            None => retained_for_unsynced_items = true,
+        }
+    }
+
+    PendingRemoteOrderReplay {
+        requests,
+        retained_for_unsynced_items,
+    }
+}
+
+fn pending_ordered_visible_ids(pending_ids: &[String], items: &[AuthenticatorItem]) -> Vec<String> {
+    let visible_ids = items
         .iter()
-        .rev()
-        .find_map(synced_remote_entry_id)
-        .map(ToString::to_string);
-    Some(RemoteReorderTarget { entry_id, after_id })
+        .map(|item| item.id.as_str())
+        .collect::<HashSet<_>>();
+    let mut seen = HashSet::new();
+    let mut ordered = Vec::with_capacity(items.len());
+
+    for id in pending_ids {
+        if visible_ids.contains(id.as_str()) && seen.insert(id.as_str()) {
+            ordered.push(id.clone());
+        }
+    }
+
+    for item in items {
+        if seen.insert(item.id.as_str()) {
+            ordered.push(item.id.clone());
+        }
+    }
+
+    ordered
 }
 
 fn synced_remote_entry_id(item: &AuthenticatorItem) -> Option<&str> {
@@ -1023,6 +1124,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn disconnecting_proton_sync_clears_metadata_and_keeps_local_deletes() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let service = LocalAuthenticatorService::open(repo, store, false)
+            .await
+            .unwrap();
+        let mut synced = service.add_item(new_item("synced")).await.unwrap();
+        synced.sync_metadata = Some(ItemSyncMetadata {
+            entry_id: "remote-synced".to_string(),
+            revision: 2,
+            key_id: "remote-key-id".to_string(),
+            modify_time: 10,
+            state: LocalEntryState::Synced,
+            local_modify_time: None,
+        });
+        let mut tombstone = service.add_item(new_item("deleted")).await.unwrap();
+        tombstone.sync_metadata = Some(ItemSyncMetadata {
+            entry_id: "remote-deleted".to_string(),
+            revision: 2,
+            key_id: "remote-key-id".to_string(),
+            modify_time: 10,
+            state: LocalEntryState::PendingToDelete,
+            local_modify_time: Some(11),
+        });
+        let key = service.storage_key().unwrap().clone();
+        service
+            .repository()
+            .upsert_item(&synced, &key)
+            .await
+            .unwrap();
+        service
+            .repository()
+            .upsert_item(&tombstone, &key)
+            .await
+            .unwrap();
+
+        service.disconnect_proton_sync_state().await.unwrap();
+
+        let items = service.repository().list_items(&key).await.unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, synced.id);
+        assert_eq!(items[0].sync_metadata, None);
+    }
+
+    #[tokio::test]
     async fn unavailable_keyring_requires_explicit_fallback_consent() {
         let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
         let service = LocalAuthenticatorService::open(repo, FailingStore, false)
@@ -1068,48 +1214,96 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![second.id.as_str(), first.id.as_str()]
         );
+        assert_eq!(
+            service.repository().get_pending_order().await.unwrap(),
+            Some(vec![second.id.clone(), first.id.clone()])
+        );
     }
 
     #[test]
-    fn remote_reorder_target_uses_previous_synced_entry() {
+    fn pending_remote_order_replay_uses_local_synced_order() {
         let local_only = new_item("local-only").into_item(0.0).unwrap();
         let first = synced_item("first", "remote-first");
-        let moved = synced_item("moved", "remote-moved");
-        let items = vec![first, local_only, moved.clone()];
-
-        assert_eq!(
-            remote_reorder_target(&items, &moved.id),
-            Some(RemoteReorderTarget {
-                entry_id: "remote-moved".to_string(),
-                after_id: Some("remote-first".to_string()),
-            })
-        );
-    }
-
-    #[test]
-    fn remote_reorder_target_moves_synced_entry_to_remote_start() {
-        let moved = synced_item("moved", "remote-moved");
-        let local_only = new_item("local-only").into_item(0.0).unwrap();
         let second = synced_item("second", "remote-second");
-        let items = vec![local_only, moved.clone(), second];
+        let third = synced_item("third", "remote-third");
+        let items = vec![first, local_only, second, third];
 
         assert_eq!(
-            remote_reorder_target(&items, &moved.id),
-            Some(RemoteReorderTarget {
-                entry_id: "remote-moved".to_string(),
-                after_id: None,
-            })
+            pending_remote_order_replay(&items),
+            PendingRemoteOrderReplay {
+                requests: vec![
+                    RemoteOrderRequest {
+                        entry_id: "remote-first".to_string(),
+                        after_id: None,
+                    },
+                    RemoteOrderRequest {
+                        entry_id: "remote-second".to_string(),
+                        after_id: Some("remote-first".to_string()),
+                    },
+                    RemoteOrderRequest {
+                        entry_id: "remote-third".to_string(),
+                        after_id: Some("remote-second".to_string()),
+                    },
+                ],
+                retained_for_unsynced_items: true,
+            }
         );
     }
 
     #[test]
-    fn remote_reorder_target_skips_unsynced_moved_entry() {
+    fn pending_remote_order_replay_clears_when_all_visible_items_are_synced() {
+        let first = synced_item("first", "remote-first");
+        let second = synced_item("second", "remote-second");
+        let items = vec![second, first];
+
+        assert_eq!(
+            pending_remote_order_replay(&items),
+            PendingRemoteOrderReplay {
+                requests: vec![
+                    RemoteOrderRequest {
+                        entry_id: "remote-second".to_string(),
+                        after_id: None,
+                    },
+                    RemoteOrderRequest {
+                        entry_id: "remote-first".to_string(),
+                        after_id: Some("remote-second".to_string()),
+                    },
+                ],
+                retained_for_unsynced_items: false,
+            }
+        );
+    }
+
+    #[test]
+    fn pending_remote_order_replay_retains_all_unsynced_order() {
         let unsynced = new_item("unsynced").into_item(0.0).unwrap();
 
         assert_eq!(
-            remote_reorder_target(&[unsynced.clone()], &unsynced.id),
-            None
+            pending_remote_order_replay(&[unsynced]),
+            PendingRemoteOrderReplay {
+                requests: vec![],
+                retained_for_unsynced_items: true,
+            }
         );
+    }
+
+    #[test]
+    fn pending_order_snapshot_filters_deleted_items_and_appends_new_items() {
+        let first = synced_item("first", "remote-first");
+        let second = synced_item("second", "remote-second");
+        let new_remote = synced_item("new-remote", "remote-new");
+
+        let ordered = pending_ordered_visible_ids(
+            &[
+                "deleted-item".to_string(),
+                second.id.clone(),
+                second.id.clone(),
+                first.id.clone(),
+            ],
+            &[new_remote.clone(), first.clone(), second.clone()],
+        );
+
+        assert_eq!(ordered, vec![second.id, first.id, new_remote.id]);
     }
 
     #[tokio::test]

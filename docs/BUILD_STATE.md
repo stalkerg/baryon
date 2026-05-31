@@ -161,6 +161,20 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - local GPUI move-up/move-down still updates encrypted local ordering first;
   - when a Proton session is available, the app derives the moved remote entry and nearest previous synced entry and calls the Authenticator reorder API asynchronously;
   - unsynced local entries are skipped when deriving the remote `AfterID`, because the server can only order remote entries.
+- Added durable offline reorder replay:
+  - user-initiated local reorders persist a pending order marker in libSQL;
+  - the pending order snapshot is restored after content upserts so stale remote entry order cannot overwrite local intent before replay;
+  - Proton sync replays the full synced-entry order before clearing the marker;
+  - if unsynced local entries remain, the marker is retained so their relative order can be replayed after they are uploaded;
+  - stale remote ordering is not applied over a pending local order;
+  - local create pushes are sorted by local order before remote creation.
+- Added local Proton disconnect cleanup:
+  - signing out clears local sync metadata from retained entries so future sessions can relink safely;
+  - pending synced-delete tombstones are removed locally instead of being resurrected as visible entries;
+  - local Secret Service session removal and remote revoke still run through the native session service.
+- Expanded keyboard shortcuts:
+  - `Ctrl+I` opens the native import file picker;
+  - `Ctrl+E` opens the native export save dialog.
 - Updated development Flatpak packaging for the native sync direction:
   - runtime network access is now declared because Proton Sync uses the native Rust API client;
   - sibling path sources now include the full `proton-pass-common` tree and `proton-sdk-rs2`, matching Cargo path dependencies;
@@ -169,16 +183,15 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 
 ## Test Coverage Snapshot
 
-- 59 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
+- 62 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, Proton auth UI status mapping, Authenticator API payload/base64/response-code mapping, remote key PGP encryption/decryption, remote entry encrypt/decrypt mapping, synced-delete tombstones, sync summary UI messaging, and restored-session key-unlock detection.
-- New coverage includes Google Authenticator QR-image import success/failure, remote reorder target derivation around unsynced local entries, and Authenticator reorder API payload shape.
+- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup, and Authenticator reorder API payload shape.
 
 ## Next Actions
 
 1. Exercise native sync against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
-2. Decide whether offline reorders made while signed out should be queued durably or whether remote order should remain authoritative until the next authenticated reorder.
-3. Improve sync progress reporting if real-account validation shows long-running phases need separate status messages.
-4. For release Flatpak packaging, replace development build-time network access with generated Cargo sources and validate with `flatpak-builder` when available.
+2. Improve sync progress reporting if real-account validation shows long-running phases need separate status messages.
+3. For release Flatpak packaging, replace development build-time network access with generated Cargo sources and validate with `flatpak-builder` when available.
 
 ## Open Decisions / Blockers
 
