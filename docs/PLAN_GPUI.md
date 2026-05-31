@@ -1,377 +1,853 @@
-# План строительства Proton Authenticator на GPUI
+# Proton Authenticator GPUI Build Plan
 
-## Цель
+## License
 
-Сделать нативный Linux-клиент Proton Authenticator на Rust + GPUI без WebView/WebKitGTK и без React/IndexedDB-слоя. Существующий Rust core из `proton-pass-common/proton-authenticator` должен стать основой бизнес-логики: TOTP/Steam, импорт/экспорт, QR, шифрование записей, ordering и sync conflict logic.
+This project will be licensed under **GPL-3.0-only**.
 
-## Почему GPUI
+All new source files should use the SPDX header:
 
-- Один основной язык: Rust.
-- Можно напрямую использовать существующий `proton-authenticator` crate без WASM и JS bridge.
-- Нет зависимости от WebKitGTK, из-за которой текущая Tauri/Linux версия уже содержит workaround для OpenPGP.js/Argon2 SIMD.
-- Подходит для быстрого, кастомного UI с карточками кодов, виртуальными списками и плавным рендером таймеров.
+```text
+SPDX-License-Identifier: GPL-3.0-only
+```
 
-Ограничение: GPUI всё ещё молодой/pre-1.0 стек, поэтому проект лучше строить слоями так, чтобы UI можно было заменить без переписывания core/storage/sync.
+## Goal
 
-## Предлагаемая структура проекта
+Build a fully native Linux Proton Authenticator client using **Rust + GPUI**.
+
+This is not a web wrapper, not a Tauri application, and not a WebView-based desktop shell. The application must be native from the first commit: native Rust application state, native storage, native Linux keyring integration, native file dialogs, native clipboard integration, and a GPUI interface designed specifically for Linux desktop usage.
+
+Existing Proton Authenticator Rust code should be reused for the security-sensitive and protocol-sensitive parts: TOTP/Steam generation, imports, exports, QR parsing, entry encryption, ordering, and sync operation calculation.
+
+## Product Direction
+
+GPUI is the chosen UI framework for this project. We treat it as the mature, production-grade native UI foundation for the application and will build directly for it.
+
+The architecture should be clean and modular for maintainability, testability, and a strong separation between UI, storage, security, and sync logic. GPUI is the UI direction; we are not designing a fallback UI stack.
+
+## Non-goals
+
+The project must not depend on:
+
+- WebView;
+- WebKitGTK;
+- Tauri;
+- React;
+- Redux;
+- IndexedDB;
+- Dexie;
+- browser WebCrypto;
+- WASM for the local application core;
+- JavaScript or TypeScript runtime code;
+- web-style routing or frontend bundling.
+
+The desktop client should feel like a native Rust/Linux application, not a packaged website.
+
+## Repository Layout
+
+Recommended structure:
 
 ```text
 proton-authenticator-gpui/
   Cargo.toml
+  LICENSE
+  README.md
   src/
-    main.rs                    # GPUI bootstrap
+    main.rs
   crates/
-    authenticator-domain/       # модели приложения, use-cases, ошибки
-    authenticator-storage/      # SQLite + migrations + encrypted repository
-    authenticator-security/     # keyring, password lock, HKDF/AES-GCM wrappers
-    authenticator-sync/         # Proton Sync API client and merge orchestration
-    authenticator-ui/           # GPUI views/components/theme
-    authenticator-import/       # orchestration over existing Rust importers
+    authenticator-domain/       # application models, use-cases, domain errors
+    authenticator-storage/      # SQLite, migrations, encrypted repositories
+    authenticator-security/     # keyring, app lock, HKDF/AES-GCM helpers
+    authenticator-sync/         # Proton Sync client and sync orchestration
+    authenticator-ui/           # GPUI windows, views, theme, components
+    authenticator-import/       # import/export orchestration around Rust core
   docs/
     PLAN_GPUI.md
 ```
 
-## Что переиспользовать из текущего репозитория
+The initial implementation can start simple inside `src/`, but the target architecture should move toward the crate split above as soon as the first local-only flows are working.
 
-### 1. Обязательно переиспользовать
+## Existing Code to Reuse
 
-- `proton-pass-common/proton-authenticator`
-  - `AuthenticatorClient`
-  - `AuthenticatorEntry`
-  - TOTP/Steam generation
-  - import/export
-  - encrypted export
-  - QR parser
-  - issuer mapper
-  - `calculate_operations_to_perform`
-  - `reorder_items`
-- `proton-pass-common/proton-authenticator-mobile`
-  - как пример чистого API поверх core через UniFFI;
-  - полезно как reference для ошибок и моделей.
-- Текущие TS-модели из Tauri-приложения
-  - `Item`
-  - `RemoteKey`
-  - `StorageKeyRef`
-  - `ItemSyncMetadata`
+### Core Rust library
 
-### 2. Переиспользовать как спецификацию, но переписать на Rust
-
-- `WebClients/applications/authenticator/src/lib/db/*`
-  - схема данных;
-  - миграционная логика v1-v4;
-  - encrypted entity pattern.
-- `src/lib/storage-key/*`
-  - источники ключа: keyring/password/fallback;
-  - salt + HKDF;
-  - key rotation behavior.
-- `src/lib/entries/sync.ts`
-  - sync flow;
-  - remote key fetch/store;
-  - create/update/delete/reorder API calls.
-- `src/store/entries.ts` и `src/store/backup.ts`
-  - поведение add/edit/delete/reorder/import/export/backup.
-
-### 3. Не тащить напрямую
-
-- React UI.
-- Redux store.
-- Dexie/IndexedDB.
-- Tauri commands/plugins.
-- WebCrypto/OpenPGP.js worker code.
-- JS QR fallback.
-
-## Архитектура слоёв
+Reuse from:
 
 ```text
-GPUI UI
-  ↓ commands/events
+../proton-pass-common/proton-authenticator
+```
+
+Important reusable capabilities:
+
+- `AuthenticatorClient`;
+- `AuthenticatorEntry`;
+- TOTP generation;
+- Steam code generation;
+- TOTP URI parsing;
+- entry creation and update validation;
+- entry serialization/deserialization;
+- encrypted entry import/export;
+- password-protected export/import;
+- QR code parsing;
+- issuer mapping;
+- `calculate_operations_to_perform`;
+- `reorder_items`.
+
+This crate should become the core dependency for the native GPUI application.
+
+### Mobile wrapper as API reference
+
+Use this as a design reference, not as a runtime dependency unless needed:
+
+```text
+../proton-pass-common/proton-authenticator-mobile
+```
+
+It already exposes a native-style API over the shared Rust core and is useful for:
+
+- model naming;
+- error mapping;
+- importer API design;
+- generator API design;
+- crypto wrapper design.
+
+### Current Tauri app as behavior reference
+
+Use this as a behavior specification:
+
+```text
+../WebClients/applications/authenticator
+```
+
+Useful files and concepts:
+
+- `src/lib/db/entities/items.ts` — local item model;
+- `src/lib/db/entities/remote-keys.ts` — remote key model;
+- `src/lib/storage-key/*` — storage key source model;
+- `src/lib/entries/sync.ts` — sync flow;
+- `src/store/entries.ts` — add/edit/delete/reorder behavior;
+- `src/store/backup.ts` — import/export/backup behavior;
+- `src/lib/backup/writer.ts` — backup naming and pruning rules;
+- `src/lib/importers/*` — supported import providers;
+- `src-tauri/src/storage_key.rs` — Linux keyring behavior through Rust;
+- `src-tauri/src/biometrics/linux.rs` — confirms Linux biometrics are currently absent in the Tauri implementation.
+
+Do not copy the web architecture. Extract behavior and reimplement it natively in Rust.
+
+## Native Architecture
+
+```text
+GPUI application
+  ↓ user actions / app events
 Application services
-  ↓
-Domain model/use-cases
-  ↓
-Repositories: SQLite, keyring, filesystem, network
+  ↓ use-cases
+Domain model
+  ↓ repositories / adapters
+SQLite | Linux Secret Service | filesystem | network
   ↓
 Existing proton-authenticator Rust core
 ```
 
-Главное правило: GPUI слой не должен знать о SQLite, Secret Service, Proton API и криптографических деталях. Он вызывает use-case методы и подписывается на state updates.
+Core principles:
 
-## Локальное хранилище
+- GPUI is the real UI layer, not a host for web content.
+- Application state lives in Rust.
+- Storage is native SQLite.
+- Secrets use Linux keyring/Secret Service when available.
+- Filesystem access uses native Rust APIs and native file picker integration.
+- Network and sync code must be native Rust.
+- All security-sensitive logic must be covered by tests.
 
-Заменить IndexedDB/Dexie на SQLite.
+## Domain Model
 
-Минимальная схема:
+Initial native model:
+
+```rust
+pub struct AuthenticatorItem {
+    pub id: String,
+    pub entry_type: EntryType,
+    pub issuer: String,
+    pub name: String,
+    pub note: String,
+    pub order: f64,
+    pub period: u16,
+    pub secret: String,
+    pub uri: String,
+    pub sync_metadata: Option<ItemSyncMetadata>,
+}
+
+pub enum EntryType {
+    Totp,
+    Steam,
+}
+
+pub struct ItemSyncMetadata {
+    pub entry_id: String,
+    pub revision: u32,
+    pub key_id: String,
+    pub modify_time: i64,
+    pub state: LocalEntryState,
+}
+
+pub enum LocalEntryState {
+    Synced,
+    PendingSync,
+    PendingToDelete,
+}
+```
+
+Mapping between `AuthenticatorItem` and `proton_authenticator::AuthenticatorEntry` must be isolated in a domain adapter module.
+
+## Local Storage
+
+Use SQLite instead of IndexedDB.
+
+Recommended minimum schema:
 
 ```sql
-items(
-  id TEXT PRIMARY KEY,
+CREATE TABLE items (
+  id TEXT PRIMARY KEY NOT NULL,
   issuer TEXT NOT NULL,
   name TEXT NOT NULL,
   order_index REAL NOT NULL,
   encrypted_data BLOB NOT NULL
 );
 
-remote_keys(
-  id TEXT PRIMARY KEY,
+CREATE TABLE remote_keys (
+  id TEXT PRIMARY KEY NOT NULL,
   user_key_id TEXT NOT NULL,
   encrypted_data BLOB NOT NULL
 );
 
-storage_key_ref(
-  id TEXT PRIMARY KEY,
+CREATE TABLE storage_key_ref (
+  id TEXT PRIMARY KEY NOT NULL,
   source INTEGER NOT NULL,
   adapter_key_id TEXT,
   salt BLOB NOT NULL,
   unsafe_key BLOB
 );
 
-settings(
-  key TEXT PRIMARY KEY,
+CREATE TABLE settings (
+  key TEXT PRIMARY KEY NOT NULL,
   value TEXT NOT NULL
 );
 
-backup_state(
-  key TEXT PRIMARY KEY,
+CREATE TABLE backup_state (
+  key TEXT PRIMARY KEY NOT NULL,
   value TEXT NOT NULL
 );
 ```
 
-Шифровать чувствительные поля по аналогии с текущим encrypted entity middleware:
+Keep searchable and sortable metadata in clear text:
 
-- открытыми оставить `id`, `issuer`, `name`, `order_index` для поиска/сортировки;
-- секрет, uri, note, period, sync metadata хранить в `encrypted_data`;
-- AES-GCM с domain separation tags:
-  - `authenticator;item`
-  - `authenticator;remote-key`
-  - `authenticator;backup-password`
-  - `authenticator;offline-verifier`
+- `id`;
+- `issuer`;
+- `name`;
+- `order_index`.
 
-## Storage key и Linux keyring
+Encrypt sensitive data:
 
-Начать с Rust crate `keyring`:
+- secret;
+- URI;
+- note;
+- period;
+- entry type if desired;
+- sync metadata;
+- remote key bytes;
+- backup password.
 
-- Linux: Secret Service backend;
-- service name:
-  - dev: `com.proton.authenticator.gpui.dev`
-  - prod: `com.proton.authenticator.gpui`
-- key id format: `adapter::keyring::<uuid>`.
+Use AES-256-GCM with domain separation tags:
 
-Поддержать три режима:
+```text
+authenticator;item
+authenticator;remote-key
+authenticator;backup-password
+authenticator;offline-verifier
+```
 
-1. `KEYRING` — нормальный режим.
-2. `PASSWORD` — ключ выводится из app password.
-3. `FALLBACK` — ключ хранится локально как unsafe fallback, только с явным предупреждением.
+## SQLite Migrations
 
-Нужно повторить поведение текущего `StorageKeyService`:
+Implement explicit numbered migrations from the beginning.
 
-- init from stored ref;
-- generate if missing;
-- retry/reset flow;
-- key rotation with re-encryption;
-- safe rollback on migration failure.
+Suggested approach:
 
-## App lock
+```text
+migrations/
+  0001_initial.sql
+  0002_backup_state.sql
+  0003_sync_metadata_indexes.sql
+```
 
-MVP:
+Migration rules:
 
-- `none`
-- `password`
+- every migration is idempotent at the application level;
+- failed migrations must not destroy user data;
+- create a recoverable backup before destructive migrations;
+- test upgrades with real temporary SQLite databases.
 
-Password lock:
+## Storage Key Design
 
-- Argon2id для offline key derivation;
-- random verifier encrypted by derived key;
-- max failed attempts с destructive reset, как в текущей версии.
+Support the same conceptual sources as the existing app:
 
-Позже:
+```rust
+pub enum StorageKeySource {
+    Keyring,
+    Password,
+    Fallback,
+}
+```
 
-- Linux biometrics через `fprintd` D-Bus как optional feature.
-- Не делать biometrics обязательным: на Linux поддержка железа и desktop integration нестабильны.
+### Keyring mode
 
-## UI на GPUI
+Use the Rust `keyring` crate first.
 
-### Основные экраны
+Linux backend should use Secret Service where available.
 
-1. Launch/loading.
-2. Unlock.
-3. Main list.
-4. Add/edit item modal.
-5. Settings.
-6. Import/export modal.
-7. Sync login/status modal.
-8. Error/recovery screen.
+Service names:
 
-### Main list
+```text
+com.proton.authenticator.gpui.dev
+com.proton.authenticator.gpui
+```
 
-Функции:
+Key IDs:
 
-- поиск по issuer/name;
-- карточки кодов;
-- текущий и следующий код;
+```text
+adapter::keyring::<uuid>
+```
+
+### Password mode
+
+Use app password derived key material for the storage key source.
+
+Requirements:
+
+- Argon2id;
+- random salt;
+- encrypted offline verifier;
+- no plaintext password persistence;
+- memory clearing where practical.
+
+### Fallback mode
+
+Fallback mode stores key material locally and is less secure. It should only be used when keyring access is unavailable and the user explicitly accepts the warning.
+
+Fallback mode must still encrypt the database. The risk is key storage, not plaintext local data.
+
+## Key Rotation
+
+Key rotation is required for:
+
+- switching from fallback to keyring;
+- enabling password lock;
+- disabling password lock;
+- recovering from missing keyring entries;
+- future migration scenarios.
+
+Rotation algorithm:
+
+1. Load and decrypt all encrypted records with current key.
+2. Generate or resolve the new storage key source.
+3. Start SQLite transaction.
+4. Clear encrypted tables.
+5. Store new `storage_key_ref`.
+6. Re-encrypt all records with new key.
+7. Commit transaction.
+8. Roll back on any error.
+
+## App Lock
+
+MVP lock modes:
+
+- `None`;
+- `Password`.
+
+Later lock modes:
+
+- `Biometrics`, using Linux `fprintd` over D-Bus when available.
+
+Password lock behavior:
+
+- Argon2id password derivation;
+- encrypted offline verifier;
+- configurable maximum failed attempts;
+- destructive local reset after too many failures, matching the current app's security posture;
+- clear error messages before destructive reset.
+
+## GPUI Application Model
+
+The GPUI application should be organized around native windows, views, actions, and state subscriptions.
+
+Suggested high-level state:
+
+```rust
+pub enum AppStatus {
+    Launching,
+    Locked,
+    Ready,
+    Syncing,
+    Error(AppError),
+}
+
+pub struct AppState {
+    pub status: AppStatus,
+    pub settings: Settings,
+    pub auth: AuthState,
+    pub items: Vec<AuthenticatorItemViewModel>,
+    pub search_query: String,
+}
+```
+
+Use application services to mutate state. GPUI views should dispatch typed commands rather than directly editing storage.
+
+## GPUI Screens
+
+### 1. Launch screen
+
+- initialize logging;
+- initialize storage;
+- resolve storage key;
+- open database;
+- load settings;
+- decide locked vs ready state.
+
+### 2. Unlock screen
+
+- password field;
+- failed attempt warning;
+- unlock action;
+- reset/recovery entry point.
+
+### 3. Main window
+
+- native GPUI layout;
+- search input;
+- add button;
+- settings button;
+- item grid/list;
+- sync status indicator;
+- update/notification area if needed.
+
+### 4. Item card
+
+Each card should show:
+
+- issuer;
+- account/name;
+- current code;
+- next code;
 - countdown ring;
-- click-to-copy;
-- context menu: edit/delete;
-- drag/reorder или keyboard reorder;
-- состояние sync для локальных/remote записей.
+- sync pending state;
+- copy-on-click behavior;
+- context actions: edit/delete.
 
-### Rendering model
+### 5. Add/edit modal
 
-Не запускать отдельный timer на каждую карточку. Сделать один `OtpTicker`:
+Fields:
 
-- tick раз в 250-500 ms для текста;
-- более частый repaint только для countdown ring, если нужно;
-- коды пересчитывать только при смене TOTP period boundary.
+- title/name;
+- secret;
+- issuer;
+- type: TOTP/Steam;
+- digits;
+- period;
+- algorithm;
+- note.
 
-## Импорт/экспорт/backup
+Validation must use the existing Rust core where possible.
 
-Использовать существующий Rust core:
+### 6. Settings screen
 
-- Aegis txt/json;
-- Bitwarden csv/json;
-- Ente txt/encrypted;
+Sections:
+
+- Security;
+- App lock;
+- Storage key status;
+- Sync;
+- Backups;
+- Appearance;
+- Import/export;
+- Support/logs.
+
+### 7. Import/export dialogs
+
+- provider picker;
+- file picker;
+- password prompt for encrypted imports;
+- import result summary;
+- skipped item summary;
+- export with optional password.
+
+### 8. Error/recovery screen
+
+- database migration failure;
+- missing storage key;
+- corrupted local data;
+- keyring unavailable;
+- reset local app data;
+- export recoverable backup where possible.
+
+## TOTP Ticker
+
+Do not create a timer per item card.
+
+Use one central `OtpTicker` service:
+
+- tracks current Unix time;
+- emits period boundary events;
+- recalculates codes only when needed;
+- requests GPUI repaint for countdown visuals;
+- supports hidden code mode without skipping generation.
+
+Suggested timing:
+
+- code generation check every 250-500 ms;
+- visual countdown repaint can be smoother if GPUI rendering cost is acceptable;
+- avoid expensive recomputation for large item lists.
+
+## Clipboard
+
+Clicking a code card should copy the current code to clipboard.
+
+Requirements:
+
+- native clipboard integration;
+- temporary success notification;
+- no logging of copied code;
+- no clipboard write if app is locked;
+- optional setting to auto-clear clipboard later.
+
+## Search
+
+Search should work locally over clear-text fields:
+
+- issuer;
+- name/account label.
+
+Do not decrypt all records just to search.
+
+Future improvement:
+
+- fuzzy search;
+- keyboard navigation;
+- command palette.
+
+## Import Support
+
+Use existing Rust parser functionality.
+
+Supported providers:
+
+- 2FAS;
+- Aegis JSON/TXT;
+- Bitwarden CSV/JSON;
+- Ente TXT/encrypted;
 - Google Authenticator QR/migration URI;
-- LastPass json;
-- Proton Authenticator export;
-- Proton Pass zip;
-- 2FAS.
+- LastPass JSON;
+- Proton Authenticator JSON;
+- Proton Authenticator encrypted JSON;
+- Proton Pass ZIP.
 
-MVP import/export:
+Unsupported providers should be visible but disabled if we want parity with current UX:
 
-- manual import from file;
-- manual export to JSON;
-- encrypted export with password.
+- Authy;
+- Microsoft Authenticator.
 
-Дальше:
+## Export and Backups
 
-- automatic encrypted backups;
-- backup pruning: последние 5 daily backups;
-- directory must be under user home unless explicitly changed later.
+Manual export:
+
+- Proton Authenticator JSON;
+- optional password encryption;
+- native save dialog.
+
+Automatic backup:
+
+- encrypted only;
+- user-selected backup directory;
+- default filename:
+
+```text
+Proton Authenticator_export_YYYY-MM-DD.json
+```
+
+Backup retention:
+
+- keep last 5 daily automatic backups;
+- ignore unrelated files;
+- avoid symlink traversal;
+- backup directory should be inside the user's home directory unless a later security review expands this.
 
 ## Proton Sync
 
-Это самый сложный слой, делать после local-only MVP.
+Sync should be built after local-only security and storage are solid.
 
-Нужно портировать из web/Tauri:
+Port the behavior of the existing Tauri/web app into native Rust.
 
-1. Proton auth/session.
-2. User keys decrypt.
-3. Remote authenticator encryption keys:
-   - `GET authenticator/v1/key`
-   - `POST authenticator/v1/key`
-4. Entries:
-   - `GET authenticator/v1/entry`
-   - `POST authenticator/v1/entry/bulk`
-   - `PUT authenticator/v1/entry/bulk`
-   - `DELETE authenticator/v1/entry/bulk`
-   - `PUT authenticator/v1/entry/{id}/order`
-5. Merge:
-   - use `calculate_operations_to_perform` from Rust core;
-   - preserve sync metadata;
-   - tolerate partial failures.
+Required API operations:
 
-Возможные источники для native Proton API:
+```text
+GET    authenticator/v1/key
+POST   authenticator/v1/key
+GET    authenticator/v1/entry
+POST   authenticator/v1/entry/bulk
+PUT    authenticator/v1/entry/bulk
+DELETE authenticator/v1/entry/bulk
+PUT    authenticator/v1/entry/{entry_id}/order
+```
 
-- портировать минимальный subset из `@proton/shared` на Rust;
-- изучить `proton-sdk-rs2` как reference, но не завязываться на него без аудита;
-- на первом этапе оставить sync disabled.
+Native sync responsibilities:
 
-## Миграция с текущей Tauri версии
+- authenticate Proton session;
+- decrypt user keys;
+- fetch remote authenticator keys;
+- create remote authenticator key if missing;
+- encrypt/decrypt remote entries with `proton-authenticator` core;
+- calculate local/remote operations;
+- apply local upserts/deletes;
+- push creates/updates/deletes;
+- preserve revisions and modify times;
+- recover gracefully from partial sync failures.
 
-Приоритетный путь:
+Open implementation decision:
 
-1. Экспорт из старого Tauri приложения через Proton Authenticator JSON.
-2. Импорт в GPUI приложение.
+- write a minimal audited Proton Authenticator sync client in Rust;
+- use `proton-sdk-rs2` only as reference until it is reviewed for this app's security and API requirements.
 
-Позже можно сделать helper:
+## Native Login Direction
 
-- Tauri версия генерирует migration export;
-- GPUI приложение импортирует его при первом запуске.
+Avoid embedding a web login view in the application.
 
-Не рекомендуется в MVP читать IndexedDB напрямую: формат зависит от WebKit storage и Dexie internals.
+Preferred direction:
 
-## Packaging для Linux
+- native OAuth/fork flow where possible;
+- external browser for Proton account authorization if required;
+- local callback/deep-link handling;
+- native session persistence in keyring;
+- no WebView-based login window.
 
-Цели:
+If an external browser flow is required, the application remains native: the browser is external and not part of the app UI stack.
 
-- AppImage для быстрого тестирования;
+## Issuer Icons
+
+Use the existing issuer mapper from Rust core for domain/icon URL mapping.
+
+Icon strategy:
+
+1. MVP: generated initials or local symbolic icons.
+2. Later: optional favicon download/cache.
+
+Icon cache requirements:
+
+- no secret leakage in URLs;
+- cache by issuer/domain only;
+- size limit;
+- offline fallback;
+- no blocking UI on icon fetch.
+
+## Appearance
+
+Design native GPUI components from the beginning.
+
+Initial theme:
+
+- Proton-like palette;
+- light/dark mode;
+- system theme detection if available;
+- high-contrast-ready color choices;
+- readable monospace code rendering;
+- compact and spacious layout options later.
+
+Avoid web CSS mental models. Build reusable GPUI components:
+
+- `OtpCard`;
+- `CountdownRing`;
+- `SearchBar`;
+- `SettingsRow`;
+- `Modal`;
+- `Toast`;
+- `ProviderPicker`;
+- `SecureTextInput`.
+
+## Keyboard UX
+
+Baseline shortcuts:
+
+```text
+Ctrl+N        Add new code
+Ctrl+F        Focus search
+Ctrl+,        Open settings
+Escape        Close modal / clear focus
+Enter         Activate selected item
+Delete        Delete selected item after confirmation
+Ctrl+E        Export
+Ctrl+I        Import
+```
+
+Later:
+
+- command palette;
+- keyboard reordering;
+- full list navigation.
+
+## Linux Integration
+
+Native Linux integrations to implement:
+
+- Secret Service keyring;
+- clipboard;
+- file picker;
+- open logs folder;
+- desktop file metadata;
+- AppImage/deb/rpm packaging;
+- optional fprintd biometrics;
+- system theme detection where practical.
+
+Do not depend on WebKitGTK or browser storage for any Linux integration.
+
+## Packaging
+
+Targets:
+
+- AppImage;
 - `.deb`;
 - `.rpm`;
-- позже Flatpak.
+- later Flatpak.
 
-Нужно учесть runtime dependencies:
+Packaging requirements:
 
-- Secret Service provider: GNOME Keyring, KWallet-compatible Secret Service, KeePassXC Secret Service и т.п.;
-- D-Bus session;
-- GPU/graphics requirements GPUI;
-- font rendering and clipboard integration.
+- include license metadata;
+- include desktop entry;
+- include app icon;
+- declare Secret Service/D-Bus expectations;
+- document GPU/graphics requirements for GPUI;
+- reproducible release artifacts where practical.
+
+## Testing Strategy
+
+### Unit tests
+
+- TOTP model mapping;
+- item encryption/decryption;
+- remote key encryption/decryption;
+- storage key derivation;
+- password verifier;
+- backup filename sorting/pruning;
+- import provider dispatch;
+- sync operation mapping.
+
+### Integration tests
+
+- SQLite migrations;
+- key rotation;
+- import/export round trips;
+- encrypted export round trips;
+- local add/edit/delete/reorder flows;
+- sync operation application with fake remote API.
+
+### Security tests
+
+- no plaintext secret in SQLite encrypted columns;
+- no secret in logs;
+- failed unlock attempt behavior;
+- fallback key warning path;
+- corrupted storage key behavior;
+- migration rollback behavior.
 
 ## Roadmap
 
-### Phase 0 — Skeleton
+### Phase 0 — Native skeleton
 
-- Cargo workspace.
-- GPUI window.
-- Basic theme.
-- Logging.
-- Build scripts.
+- GPUI window boots.
+- GPL-3.0-only license committed.
+- Logging initialized.
+- Basic app state model.
+- Basic native theme.
+- Workspace structure prepared.
 
-### Phase 1 — Local-only MVP
+### Phase 1 — Local-only authenticator
 
-- SQLite storage.
-- Keyring storage key.
-- Add/edit/delete/list OTP.
-- Generate current/next codes via existing Rust core.
-- Click to copy.
+- SQLite repository.
+- Secret Service/keyring storage key.
+- Add TOTP entry.
+- Add Steam entry.
+- List entries.
+- Generate current and next codes.
+- Copy code to clipboard.
 - Search.
-- Manual import/export.
+- Delete entry.
+- Edit entry.
 
 ### Phase 2 — Security parity
 
+- Encrypted local storage.
 - Password app lock.
 - Key rotation.
+- Reset/recovery flow.
+- Fallback storage key warning.
+- No plaintext secret leakage in logs/storage.
+
+### Phase 3 — Import/export/backups
+
+- Manual import.
+- Manual export.
+- Password-protected export.
 - Encrypted automatic backup.
-- Recovery/reset screen.
-- Fallback key warning.
+- Backup pruning.
+- Import result summary UI.
 
-### Phase 3 — UX parity
+### Phase 4 — GPUI UX completion
 
-- Reorder.
-- Issuer icons/cache.
-- Settings.
+- Polished card grid/list.
+- Countdown ring.
+- Settings screen.
+- Modal system.
+- Toast notifications.
 - Keyboard shortcuts.
-- Accessibility pass.
-- Better empty/error states.
+- Reorder support.
+- Issuer icons or initials.
 
-### Phase 4 — Proton Sync
+### Phase 5 — Proton Sync
 
-- Native auth/session.
-- Remote keys.
-- Entries sync.
+- Native Proton auth/session.
+- Remote key fetch/store.
+- Entry sync.
 - Conflict resolution.
 - Offline queue.
+- Sync status UI.
 
-### Phase 5 — Linux integration
+### Phase 6 — Linux production packaging
 
-- Optional fprintd biometrics.
-- Tray/desktop actions if useful.
-- Packaging/signing/update metadata.
-- Crash/error reporting decision.
+- AppImage.
+- deb.
+- rpm.
+- Desktop entry.
+- Icons.
+- Release metadata.
+- Update strategy.
+- Documentation.
 
-## MVP acceptance criteria
+## MVP Acceptance Criteria
 
-- App starts without WebView/WebKitGTK.
-- User can add TOTP and Steam entries.
-- Codes match current Proton Authenticator Rust core output.
-- Local data is encrypted at rest.
-- Storage key is in Linux Secret Service when available.
-- Import/export interoperates with current Proton Authenticator.
-- No secret is logged.
-- Repository has tests for storage crypto, import/export, TOTP generation, and key rotation.
+The first serious MVP is accepted when:
 
-## Open questions
+- the app is a native GPUI application with no WebView;
+- the app can add, edit, delete, search, and list TOTP/Steam codes;
+- generated codes match the existing Proton Authenticator Rust core;
+- local data is encrypted at rest;
+- the storage key is stored through Linux Secret Service when available;
+- import/export is compatible with current Proton Authenticator exports;
+- manual encrypted export works;
+- no secret is logged;
+- the project is GPL-3.0-only;
+- core storage/security paths have tests.
 
-- Какой минимальный Proton auth subset нужен для sync без web stack?
-- Использовать ли `proton-sdk-rs2` как временный reference или писать audited minimal client?
-- Нужны ли tray/menu integrations в MVP?
-- Какой формат темы: Proton-like custom palette или system adaptive?
-- Нужно ли сохранять совместимость с текущими IndexedDB migrations или достаточно export/import?
+## Immediate Next Steps
+
+1. Add GPUI dependency and create the first native window.
+2. Add GPL-3.0-only license file and Cargo metadata.
+3. Add path dependency to `../proton-pass-common/proton-authenticator`.
+4. Build a minimal `AuthenticatorClient` wrapper.
+5. Render a hardcoded test TOTP card in GPUI.
+6. Add SQLite storage crate.
+7. Add keyring storage key service.
+8. Replace hardcoded card with real encrypted local item storage.
