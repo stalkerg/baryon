@@ -197,4 +197,5 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 
 ## Open Decisions / Blockers
 
+- Native Proton Sync protocol validation requires a real Proton account session from `cargo run`.
 - Flatpak metadata is present, but `flatpak-builder` is not available in this environment, so only Rust formatting/tests were verified locally.
