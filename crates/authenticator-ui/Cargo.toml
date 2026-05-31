@@ -9,6 +9,7 @@ authenticator-app.workspace = true
 authenticator-domain.workspace = true
 authenticator-security.workspace = true
 authenticator-storage.workspace = true
+authenticator-sync.workspace = true
 directories.workspace = true
 gpui.workspace = true
 tokio.workspace = true

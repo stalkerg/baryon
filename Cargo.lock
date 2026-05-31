@@ -700,6 +700,7 @@ dependencies = [
  "authenticator-domain",
  "authenticator-security",
  "authenticator-storage",
+ "authenticator-sync",
  "directories",
  "gpui",
  "tokio",

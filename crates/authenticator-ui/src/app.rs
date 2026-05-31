@@ -7,6 +7,9 @@ use authenticator_app::{ImportProvider, LocalAuthenticatorService};
 use authenticator_domain::{AuthenticatorItem, EntryType, ItemUpdate, NewItem, OtpAlgorithm};
 use authenticator_security::KeyringSecretStore;
 use authenticator_storage::LibsqlItemRepository;
+use authenticator_sync::{
+    PendingSecondFactorSession, ProtonAPISession, ProtonLoginOutcome, ProtonSessionService,
+};
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
     AnyElement, App, Application, Bounds, ClipboardItem, Context, Entity, Focusable, IntoElement,
@@ -71,15 +74,19 @@ async fn open_service(
     let repo = LibsqlItemRepository::open(&db_path)
         .await
         .map_err(|e| e.to_string())?;
+    let keyring = app_secret_store();
+    LocalAuthenticatorService::open(repo, keyring, allow_fallback_creation)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn app_secret_store() -> KeyringSecretStore {
     let service_name = if cfg!(debug_assertions) {
         KeyringSecretStore::DEV_SERVICE_NAME
     } else {
         KeyringSecretStore::SERVICE_NAME
     };
-    let keyring = KeyringSecretStore::new(service_name);
-    LocalAuthenticatorService::open(repo, keyring, allow_fallback_creation)
-        .await
-        .map_err(|e| e.to_string())
+    KeyringSecretStore::new(service_name)
 }
 
 fn database_path() -> Result<PathBuf, String> {
@@ -185,13 +192,50 @@ enum MoveDirection {
     Down,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ProtonAuthStatus {
+    SignedOut,
+    Busy { message: String },
+    AwaitingSecondFactor { username: String },
+    Authenticated { username: String },
+    Error { message: String },
+}
+
+impl ProtonAuthStatus {
+    fn badge_label(&self) -> &'static str {
+        match self {
+            Self::SignedOut => "Not signed in",
+            Self::Busy { .. } => "Working",
+            Self::AwaitingSecondFactor { .. } => "2FA required",
+            Self::Authenticated { .. } => "Connected",
+            Self::Error { .. } => "Auth error",
+        }
+    }
+}
+
+enum ProtonSecondFactorTaskResult {
+    Ready(ProtonAPISession),
+    Failed {
+        pending: PendingSecondFactorSession,
+        username: String,
+        message: String,
+    },
+}
+
 struct RootView {
     runtime: Runtime,
     service: UiService,
+    proton_session_service: ProtonSessionService<KeyringSecretStore>,
+    proton_session: Option<ProtonAPISession>,
+    proton_pending_second_factor: Option<PendingSecondFactorSession>,
+    proton_auth_status: ProtonAuthStatus,
     loaded_items: Vec<AuthenticatorItem>,
     state: AuthenticatorAppState,
     theme: Theme,
     search_input: Entity<TextInput>,
+    proton_username: Entity<TextInput>,
+    proton_password: Entity<TextInput>,
+    proton_second_factor_code: Entity<TextInput>,
     unlock_password: Entity<TextInput>,
     lock_password: Entity<TextInput>,
     lock_password_confirmation: Entity<TextInput>,
@@ -208,6 +252,9 @@ struct RootView {
 impl RootView {
     fn new(runtime: Runtime, service: UiService, cx: &mut Context<Self>) -> Self {
         let search_input = cx.new(|cx| TextInput::new("Search issuer or account", cx));
+        let proton_username = cx.new(|cx| TextInput::new("Proton username or email", cx));
+        let proton_password = cx.new(|cx| TextInput::new_secure("Proton password", cx));
+        let proton_second_factor_code = cx.new(|cx| TextInput::new("2FA code", cx));
         let unlock_password = cx.new(|cx| TextInput::new_secure("Password", cx));
         let lock_password = cx.new(|cx| TextInput::new_secure("New password", cx));
         let lock_password_confirmation =
@@ -225,13 +272,48 @@ impl RootView {
                     .ok()
                     .flatten()
             });
+        let proton_session_service = ProtonSessionService::new(app_secret_store());
+        let (proton_session, proton_auth_status, startup_notification) = match runtime
+            .block_on(async { proton_session_service.restore_saved_session() })
+        {
+            Ok(Some(session)) => {
+                let username = session.username.clone();
+                (
+                    Some(session),
+                    ProtonAuthStatus::Authenticated { username },
+                    "Native GPUI app is using local libSQL storage; Proton session restored from Secret Service."
+                        .to_string(),
+                )
+            }
+            Ok(None) => (
+                None,
+                ProtonAuthStatus::SignedOut,
+                "Native GPUI app is using local libSQL storage".to_string(),
+            ),
+            Err(err) => (
+                None,
+                ProtonAuthStatus::Error {
+                    message: err.to_string(),
+                },
+                format!(
+                    "Native GPUI app is using local libSQL storage; Proton session restore failed: {err}"
+                ),
+            ),
+        };
         let mut this = Self {
             runtime,
             service,
+            proton_session_service,
+            proton_session,
+            proton_pending_second_factor: None,
+            proton_auth_status,
             loaded_items: Vec::new(),
             state: AuthenticatorAppState::new(AppStatus::Launching),
             theme: Theme::dark(),
             search_input,
+            proton_username,
+            proton_password,
+            proton_second_factor_code,
             unlock_password,
             lock_password,
             lock_password_confirmation,
@@ -244,7 +326,7 @@ impl RootView {
             pending_delete: None,
             pending_reset: false,
         };
-        this.reload_current_items("Native GPUI app is using local libSQL storage".to_string());
+        this.reload_current_items(startup_notification);
         this
     }
 
@@ -1143,6 +1225,270 @@ impl RootView {
         cx.notify();
     }
 
+    fn sign_in_proton(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let username = self.proton_username.read(cx).text().trim().to_string();
+        let password = self.proton_password.read(cx).text();
+
+        if username.is_empty() {
+            self.state.notification = Some("Enter your Proton username or email".to_string());
+            cx.notify();
+            return;
+        }
+        if password.is_empty() {
+            self.state.notification = Some("Enter your Proton password".to_string());
+            cx.notify();
+            return;
+        }
+
+        self.proton_auth_status = ProtonAuthStatus::Busy {
+            message: "Signing in to Proton with native SRP…".to_string(),
+        };
+        self.state.notification = Some("Signing in to Proton…".to_string());
+        self.proton_password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.proton_second_factor_code
+            .update(cx, |input, cx| input.set_text("", cx));
+
+        let service = self.proton_session_service.clone();
+        let login_username = username.clone();
+        let task = self
+            .runtime
+            .spawn(async move { service.begin_login(login_username, &password).await });
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = match task.await {
+                    Ok(result) => result.map_err(|err| err.to_string()),
+                    Err(err) => Err(format!("Proton sign-in task failed: {err}")),
+                };
+                let _ = cx.update(|_, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.finish_proton_login(username, result, cx);
+                    });
+                });
+            })
+            .detach();
+        cx.notify();
+    }
+
+    fn finish_proton_login(
+        &mut self,
+        username: String,
+        result: Result<ProtonLoginOutcome, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(ProtonLoginOutcome::Ready { session }) => {
+                let username = session.username.clone();
+                self.proton_session = Some(session);
+                self.proton_pending_second_factor = None;
+                self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
+                self.proton_second_factor_code
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.state.notification =
+                    Some("Proton session established and stored in Secret Service.".to_string());
+            }
+            Ok(ProtonLoginOutcome::NeedsSecondFactor { pending }) => {
+                self.proton_session = None;
+                self.proton_pending_second_factor = Some(pending);
+                self.proton_auth_status = ProtonAuthStatus::AwaitingSecondFactor { username };
+                self.state.notification =
+                    Some("Enter the Proton two-factor authentication code.".to_string());
+            }
+            Err(message) => {
+                self.proton_session = None;
+                self.proton_pending_second_factor = None;
+                self.proton_auth_status = ProtonAuthStatus::Error {
+                    message: message.clone(),
+                };
+                self.state.notification = Some(format!("Proton sign-in failed: {message}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn verify_proton_second_factor(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut pending) = self.proton_pending_second_factor.take() else {
+            self.state.notification = Some("Start Proton sign-in first".to_string());
+            cx.notify();
+            return;
+        };
+        let code = self
+            .proton_second_factor_code
+            .read(cx)
+            .text()
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect::<String>();
+        if code.is_empty() {
+            self.proton_pending_second_factor = Some(pending);
+            self.state.notification = Some("Enter the Proton 2FA code".to_string());
+            cx.notify();
+            return;
+        }
+        let username = match &self.proton_auth_status {
+            ProtonAuthStatus::AwaitingSecondFactor { username } => username.clone(),
+            _ => "Proton account".to_string(),
+        };
+
+        self.proton_auth_status = ProtonAuthStatus::Busy {
+            message: "Verifying Proton two-factor code…".to_string(),
+        };
+        self.state.notification = Some("Verifying Proton 2FA…".to_string());
+
+        let service = self.proton_session_service.clone();
+        let task = self.runtime.spawn(async move {
+            match service.complete_second_factor(&mut pending, code).await {
+                Ok(session) => ProtonSecondFactorTaskResult::Ready(session),
+                Err(err) => ProtonSecondFactorTaskResult::Failed {
+                    pending,
+                    username,
+                    message: err.to_string(),
+                },
+            }
+        });
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = task
+                    .await
+                    .map_err(|err| format!("Proton 2FA task failed: {err}"));
+                let _ = cx.update(|_, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.finish_proton_second_factor(result, cx);
+                    });
+                });
+            })
+            .detach();
+        cx.notify();
+    }
+
+    fn finish_proton_second_factor(
+        &mut self,
+        result: Result<ProtonSecondFactorTaskResult, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(ProtonSecondFactorTaskResult::Ready(session)) => {
+                let username = session.username.clone();
+                self.proton_session = Some(session);
+                self.proton_pending_second_factor = None;
+                self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
+                self.proton_second_factor_code
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.state.notification =
+                    Some("Proton 2FA accepted; session stored in Secret Service.".to_string());
+            }
+            Ok(ProtonSecondFactorTaskResult::Failed {
+                pending,
+                username,
+                message,
+            }) => {
+                self.proton_session = None;
+                self.proton_pending_second_factor = Some(pending);
+                self.proton_auth_status = ProtonAuthStatus::AwaitingSecondFactor { username };
+                self.state.notification = Some(format!("Proton 2FA failed: {message}"));
+            }
+            Err(message) => {
+                self.proton_session = None;
+                self.proton_pending_second_factor = None;
+                self.proton_auth_status = ProtonAuthStatus::Error {
+                    message: message.clone(),
+                };
+                self.state.notification = Some(message);
+            }
+        }
+        cx.notify();
+    }
+
+    fn cancel_proton_second_factor(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.proton_pending_second_factor = None;
+        self.proton_auth_status = ProtonAuthStatus::SignedOut;
+        self.proton_second_factor_code
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.state.notification = Some("Proton sign-in cancelled".to_string());
+        cx.notify();
+    }
+
+    fn sign_out_proton(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(err) = self.proton_session_service.sign_out() {
+            self.state.notification = Some(format!("Failed to remove Proton session: {err}"));
+            cx.notify();
+            return;
+        }
+
+        let Some(mut session) = self.proton_session.take() else {
+            self.proton_pending_second_factor = None;
+            self.proton_auth_status = ProtonAuthStatus::SignedOut;
+            self.state.notification = Some("Stored Proton session removed".to_string());
+            cx.notify();
+            return;
+        };
+
+        self.proton_pending_second_factor = None;
+        self.proton_auth_status = ProtonAuthStatus::Busy {
+            message: "Signing out from Proton…".to_string(),
+        };
+        self.proton_second_factor_code
+            .update(cx, |input, cx| input.set_text("", cx));
+
+        let task = self.runtime.spawn(async move {
+            session
+                .end_from_session()
+                .await
+                .map_err(|err| err.to_string())
+        });
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = match task.await {
+                    Ok(result) => result,
+                    Err(err) => Err(format!("Proton sign-out task failed: {err}")),
+                };
+                let _ = cx.update(|_, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.finish_proton_sign_out(result, cx);
+                    });
+                });
+            })
+            .detach();
+        cx.notify();
+    }
+
+    fn finish_proton_sign_out(&mut self, result: Result<bool, String>, cx: &mut Context<Self>) {
+        self.proton_session = None;
+        self.proton_pending_second_factor = None;
+        self.proton_auth_status = ProtonAuthStatus::SignedOut;
+        self.state.notification = Some(match result {
+            Ok(true) => "Signed out from Proton and removed the local session.".to_string(),
+            Ok(false) => "Removed the local Proton session.".to_string(),
+            Err(message) => format!(
+                "Removed the local Proton session. Remote sign-out did not complete: {message}"
+            ),
+        });
+        cx.notify();
+    }
+
     fn copied_code(&mut self, cx: &mut Context<Self>) {
         self.state.notification = Some("Code copied to clipboard".to_string());
         cx.notify();
@@ -1197,6 +1543,10 @@ impl Render for RootView {
                 theme,
                 &self.state,
                 self.search_input.clone(),
+                &self.proton_auth_status,
+                self.proton_username.clone(),
+                self.proton_password.clone(),
+                self.proton_second_factor_code.clone(),
                 self.lock_password.clone(),
                 self.lock_password_confirmation.clone(),
                 self.import_provider,
@@ -1272,6 +1622,10 @@ fn main_content(
     theme: Theme,
     state: &AuthenticatorAppState,
     search_input: Entity<TextInput>,
+    proton_auth_status: &ProtonAuthStatus,
+    proton_username: Entity<TextInput>,
+    proton_password: Entity<TextInput>,
+    proton_second_factor_code: Entity<TextInput>,
     lock_password: Entity<TextInput>,
     lock_password_confirmation: Entity<TextInput>,
     import_provider: ImportProvider,
@@ -1340,6 +1694,14 @@ fn main_content(
                         )),
                 ),
         )
+        .child(proton_sync_panel(
+            theme,
+            proton_auth_status,
+            proton_username,
+            proton_password,
+            proton_second_factor_code,
+            cx,
+        ))
         .child(security_panel(
             theme,
             lock_password,
@@ -1406,6 +1768,153 @@ fn unlock_panel(
                 .child(danger_button(
                     "Reset local data",
                     cx.listener(RootView::request_local_reset),
+                )),
+        )
+}
+
+fn proton_sync_panel(
+    theme: Theme,
+    status: &ProtonAuthStatus,
+    username: Entity<TextInput>,
+    password: Entity<TextInput>,
+    second_factor_code: Entity<TextInput>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let body = match status {
+        ProtonAuthStatus::SignedOut => proton_sign_in_controls(
+            theme,
+            username,
+            password,
+            "Sign in with your Proton account to enable native sync.",
+            None,
+            cx,
+        )
+        .into_any_element(),
+        ProtonAuthStatus::Error { message } => proton_sign_in_controls(
+            theme,
+            username,
+            password,
+            "Sign in again after resolving the Proton session error.",
+            Some(message.clone()),
+            cx,
+        )
+        .into_any_element(),
+        ProtonAuthStatus::Busy { message } => div()
+            .text_color(theme.muted_text)
+            .child(message.clone())
+            .into_any_element(),
+        ProtonAuthStatus::AwaitingSecondFactor { username: account } => div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_color(theme.muted_text)
+                    .child(format!("{account} requires a Proton two-factor code.")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().w(px(240.0)).child(labeled_input(
+                        theme,
+                        "Two-factor code",
+                        second_factor_code,
+                    )))
+                    .child(primary_button(
+                        "Verify 2FA",
+                        cx.listener(RootView::verify_proton_second_factor),
+                    ))
+                    .child(secondary_button(
+                        "Cancel",
+                        cx.listener(RootView::cancel_proton_second_factor),
+                    )),
+            )
+            .into_any_element(),
+        ProtonAuthStatus::Authenticated { username: account } => div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().text_color(theme.muted_text).child(format!(
+                "Signed in as {account}. Session credentials are stored in Secret Service."
+            )))
+            .child(div().flex().gap_2().child(secondary_button(
+                "Sign out",
+                cx.listener(RootView::sign_out_proton),
+            )))
+            .into_any_element(),
+    };
+
+    div()
+        .rounded_md()
+        .bg(theme.panel)
+        .border_1()
+        .border_color(theme.border)
+        .p(px(14.0))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(div().text_xl().child("Proton Sync"))
+                .child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_color(theme.muted_text)
+                        .child(status.badge_label()),
+                ),
+        )
+        .child(div().text_color(theme.muted_text).child(
+            "Native SRP login through proton-sdk-rs2; no browser, WebView, Tauri, or plaintext token fallback.",
+        ))
+        .child(body)
+}
+
+fn proton_sign_in_controls(
+    theme: Theme,
+    username: Entity<TextInput>,
+    password: Entity<TextInput>,
+    help: &'static str,
+    error: Option<String>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(div().text_color(theme.muted_text).child(help))
+        .children(
+            error
+                .into_iter()
+                .map(|message| div().text_color(theme.danger).child(message)),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(div().w(px(300.0)).child(labeled_input(
+                    theme,
+                    "Username or email",
+                    username,
+                )))
+                .child(
+                    div()
+                        .w(px(300.0))
+                        .child(labeled_input(theme, "Password", password)),
+                )
+                .child(primary_button(
+                    "Sign in",
+                    cx.listener(RootView::sign_in_proton),
                 )),
         )
 }
@@ -1884,12 +2393,31 @@ fn base_button(
 
 #[cfg(test)]
 mod tests {
-    use super::issuer_initials;
+    use super::{ProtonAuthStatus, issuer_initials};
 
     #[test]
     fn issuer_initials_use_words_or_first_graphemes() {
         assert_eq!(issuer_initials("Proton Mail"), "PM");
         assert_eq!(issuer_initials("GitHub"), "GI");
         assert_eq!(issuer_initials("  "), "?");
+    }
+
+    #[test]
+    fn proton_auth_status_badge_labels_are_stable() {
+        assert_eq!(ProtonAuthStatus::SignedOut.badge_label(), "Not signed in");
+        assert_eq!(
+            ProtonAuthStatus::AwaitingSecondFactor {
+                username: "alice@example.test".to_string()
+            }
+            .badge_label(),
+            "2FA required"
+        );
+        assert_eq!(
+            ProtonAuthStatus::Authenticated {
+                username: "alice@example.test".to_string()
+            }
+            .badge_label(),
+            "Connected"
+        );
     }
 }

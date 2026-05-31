@@ -126,7 +126,7 @@ where
 
     pub async fn complete_second_factor(
         &self,
-        mut pending: PendingSecondFactorSession,
+        pending: &mut PendingSecondFactorSession,
         code: String,
     ) -> Result<ProtonAPISession, ProtonSessionError> {
         pending.session.apply_second_factor_code(code).await?;
@@ -135,7 +135,7 @@ where
             .apply_data_password(&pending.password)
             .await?;
         self.save_authenticated_session(&pending.session)?;
-        Ok(pending.session)
+        Ok(pending.session.clone())
     }
 
     pub fn save_authenticated_session(
