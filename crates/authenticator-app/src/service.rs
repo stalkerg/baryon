@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use authenticator_domain::{AuthenticatorItem, GeneratedCode, ItemUpdate, NewItem, generate_codes};
+use authenticator_import::{
+    ImportProvider, ImportSummary, export_items, export_items_with_password, import_items,
+};
 use authenticator_security::{
     OfflineVerifier, PasswordKdf, PasswordVerifier, SecretStore, StorageKey, StorageKeyRef,
     StorageKeySource,
@@ -38,6 +41,8 @@ pub enum AppError {
     Password(#[from] authenticator_security::password::PasswordError),
     #[error("storage key ref does not contain a password verifier")]
     MissingPasswordVerifier,
+    #[error("import/export error: {0}")]
+    ImportExport(#[from] authenticator_import::ImportError),
 }
 
 pub struct LocalAuthenticatorService<S>
@@ -203,6 +208,39 @@ where
         Ok(self.repository.search_items(query, key).await?)
     }
 
+    pub async fn import_from_bytes(
+        &self,
+        provider: ImportProvider,
+        bytes: &[u8],
+        password: Option<&str>,
+    ) -> Result<ImportSummary, AppError> {
+        let key = self.storage_key()?;
+        let mut summary = import_items(provider, bytes, password)?;
+        let mut order = self
+            .repository
+            .max_order()
+            .await?
+            .map_or(0.0, |max| max + 1.0);
+        for item in &mut summary.imported {
+            item.order = order;
+            order += 1.0;
+            self.repository.upsert_item(item, key).await?;
+        }
+        Ok(summary)
+    }
+
+    pub async fn export_to_proton_json(&self, password: Option<&str>) -> Result<String, AppError> {
+        let items = self.list_items().await?;
+        match password {
+            Some(password) => Ok(export_items_with_password(&items, password)?),
+            None => Ok(export_items(&items)?),
+        }
+    }
+
+    pub async fn encrypted_backup_json(&self, password: &str) -> Result<String, AppError> {
+        self.export_to_proton_json(Some(password)).await
+    }
+
     pub fn generate_codes_for_items(
         &self,
         items: &[AuthenticatorItem],
@@ -358,6 +396,33 @@ mod tests {
         let key_ref = service.repository().get_storage_key_ref().await.unwrap();
         assert_eq!(key_ref.source, StorageKeySource::Fallback);
         assert!(key_ref.unsafe_key.is_some());
+    }
+
+    #[tokio::test]
+    async fn service_exports_and_imports_proton_json() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let service = LocalAuthenticatorService::open(repo, store, false)
+            .await
+            .unwrap();
+        service.add_item(new_item("alice")).await.unwrap();
+        let exported = service.export_to_proton_json(None).await.unwrap();
+
+        let target_repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let target_store = MemorySecretStore::default();
+        let target = LocalAuthenticatorService::open(target_repo, target_store, false)
+            .await
+            .unwrap();
+        let summary = target
+            .import_from_bytes(
+                ImportProvider::ProtonAuthenticatorJson,
+                exported.as_bytes(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(summary.imported.len(), 1);
+        assert_eq!(target.list_items().await.unwrap().len(), 1);
     }
 
     #[tokio::test]

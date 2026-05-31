@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 authenticator-domain.workspace = true
+authenticator-import.workspace = true
 authenticator-security.workspace = true
 authenticator-storage.workspace = true
 thiserror.workspace = true

@@ -63,6 +63,12 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 - Added explicit fallback warning screen and consent button.
 - Added a temporary native local “Add sample TOTP” action that exercises the real encrypted add/list/delete flow; the full add/edit form remains next.
 
+
+- Added import/export application-service methods:
+  - import from supported provider bytes through the Proton Rust core;
+  - persist imported items into encrypted libSQL storage;
+  - Proton Authenticator JSON export;
+  - password-protected Proton export for manual encrypted export / backup use.
 - Added password-lock service foundation:
   - Argon2id password-derived storage key;
   - encrypted offline verifier;
@@ -73,7 +79,7 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 
 ## Test Coverage Snapshot
 
-- 31 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync crates.
+- 32 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync crates.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, Proton export round trips, encrypted export round trips, backup pruning, and local pending sync operation mapping.
 
 ## Next Actions
@@ -83,7 +89,8 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 3. Add delete confirmation before destructive deletion.
 4. Add Steam entry creation in the UI.
 5. Add password unlock / enable-lock UI over the implemented password-lock service.
-6. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
+6. Add native import/export file dialog UI over the implemented service methods.
+7. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
 
 ## Open Decisions / Blockers
 
