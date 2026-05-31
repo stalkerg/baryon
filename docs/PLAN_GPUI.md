@@ -614,24 +614,29 @@ Native sync responsibilities:
 - preserve revisions and modify times;
 - recover gracefully from partial sync failures.
 
-Open implementation decision:
+Chosen implementation direction:
 
-- write a minimal audited Proton Authenticator sync client in Rust;
-- use `proton-sdk-rs2` only as reference until it is reviewed for this app's security and API requirements.
+- use the existing native SRP/session implementation from `../proton-sdk-rs2/crates/proton-sdk-rs2`;
+- keep the login UI fully native in GPUI;
+- do not use an embedded browser, external browser, OAuth WebView, Tauri login window, or manual token entry;
+- persist Proton session credentials only through Linux Secret Service/keyring;
+- never fall back to plaintext session-token storage;
+- subscribe to token refresh events and update the keyring credentials immediately;
+- implement the Authenticator-specific sync API client natively on top of the restored `ProtonAPISession`.
 
 ## Native Login Direction
 
 Avoid embedding a web login view in the application.
 
-Preferred direction:
+Chosen direction:
 
-- native OAuth/fork flow where possible;
-- external browser for Proton account authorization if required;
-- local callback/deep-link handling;
-- native session persistence in keyring;
-- no WebView-based login window.
-
-If an external browser flow is required, the application remains native: the browser is external and not part of the app UI stack.
+- native SRP login using `proton-sdk-rs2`;
+- username/password form rendered in GPUI;
+- native 2FA prompt rendered in GPUI when required;
+- data-password/key-salt handling through `proton-sdk-rs2`;
+- session resume and token refresh through `proton-sdk-rs2`;
+- Secret Service/keyring persistence for `StoredCredentials`;
+- no plaintext token fallback.
 
 ## Issuer Icons
 

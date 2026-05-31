@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 ## Current Stage
 
 - Stage: Phase 5 — Proton Sync
-- Status: blocked pending native Proton authentication/session design decision
+- Status: in progress — native SRP/session via `proton-sdk-rs2`
 - Last updated: 2026-06-01
 
 ## Governing Constraints
@@ -113,6 +113,11 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - desktop entry, AppStream metadata, and scalable SVG icon;
   - minimal runtime permissions for Wayland/X11 fallback, DRI, Secret Service, and desktop portals;
   - `docs/RUNNING.md` with `cargo run`, tests, and Flatpak build/run instructions.
+- Chosen Phase 5 native authentication direction:
+  - reuse `../proton-sdk-rs2/crates/proton-sdk-rs2` for SRP, 2FA, data-password/key-salt handling, session resume, and token refresh;
+  - implement GPUI-native username/password and 2FA surfaces;
+  - persist Proton `StoredCredentials` only through Linux Secret Service/keyring;
+  - do not use browser, WebView, Tauri login, OAuth web flow, manual token entry, or plaintext token fallback.
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
 
 ## Test Coverage Snapshot
@@ -122,10 +127,10 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 
 ## Next Actions
 
-1. Ask the user to choose the native Proton authentication/session design before Phase 5 implementation.
-2. For release Flatpak packaging, replace development build-time network access with generated Cargo sources and validate with `flatpak-builder` when available.
+1. Implement Phase 5 native Proton session foundation on top of `proton-sdk-rs2`.
+2. Implement Authenticator-specific sync API client and connect it to local encrypted storage.
+3. For release Flatpak packaging, replace development build-time network access with generated Cargo sources and validate with `flatpak-builder` when available.
 
 ## Open Decisions / Blockers
 
-- Proton Sync native authentication/session design is an explicit future product/security decision. Do not invent a hacky login or WebView flow.
 - Flatpak metadata is present, but `flatpak-builder` is not available in this environment, so only Rust formatting/tests were verified locally.
