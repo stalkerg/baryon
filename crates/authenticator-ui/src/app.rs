@@ -4,7 +4,7 @@ use crate::components::text_input::{TextInput, bind_keys as bind_text_input_keys
 use crate::state::{AppStatus, AuthenticatorAppState, AuthenticatorItemViewModel, unix_now};
 use crate::theme::Theme;
 use authenticator_app::LocalAuthenticatorService;
-use authenticator_domain::{AuthenticatorItem, EntryType, NewItem, OtpAlgorithm};
+use authenticator_domain::{AuthenticatorItem, EntryType, ItemUpdate, NewItem, OtpAlgorithm};
 use authenticator_security::KeyringSecretStore;
 use authenticator_storage::LibsqlItemRepository;
 use directories::ProjectDirs;
@@ -80,6 +80,7 @@ fn database_path() -> Result<PathBuf, String> {
 type UiService = Result<LocalAuthenticatorService<KeyringSecretStore>, String>;
 
 struct AddForm {
+    editing_id: Option<String>,
     entry_type: EntryType,
     issuer: Entity<TextInput>,
     name: Entity<TextInput>,
@@ -250,11 +251,43 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.add_form = Some(AddForm {
+            editing_id: None,
             entry_type: EntryType::Totp,
             issuer: cx.new(|cx| TextInput::new("Issuer", cx)),
             name: cx.new(|cx| TextInput::new("Account / name", cx)),
             secret: cx.new(|cx| TextInput::new("Secret", cx)),
             note: cx.new(|cx| TextInput::new("Note", cx)),
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn open_edit_form(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(item) = self.loaded_items.iter().find(|item| item.id == id).cloned() else {
+            self.state.notification = Some("Entry was not found".to_string());
+            cx.notify();
+            return;
+        };
+
+        let issuer = cx.new(|cx| TextInput::new("Issuer", cx));
+        issuer.update(cx, |input, cx| input.set_text(item.issuer.clone(), cx));
+
+        let name = cx.new(|cx| TextInput::new("Account / name", cx));
+        name.update(cx, |input, cx| input.set_text(item.name.clone(), cx));
+
+        let secret = cx.new(|cx| TextInput::new("Secret", cx));
+        secret.update(cx, |input, cx| input.set_text(item.secret.clone(), cx));
+
+        let note = cx.new(|cx| TextInput::new("Note", cx));
+        note.update(cx, |input, cx| input.set_text(item.note.clone(), cx));
+
+        self.add_form = Some(AddForm {
+            editing_id: Some(item.id),
+            entry_type: item.entry_type,
+            issuer,
+            name,
+            secret,
+            note,
             error: None,
         });
         cx.notify();
@@ -300,27 +333,46 @@ impl RootView {
         let name = form.name.read(cx).text();
         let secret = form.secret.read(cx).text();
         let note = form.note.read(cx).text();
-        let item = NewItem {
-            entry_type,
-            issuer: if entry_type == EntryType::Steam {
-                "Steam".to_string()
-            } else {
-                issuer
-            },
-            name,
-            note,
-            period: 30,
-            digits: if entry_type == EntryType::Steam { 5 } else { 6 },
-            algorithm: OtpAlgorithm::Sha1,
-            secret,
+        let editing_id = form.editing_id.clone();
+        let normalized_issuer = if entry_type == EntryType::Steam {
+            "Steam".to_string()
+        } else {
+            issuer
         };
 
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
-                match self.runtime.block_on(service.add_item(item)) {
+                let result = if let Some(id) = editing_id {
+                    self.runtime.block_on(service.update_item(
+                        &id,
+                        ItemUpdate {
+                            entry_type,
+                            issuer: normalized_issuer,
+                            name,
+                            note,
+                            period: 30,
+                            digits: if entry_type == EntryType::Steam { 5 } else { 6 },
+                            algorithm: OtpAlgorithm::Sha1,
+                            secret,
+                        },
+                    ))
+                } else {
+                    self.runtime.block_on(service.add_item(NewItem {
+                        entry_type,
+                        issuer: normalized_issuer,
+                        name,
+                        note,
+                        period: 30,
+                        digits: if entry_type == EntryType::Steam { 5 } else { 6 },
+                        algorithm: OtpAlgorithm::Sha1,
+                        secret,
+                    }))
+                };
+
+                match result {
                     Ok(_) => {
                         self.add_form = None;
-                        self.reload_all_items("Added local entry".to_string());
+                        self.reload_all_items("Saved local entry".to_string());
                     }
                     Err(err) => {
                         if let Some(form) = self.add_form.as_mut() {
@@ -551,6 +603,16 @@ fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
         EntryType::Totp => "Type: TOTP",
         EntryType::Steam => "Type: Steam",
     };
+    let title = if form.editing_id.is_some() {
+        "Edit authenticator entry"
+    } else {
+        "Add authenticator entry"
+    };
+    let save_label = if form.editing_id.is_some() {
+        "Save changes"
+    } else {
+        "Save entry"
+    };
     div()
         .rounded_md()
         .bg(theme.panel)
@@ -560,7 +622,7 @@ fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
         .flex()
         .flex_col()
         .gap_3()
-        .child(div().text_xl().child("Add authenticator entry"))
+        .child(div().text_xl().child(title))
         .child(div().flex().gap_2().child(secondary_button(
             type_label,
             cx.listener(RootView::toggle_add_entry_type),
@@ -579,7 +641,7 @@ fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
                 .flex()
                 .gap_2()
                 .child(primary_button(
-                    "Save entry",
+                    save_label,
                     cx.listener(RootView::submit_add_form),
                 ))
                 .child(secondary_button(
@@ -661,6 +723,7 @@ fn item_card(
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let code_to_copy = item.current_code.clone();
+    let edit_id = item.id.clone();
     let delete_id = item.id.clone();
     div()
         .rounded_md()
@@ -717,6 +780,10 @@ fn item_card(
                         .text_color(theme.muted_text)
                         .child(format!("next {}", item.next_code)),
                 )
+                .child(secondary_button(
+                    "Edit",
+                    cx.listener(move |this, _, _, cx| this.open_edit_form(edit_id.clone(), cx)),
+                ))
                 .child(danger_button(
                     "Delete",
                     cx.listener(move |this, _, _, cx| this.request_delete(delete_id.clone(), cx)),

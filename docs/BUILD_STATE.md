@@ -62,13 +62,10 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 - Added native clipboard copy on code click through GPUI clipboard APIs.
 - Added explicit fallback warning screen and consent button.
 - Added a temporary native local “Add sample TOTP” action that exercises the real encrypted add/list/delete flow; the full add/edit form remains next.
-
-
-
 - Added local reorder support in storage and app service with tests.
-
 - Replaced the temporary add action with a native GPUI add-entry panel using reusable native text inputs.
 - Added UI support for creating both TOTP and Steam entries through the real service/storage path.
+- Added edit-entry UI using the same native GPUI text-input form and real encrypted update service path.
 - Added native search input UI backed by clear-text metadata search.
 - Added delete confirmation before removing a local entry.
 - Added import/export application-service methods:
@@ -91,11 +88,10 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 
 ## Next Actions
 
-1. Add edit-entry UI using the same native text-input form.
-2. Add drag/drop or keyboard reorder UI over the implemented reorder service.
-3. Add password unlock / enable-lock UI over the implemented password-lock service.
-4. Add native import/export file dialog UI over the implemented service methods.
-5. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
+1. Add drag/drop or keyboard reorder UI over the implemented reorder service.
+2. Add password unlock / enable-lock UI over the implemented password-lock service.
+3. Add native import/export file dialog UI over the implemented service methods.
+4. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
 
 ## Open Decisions / Blockers
 
