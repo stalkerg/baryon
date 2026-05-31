@@ -3,14 +3,15 @@
 use crate::components::text_input::{TextInput, bind_keys as bind_text_input_keys};
 use crate::state::{AppStatus, AuthenticatorAppState, AuthenticatorItemViewModel, unix_now};
 use crate::theme::Theme;
-use authenticator_app::LocalAuthenticatorService;
+use authenticator_app::{ImportProvider, LocalAuthenticatorService};
 use authenticator_domain::{AuthenticatorItem, EntryType, ItemUpdate, NewItem, OtpAlgorithm};
 use authenticator_security::KeyringSecretStore;
 use authenticator_storage::LibsqlItemRepository;
-use directories::ProjectDirs;
+use directories::{ProjectDirs, UserDirs};
 use gpui::{
     AnyElement, App, Application, Bounds, ClipboardItem, Context, Entity, IntoElement,
-    SharedString, Timer, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+    PathPromptOptions, SharedString, Timer, Window, WindowBounds, WindowOptions, div, prelude::*,
+    px, rgb, size,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -77,6 +78,57 @@ fn database_path() -> Result<PathBuf, String> {
     Ok(data_dir.join("authenticator.libsql"))
 }
 
+fn default_dialog_dir() -> PathBuf {
+    UserDirs::new()
+        .and_then(|dirs| {
+            dirs.document_dir()
+                .or_else(|| dirs.home_dir().into())
+                .map(|path| path.to_path_buf())
+        })
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn display_file_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn import_provider_label(provider: ImportProvider) -> &'static str {
+    match provider {
+        ImportProvider::TwoFas => "2FAS",
+        ImportProvider::AegisJson => "Aegis JSON",
+        ImportProvider::AegisTxt => "Aegis TXT",
+        ImportProvider::BitwardenCsv => "Bitwarden CSV",
+        ImportProvider::BitwardenJson => "Bitwarden JSON",
+        ImportProvider::EnteTxt => "Ente TXT",
+        ImportProvider::EnteEncrypted => "Ente encrypted",
+        ImportProvider::GoogleAuthenticatorUri => "Google Authenticator URI",
+        ImportProvider::LastPassJson => "LastPass JSON",
+        ImportProvider::ProtonAuthenticatorJson => "Proton Authenticator JSON",
+        ImportProvider::ProtonAuthenticatorEncryptedJson => "Proton Authenticator encrypted JSON",
+        ImportProvider::ProtonPassZip => "Proton Pass ZIP",
+    }
+}
+
+fn next_import_provider(provider: ImportProvider) -> ImportProvider {
+    match provider {
+        ImportProvider::TwoFas => ImportProvider::AegisJson,
+        ImportProvider::AegisJson => ImportProvider::AegisTxt,
+        ImportProvider::AegisTxt => ImportProvider::BitwardenCsv,
+        ImportProvider::BitwardenCsv => ImportProvider::BitwardenJson,
+        ImportProvider::BitwardenJson => ImportProvider::EnteTxt,
+        ImportProvider::EnteTxt => ImportProvider::EnteEncrypted,
+        ImportProvider::EnteEncrypted => ImportProvider::GoogleAuthenticatorUri,
+        ImportProvider::GoogleAuthenticatorUri => ImportProvider::LastPassJson,
+        ImportProvider::LastPassJson => ImportProvider::ProtonAuthenticatorJson,
+        ImportProvider::ProtonAuthenticatorJson => ImportProvider::ProtonAuthenticatorEncryptedJson,
+        ImportProvider::ProtonAuthenticatorEncryptedJson => ImportProvider::ProtonPassZip,
+        ImportProvider::ProtonPassZip => ImportProvider::TwoFas,
+    }
+}
+
 type UiService = Result<LocalAuthenticatorService<KeyringSecretStore>, String>;
 
 struct AddForm {
@@ -105,6 +157,9 @@ struct RootView {
     unlock_password: Entity<TextInput>,
     lock_password: Entity<TextInput>,
     lock_password_confirmation: Entity<TextInput>,
+    import_provider: ImportProvider,
+    import_password: Entity<TextInput>,
+    export_password: Entity<TextInput>,
     add_form: Option<AddForm>,
     pending_delete: Option<String>,
 }
@@ -116,6 +171,8 @@ impl RootView {
         let lock_password = cx.new(|cx| TextInput::new_secure("New password", cx));
         let lock_password_confirmation =
             cx.new(|cx| TextInput::new_secure("Confirm new password", cx));
+        let import_password = cx.new(|cx| TextInput::new_secure("Import password", cx));
+        let export_password = cx.new(|cx| TextInput::new_secure("Optional export password", cx));
         let mut this = Self {
             runtime,
             service,
@@ -126,6 +183,9 @@ impl RootView {
             unlock_password,
             lock_password,
             lock_password_confirmation,
+            import_provider: ImportProvider::ProtonAuthenticatorJson,
+            import_password,
+            export_password,
             add_form: None,
             pending_delete: None,
         };
@@ -583,6 +643,175 @@ impl RootView {
         cx.notify();
     }
 
+    fn cycle_import_provider(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.import_provider = next_import_provider(self.import_provider);
+        self.state.notification = Some(format!(
+            "Import provider set to {}",
+            import_provider_label(self.import_provider)
+        ));
+        cx.notify();
+    }
+
+    fn choose_import_file(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = receiver.await;
+                let _ = cx.update(|_, cx| {
+                    let _ = view.update(cx, |view, cx| match result {
+                        Ok(Ok(Some(paths))) => {
+                            if let Some(path) = paths.into_iter().next() {
+                                view.import_from_path(path, cx);
+                            }
+                        }
+                        Ok(Ok(None)) => {
+                            view.state.notification = Some("Import cancelled".to_string());
+                            cx.notify();
+                        }
+                        Ok(Err(err)) => {
+                            view.state =
+                                AuthenticatorAppState::new(AppStatus::Error(err.to_string()));
+                            cx.notify();
+                        }
+                        Err(_) => {
+                            view.state = AuthenticatorAppState::new(AppStatus::Error(
+                                "Import dialog channel closed".to_string(),
+                            ));
+                            cx.notify();
+                        }
+                    });
+                });
+            })
+            .detach();
+    }
+
+    fn import_from_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let password = self.import_password.read(cx).text();
+        let password = (!password.is_empty()).then_some(password);
+        let provider = self.import_provider;
+
+        match fs::read(&path) {
+            Ok(bytes) => match self.service.as_ref() {
+                Ok(service) if service.is_ready() => {
+                    match self.runtime.block_on(service.import_from_bytes(
+                        provider,
+                        &bytes,
+                        password.as_deref(),
+                    )) {
+                        Ok(summary) => {
+                            let skipped = summary.skipped.len();
+                            let imported = summary.imported.len();
+                            self.import_password
+                                .update(cx, |input, cx| input.set_text("", cx));
+                            self.reload_current_items(format!(
+                                "Imported {imported} entries from {}. Skipped {skipped}.",
+                                display_file_name(&path)
+                            ));
+                        }
+                        Err(err) => {
+                            self.state =
+                                AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
+                        }
+                    }
+                }
+                Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+                Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+            },
+            Err(err) => {
+                self.state = AuthenticatorAppState::new(AppStatus::Error(format!(
+                    "Failed to read import file: {err}"
+                )));
+            }
+        }
+        cx.notify();
+    }
+
+    fn choose_export_path(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let directory = default_dialog_dir();
+        let receiver = cx.prompt_for_new_path(&directory, Some("Proton Authenticator_export.json"));
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = receiver.await;
+                let _ = cx.update(|_, cx| {
+                    let _ = view.update(cx, |view, cx| match result {
+                        Ok(Ok(Some(path))) => view.export_to_path(path, cx),
+                        Ok(Ok(None)) => {
+                            view.state.notification = Some("Export cancelled".to_string());
+                            cx.notify();
+                        }
+                        Ok(Err(err)) => {
+                            view.state =
+                                AuthenticatorAppState::new(AppStatus::Error(err.to_string()));
+                            cx.notify();
+                        }
+                        Err(_) => {
+                            view.state = AuthenticatorAppState::new(AppStatus::Error(
+                                "Export dialog channel closed".to_string(),
+                            ));
+                            cx.notify();
+                        }
+                    });
+                });
+            })
+            .detach();
+    }
+
+    fn export_to_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let password = self.export_password.read(cx).text();
+        let password = (!password.is_empty()).then_some(password);
+
+        match self.service.as_ref() {
+            Ok(service) if service.is_ready() => {
+                match self
+                    .runtime
+                    .block_on(service.export_to_proton_json(password.as_deref()))
+                {
+                    Ok(json) => match fs::write(&path, json.as_bytes()) {
+                        Ok(()) => {
+                            self.export_password
+                                .update(cx, |input, cx| input.set_text("", cx));
+                            self.state.notification =
+                                Some(format!("Exported entries to {}", display_file_name(&path)));
+                        }
+                        Err(err) => {
+                            self.state = AuthenticatorAppState::new(AppStatus::Error(format!(
+                                "Failed to write export file: {err}"
+                            )));
+                        }
+                    },
+                    Err(err) => {
+                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
+                    }
+                }
+            }
+            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+        }
+        cx.notify();
+    }
+
     fn copied_code(&mut self, cx: &mut Context<Self>) {
         self.state.notification = Some("Code copied to clipboard".to_string());
         cx.notify();
@@ -636,6 +865,9 @@ impl Render for RootView {
                 self.search_input.clone(),
                 self.lock_password.clone(),
                 self.lock_password_confirmation.clone(),
+                self.import_provider,
+                self.import_password.clone(),
+                self.export_password.clone(),
                 self.add_form.as_ref(),
                 self.pending_delete.as_ref(),
                 cx,
@@ -701,6 +933,9 @@ fn main_content(
     search_input: Entity<TextInput>,
     lock_password: Entity<TextInput>,
     lock_password_confirmation: Entity<TextInput>,
+    import_provider: ImportProvider,
+    import_password: Entity<TextInput>,
+    export_password: Entity<TextInput>,
     add_form: Option<&AddForm>,
     pending_delete: Option<&String>,
     cx: &mut Context<RootView>,
@@ -766,6 +1001,13 @@ fn main_content(
             theme,
             lock_password,
             lock_password_confirmation,
+            cx,
+        ))
+        .child(import_export_panel(
+            theme,
+            import_provider,
+            import_password,
+            export_password,
             cx,
         ))
         .children(add_panel)
@@ -853,6 +1095,62 @@ fn security_panel(
                 .child(primary_button(
                     "Set password lock",
                     cx.listener(RootView::enable_password_lock),
+                )),
+        )
+}
+
+fn import_export_panel(
+    theme: Theme,
+    import_provider: ImportProvider,
+    import_password: Entity<TextInput>,
+    export_password: Entity<TextInput>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    div()
+        .rounded_md()
+        .bg(theme.panel)
+        .border_1()
+        .border_color(theme.border)
+        .p(px(14.0))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(div().text_xl().child("Import / export"))
+        .child(div().text_color(theme.muted_text).child(
+            "Uses native Linux file portals through GPUI and Proton-compatible Rust import/export.",
+        ))
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(secondary_button(
+                    import_provider_label(import_provider),
+                    cx.listener(RootView::cycle_import_provider),
+                ))
+                .child(div().w(px(300.0)).child(labeled_input(
+                    theme,
+                    "Import password if needed",
+                    import_password,
+                )))
+                .child(primary_button(
+                    "Import file",
+                    cx.listener(RootView::choose_import_file),
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(div().w(px(300.0)).child(labeled_input(
+                    theme,
+                    "Optional export password",
+                    export_password,
+                )))
+                .child(primary_button(
+                    "Export Proton JSON",
+                    cx.listener(RootView::choose_export_path),
                 )),
         )
 }

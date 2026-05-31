@@ -75,6 +75,12 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - persist imported items into encrypted libSQL storage;
   - Proton Authenticator JSON export;
   - password-protected Proton export for manual encrypted export / backup use.
+- Added native GPUI import/export UI:
+  - provider cycling for supported import providers;
+  - native GPUI/Linux portal open-file and save-file prompts;
+  - optional secure import/export password fields;
+  - import result notification and real encrypted storage persistence;
+  - Proton JSON export with optional password encryption.
 - Added password-lock service foundation:
   - Argon2id password-derived storage key;
   - encrypted offline verifier;
@@ -94,8 +100,9 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 
 ## Next Actions
 
-1. Add native import/export file dialog UI over the implemented service methods.
-2. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
+1. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
+2. Add automatic encrypted backups and backup pruning UI.
+3. Continue Phase 4 UX completion: countdown ring, settings screen, modal/toast polish, keyboard shortcuts, issuer initials/icons.
 
 ## Open Decisions / Blockers
 

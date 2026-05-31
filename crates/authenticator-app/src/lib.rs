@@ -2,4 +2,5 @@
 
 pub mod service;
 
+pub use authenticator_import::{ImportProvider, ImportSummary};
 pub use service::{AppError, LocalAuthenticatorService, StartupStatus};
