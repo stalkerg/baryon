@@ -686,6 +686,7 @@ dependencies = [
  "gpui",
  "tokio",
  "tracing",
+ "unicode-segmentation",
 ]
 
 [[package]]

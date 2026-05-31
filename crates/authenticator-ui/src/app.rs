@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::components::text_input::{TextInput, bind_keys as bind_text_input_keys};
 use crate::state::{AppStatus, AuthenticatorAppState, AuthenticatorItemViewModel, unix_now};
 use crate::theme::Theme;
 use authenticator_app::LocalAuthenticatorService;
@@ -8,8 +9,8 @@ use authenticator_security::KeyringSecretStore;
 use authenticator_storage::LibsqlItemRepository;
 use directories::ProjectDirs;
 use gpui::{
-    AnyElement, App, Application, Bounds, ClipboardItem, Context, IntoElement, SharedString, Timer,
-    Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+    AnyElement, App, Application, Bounds, ClipboardItem, Context, Entity, IntoElement,
+    SharedString, Timer, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -20,7 +21,8 @@ pub fn run() {
     let runtime = Runtime::new().expect("failed to create Tokio runtime");
     let service = runtime.block_on(open_service(false));
     Application::new().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(980.0), px(700.0)), cx);
+        bind_text_input_keys(cx);
+        let bounds = Bounds::centered(None, size(px(980.0), px(760.0)), cx);
         let mut runtime = Some(runtime);
         let mut service = Some(service);
         let window = cx
@@ -30,10 +32,11 @@ pub fn run() {
                     ..Default::default()
                 },
                 move |_, cx| {
-                    cx.new(|_| {
+                    cx.new(|cx| {
                         RootView::new(
                             runtime.take().expect("runtime consumed once"),
                             service.take().expect("service consumed once"),
+                            cx,
                         )
                     })
                 },
@@ -76,24 +79,40 @@ fn database_path() -> Result<PathBuf, String> {
 
 type UiService = Result<LocalAuthenticatorService<KeyringSecretStore>, String>;
 
+struct AddForm {
+    entry_type: EntryType,
+    issuer: Entity<TextInput>,
+    name: Entity<TextInput>,
+    secret: Entity<TextInput>,
+    note: Entity<TextInput>,
+    error: Option<String>,
+}
+
 struct RootView {
     runtime: Runtime,
     service: UiService,
     loaded_items: Vec<AuthenticatorItem>,
     state: AuthenticatorAppState,
     theme: Theme,
+    search_input: Entity<TextInput>,
+    add_form: Option<AddForm>,
+    pending_delete: Option<String>,
 }
 
 impl RootView {
-    fn new(runtime: Runtime, service: UiService) -> Self {
+    fn new(runtime: Runtime, service: UiService, cx: &mut Context<Self>) -> Self {
+        let search_input = cx.new(|cx| TextInput::new("Search issuer or account", cx));
         let mut this = Self {
             runtime,
             service,
             loaded_items: Vec::new(),
             state: AuthenticatorAppState::new(AppStatus::Launching),
             theme: Theme::dark(),
+            search_input,
+            add_form: None,
+            pending_delete: None,
         };
-        this.reload_items("Native GPUI app is using local libSQL storage".to_string());
+        this.reload_all_items("Native GPUI app is using local libSQL storage".to_string());
         this
     }
 
@@ -119,7 +138,7 @@ impl RootView {
             .detach();
     }
 
-    fn reload_items(&mut self, notification: String) {
+    fn reload_all_items(&mut self, notification: String) {
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
                 match self.runtime.block_on(service.list_items()) {
@@ -128,16 +147,14 @@ impl RootView {
                         self.refresh_codes(Some(notification));
                     }
                     Err(err) => {
-                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()));
+                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
                     }
                 }
             }
             Ok(service) => {
-                self.state = AuthenticatorAppState::new(AppStatus::from(service.startup_status()));
+                self.state = AuthenticatorAppState::new(AppStatus::from(service.startup_status()))
             }
-            Err(err) => {
-                self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone()));
-            }
+            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
     }
 
@@ -146,24 +163,24 @@ impl RootView {
             Ok(service) if service.is_ready() => {
                 match service.generate_codes_for_items(&self.loaded_items, unix_now()) {
                     Ok(codes) => {
-                        self.state = AuthenticatorAppState::from_items(
+                        let mut state = AuthenticatorAppState::from_items(
                             AppStatus::Ready,
                             &self.loaded_items,
                             &codes,
                             notification.or_else(|| self.state.notification.clone()),
                         );
+                        state.search_query.clone_from(&self.state.search_query);
+                        self.state = state;
                     }
                     Err(err) => {
-                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()));
+                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
                     }
                 }
             }
             Ok(service) => {
-                self.state = AuthenticatorAppState::new(AppStatus::from(service.startup_status()));
+                self.state = AuthenticatorAppState::new(AppStatus::from(service.startup_status()))
             }
-            Err(err) => {
-                self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone()));
-            }
+            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
     }
 
@@ -175,7 +192,9 @@ impl RootView {
     ) {
         match self.service.as_mut() {
             Ok(service) => match self.runtime.block_on(service.accept_fallback_storage()) {
-                Ok(()) => self.reload_items("Fallback storage key accepted explicitly".to_string()),
+                Ok(()) => {
+                    self.reload_all_items("Fallback storage key accepted explicitly".to_string())
+                }
                 Err(err) => {
                     self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
                 }
@@ -185,28 +204,128 @@ impl RootView {
         cx.notify();
     }
 
-    fn add_sample_totp(
+    fn apply_search(
         &mut self,
         _event: &gpui::ClickEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let item = NewItem {
+        let query = self.search_input.read(cx).text();
+        match self.service.as_ref() {
+            Ok(service) if service.is_ready() => {
+                match self.runtime.block_on(service.search_items(&query)) {
+                    Ok(items) => {
+                        self.loaded_items = items;
+                        self.state.search_query = query;
+                        self.refresh_codes(Some("Search updated".to_string()));
+                    }
+                    Err(err) => {
+                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
+                    }
+                }
+            }
+            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+        }
+        cx.notify();
+    }
+
+    fn clear_search(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search_input
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.state.search_query.clear();
+        self.reload_all_items("Search cleared".to_string());
+        cx.notify();
+    }
+
+    fn open_add_form(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_form = Some(AddForm {
             entry_type: EntryType::Totp,
-            issuer: "Example".to_string(),
-            name: format!("local-{}@example.test", self.loaded_items.len() + 1),
-            note: "Created from the native GPUI local flow".to_string(),
-            period: 30,
-            digits: 6,
-            algorithm: OtpAlgorithm::Sha1,
-            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            issuer: cx.new(|cx| TextInput::new("Issuer", cx)),
+            name: cx.new(|cx| TextInput::new("Account / name", cx)),
+            secret: cx.new(|cx| TextInput::new("Secret", cx)),
+            note: cx.new(|cx| TextInput::new("Note", cx)),
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn cancel_add_form(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_form = None;
+        cx.notify();
+    }
+
+    fn toggle_add_entry_type(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(form) = self.add_form.as_mut() {
+            form.entry_type = match form.entry_type {
+                EntryType::Totp => EntryType::Steam,
+                EntryType::Steam => EntryType::Totp,
+            };
+            form.error = None;
+        }
+        cx.notify();
+    }
+
+    fn submit_add_form(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.add_form.as_ref() else {
+            return;
         };
+        let entry_type = form.entry_type;
+        let issuer = form.issuer.read(cx).text();
+        let name = form.name.read(cx).text();
+        let secret = form.secret.read(cx).text();
+        let note = form.note.read(cx).text();
+        let item = NewItem {
+            entry_type,
+            issuer: if entry_type == EntryType::Steam {
+                "Steam".to_string()
+            } else {
+                issuer
+            },
+            name,
+            note,
+            period: 30,
+            digits: if entry_type == EntryType::Steam { 5 } else { 6 },
+            algorithm: OtpAlgorithm::Sha1,
+            secret,
+        };
+
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
                 match self.runtime.block_on(service.add_item(item)) {
-                    Ok(_) => self.reload_items("Added local TOTP entry".to_string()),
+                    Ok(_) => {
+                        self.add_form = None;
+                        self.reload_all_items("Added local entry".to_string());
+                    }
                     Err(err) => {
-                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
+                        if let Some(form) = self.add_form.as_mut() {
+                            form.error = Some(err.to_string());
+                        }
                     }
                 }
             }
@@ -219,11 +338,29 @@ impl RootView {
         cx.notify();
     }
 
-    fn delete_item(&mut self, id: String, cx: &mut Context<Self>) {
+    fn request_delete(&mut self, id: String, cx: &mut Context<Self>) {
+        self.pending_delete = Some(id);
+        cx.notify();
+    }
+
+    fn cancel_delete(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_delete = None;
+        cx.notify();
+    }
+
+    fn confirm_delete(&mut self, id: String, cx: &mut Context<Self>) {
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
                 match self.runtime.block_on(service.delete_item(&id)) {
-                    Ok(()) => self.reload_items("Deleted local entry".to_string()),
+                    Ok(()) => {
+                        self.pending_delete = None;
+                        self.reload_all_items("Deleted local entry".to_string());
+                    }
                     Err(err) => {
                         self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
                     }
@@ -268,7 +405,15 @@ impl Render for RootView {
                 "Password unlock UI is next in Phase 2".to_string(),
             )
             .into_any_element(),
-            _ => main_content(theme, &self.state.items, cx).into_any_element(),
+            _ => main_content(
+                theme,
+                &self.state,
+                self.search_input.clone(),
+                self.add_form.as_ref(),
+                self.pending_delete.as_ref(),
+                cx,
+            )
+            .into_any_element(),
         };
 
         div()
@@ -325,13 +470,20 @@ fn header(theme: Theme, status: SharedString) -> impl IntoElement {
 
 fn main_content(
     theme: Theme,
-    items: &[AuthenticatorItemViewModel],
+    state: &AuthenticatorAppState,
+    search_input: Entity<TextInput>,
+    add_form: Option<&AddForm>,
+    pending_delete: Option<&String>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
-    let cards = items
+    let cards = state
+        .items
         .iter()
         .map(|item| item_card(item, theme, cx).into_any_element())
         .collect::<Vec<_>>();
+    let add_panel = add_form.map(|form| add_form_panel(theme, form, cx).into_any_element());
+    let delete_panel =
+        pending_delete.map(|id| delete_confirmation(theme, id.clone(), cx).into_any_element());
 
     div()
         .flex()
@@ -345,22 +497,132 @@ fn main_content(
                 .border_color(theme.border)
                 .p(px(14.0))
                 .flex()
-                .justify_between()
-                .items_center()
-                .child("Local encrypted libSQL storage")
-                .child(primary_button(
-                    "Add sample TOTP",
-                    cx.listener(RootView::add_sample_totp),
-                )),
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child("Local encrypted libSQL storage")
+                        .child(primary_button(
+                            "Add entry",
+                            cx.listener(RootView::open_add_form),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().w(px(360.0)).child(search_input))
+                        .child(primary_button(
+                            "Search",
+                            cx.listener(RootView::apply_search),
+                        ))
+                        .child(secondary_button(
+                            "Clear",
+                            cx.listener(RootView::clear_search),
+                        ))
+                        .child(div().text_color(theme.muted_text).child(
+                            if state.search_query.is_empty() {
+                                "Showing all entries".to_string()
+                            } else {
+                                format!("Filtered by: {}", state.search_query)
+                            },
+                        )),
+                ),
         )
-        .when(items.is_empty(), |this| {
+        .children(add_panel)
+        .children(delete_panel)
+        .when(state.items.is_empty(), |this| {
             this.child(status_panel(
                 theme,
                 "No entries yet",
-                "Add a local TOTP entry to verify the native encrypted storage flow.".to_string(),
+                "Add a local TOTP or Steam entry to verify the native encrypted storage flow."
+                    .to_string(),
             ))
         })
         .children(cards)
+}
+
+fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {
+    let type_label = match form.entry_type {
+        EntryType::Totp => "Type: TOTP",
+        EntryType::Steam => "Type: Steam",
+    };
+    div()
+        .rounded_md()
+        .bg(theme.panel)
+        .border_1()
+        .border_color(theme.accent)
+        .p(px(18.0))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(div().text_xl().child("Add authenticator entry"))
+        .child(div().flex().gap_2().child(secondary_button(
+            type_label,
+            cx.listener(RootView::toggle_add_entry_type),
+        )))
+        .child(labeled_input(theme, "Issuer", form.issuer.clone()))
+        .child(labeled_input(theme, "Account / name", form.name.clone()))
+        .child(labeled_input(theme, "Secret", form.secret.clone()))
+        .child(labeled_input(theme, "Note", form.note.clone()))
+        .children(
+            form.error
+                .iter()
+                .map(|error| div().text_color(theme.danger).child(error.clone())),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(primary_button(
+                    "Save entry",
+                    cx.listener(RootView::submit_add_form),
+                ))
+                .child(secondary_button(
+                    "Cancel",
+                    cx.listener(RootView::cancel_add_form),
+                )),
+        )
+}
+
+fn labeled_input(theme: Theme, label: &str, input: Entity<TextInput>) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_color(theme.muted_text).child(label.to_string()))
+        .child(input)
+}
+
+fn delete_confirmation(theme: Theme, id: String, cx: &mut Context<RootView>) -> impl IntoElement {
+    let confirm_id = id.clone();
+    div()
+        .rounded_md()
+        .bg(theme.panel)
+        .border_1()
+        .border_color(theme.danger)
+        .p(px(16.0))
+        .flex()
+        .justify_between()
+        .items_center()
+        .child("Delete this entry? This removes it from local encrypted storage.")
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(danger_button(
+                    "Confirm delete",
+                    cx.listener(move |this, _, _, cx| this.confirm_delete(confirm_id.clone(), cx)),
+                ))
+                .child(secondary_button(
+                    "Cancel",
+                    cx.listener(RootView::cancel_delete),
+                )),
+        )
 }
 
 fn fallback_consent(theme: Theme, reason: String, cx: &mut Context<RootView>) -> impl IntoElement {
@@ -376,10 +638,7 @@ fn fallback_consent(theme: Theme, reason: String, cx: &mut Context<RootView>) ->
         .child(div().text_xl().child("Secret Service keyring is unavailable"))
         .child(div().text_color(theme.muted_text).child(reason))
         .child("Fallback mode still encrypts local data, but the storage key is kept locally. Use it only if you accept that weaker key storage model.")
-        .child(primary_button(
-            "I accept fallback key storage",
-            cx.listener(RootView::accept_fallback),
-        ))
+        .child(primary_button("I accept fallback key storage", cx.listener(RootView::accept_fallback)))
 }
 
 fn status_panel(theme: Theme, title: &str, message: String) -> impl IntoElement {
@@ -460,7 +719,7 @@ fn item_card(
                 )
                 .child(danger_button(
                     "Delete",
-                    cx.listener(move |this, _, _, cx| this.delete_item(delete_id.clone(), cx)),
+                    cx.listener(move |this, _, _, cx| this.request_delete(delete_id.clone(), cx)),
                 )),
         )
 }
@@ -469,21 +728,27 @@ fn primary_button(
     label: &'static str,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
-        .id(SharedString::from(label))
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .bg(rgb(0x6d4aff))
-        .text_color(rgb(0xffffff))
-        .cursor_pointer()
-        .active(|style| style.opacity(0.85))
-        .child(label)
-        .on_click(listener)
+    base_button(label, rgb(0x6d4aff), rgb(0xffffff), listener)
+}
+
+fn secondary_button(
+    label: &'static str,
+    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    base_button(label, rgb(0x2a2538), rgb(0xf4f0ff), listener)
 }
 
 fn danger_button(
     label: &'static str,
+    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    base_button(label, rgb(0x40202a), rgb(0xffb6c5), listener)
+}
+
+fn base_button(
+    label: &'static str,
+    background: gpui::Rgba,
+    text: gpui::Rgba,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     div()
@@ -491,8 +756,8 @@ fn danger_button(
         .px_3()
         .py_1()
         .rounded_md()
-        .bg(rgb(0x40202a))
-        .text_color(rgb(0xffb6c5))
+        .bg(background)
+        .text_color(text)
         .cursor_pointer()
         .active(|style| style.opacity(0.85))
         .child(label)

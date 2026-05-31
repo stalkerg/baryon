@@ -13,3 +13,4 @@ directories.workspace = true
 gpui.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+unicode-segmentation = "1"

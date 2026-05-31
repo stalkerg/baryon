@@ -66,6 +66,11 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 
 
 - Added local reorder support in storage and app service with tests.
+
+- Replaced the temporary add action with a native GPUI add-entry panel using reusable native text inputs.
+- Added UI support for creating both TOTP and Steam entries through the real service/storage path.
+- Added native search input UI backed by clear-text metadata search.
+- Added delete confirmation before removing a local entry.
 - Added import/export application-service methods:
   - import from supported provider bytes through the Proton Rust core;
   - persist imported items into encrypted libSQL storage;
@@ -86,14 +91,11 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 
 ## Next Actions
 
-1. Replace the temporary “Add sample TOTP” action with a real native add/edit modal and validation messages.
-2. Add search input UI backed by the already implemented clear-metadata search service.
-3. Add delete confirmation before destructive deletion.
-4. Add drag/drop or keyboard reorder UI over the implemented reorder service.
-5. Add Steam entry creation in the UI.
-6. Add password unlock / enable-lock UI over the implemented password-lock service.
-7. Add native import/export file dialog UI over the implemented service methods.
-8. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
+1. Add edit-entry UI using the same native text-input form.
+2. Add drag/drop or keyboard reorder UI over the implemented reorder service.
+3. Add password unlock / enable-lock UI over the implemented password-lock service.
+4. Add native import/export file dialog UI over the implemented service methods.
+5. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
 
 ## Open Decisions / Blockers
 
