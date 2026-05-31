@@ -50,21 +50,32 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - key rotation for local items;
   - Proton-compatible import/export wrapper and backup pruning helpers;
   - sync operation wrapper around the existing core algorithm.
+
+- Added `authenticator-app` service crate:
+  - first-run storage key resolution;
+  - Secret Service/keyring storage key creation;
+  - explicit fallback consent path when keyring is unavailable;
+  - local add/list/search/delete service methods;
+  - code generation service method without logging secrets.
+- Wired GPUI runtime to real local libSQL storage under the user data directory.
+- Added one central GPUI ticker using `Timer::after` to refresh all displayed codes; no per-card timers.
+- Added native clipboard copy on code click through GPUI clipboard APIs.
+- Added explicit fallback warning screen and consent button.
+- Added a temporary native local “Add sample TOTP” action that exercises the real encrypted add/list/delete flow; the full add/edit form remains next.
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
 
 ## Test Coverage Snapshot
 
-- 26 Rust unit/integration-style tests currently pass across domain/security/storage/import/sync crates.
+- 30 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync crates.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, Proton export round trips, encrypted export round trips, backup pruning, and local pending sync operation mapping.
 
 ## Next Actions
 
-1. Continue Phase 1: wire the app runtime to real local libSQL storage instead of the sample card.
-2. Add local application service methods for add/edit/delete/search/list and code refresh.
-3. Add central TOTP ticker service; do not create timers per item card.
-4. Add native clipboard copy through GPUI; never log copied codes.
-5. Expand GPUI from static skeleton to local-only add/edit/delete/search flows.
-6. Continue Phase 2 after local flows are working: app lock UI, explicit fallback warning flow, reset/recovery flow.
+1. Replace the temporary “Add sample TOTP” action with a real native add/edit modal and validation messages.
+2. Add search input UI backed by the already implemented clear-metadata search service.
+3. Add delete confirmation before destructive deletion.
+4. Add Steam entry creation in the UI.
+5. Continue Phase 2 after local UI flows are usable: password app lock, key rotation UI, reset/recovery flow.
 
 ## Open Decisions / Blockers
 

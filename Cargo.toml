@@ -8,6 +8,7 @@ license = "GPL-3.0-only"
 resolver = "2"
 members = [
     ".",
+    "crates/authenticator-app",
     "crates/authenticator-domain",
     "crates/authenticator-security",
     "crates/authenticator-storage",
@@ -43,6 +44,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = { version = "1", features = ["derive"] }
 
+[workspace.dependencies.authenticator-app]
+path = "crates/authenticator-app"
 [workspace.dependencies.authenticator-domain]
 path = "crates/authenticator-domain"
 [workspace.dependencies.authenticator-security]

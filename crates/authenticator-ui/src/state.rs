@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use authenticator_domain::{EntryType, NewItem, OtpAlgorithm, generate_codes};
+use authenticator_app::StartupStatus;
+use authenticator_domain::{AuthenticatorItem, GeneratedCode};
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -8,8 +10,21 @@ pub enum AppStatus {
     Launching,
     Locked,
     Ready,
+    NeedsFallbackConsent { reason: String },
     Syncing,
     Error(String),
+}
+
+impl From<&StartupStatus> for AppStatus {
+    fn from(value: &StartupStatus) -> Self {
+        match value {
+            StartupStatus::Ready => Self::Ready,
+            StartupStatus::Locked => Self::Locked,
+            StartupStatus::NeedsFallbackConsent { reason } => Self::NeedsFallbackConsent {
+                reason: reason.clone(),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -32,42 +47,53 @@ pub struct AuthenticatorItemViewModel {
 }
 
 impl AuthenticatorAppState {
-    pub fn sample_ready() -> Self {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or_default();
-        let sample = NewItem {
-            entry_type: EntryType::Totp,
-            issuer: "Proton".to_string(),
-            name: "native-linux@example.test".to_string(),
-            note: "Phase 0 sample item".to_string(),
-            period: 30,
-            digits: 6,
-            algorithm: OtpAlgorithm::Sha1,
-            secret: "JBSWY3DPEHPK3PXP".to_string(),
-        }
-        .into_item(0.0)
-        .expect("sample item must be valid");
-        let code = generate_codes(&[sample.clone()], now)
-            .expect("sample TOTP must generate")
-            .into_iter()
-            .next()
-            .expect("sample TOTP response");
-        let remaining_seconds = sample.period - (now % sample.period as u64) as u16;
+    pub fn new(status: AppStatus) -> Self {
         Self {
-            status: AppStatus::Ready,
-            items: vec![AuthenticatorItemViewModel {
-                id: sample.id,
-                issuer: sample.issuer,
-                name: sample.name,
-                current_code: code.current_code,
-                next_code: code.next_code,
-                period: code.period,
-                remaining_seconds,
-            }],
+            status,
+            items: Vec::new(),
             search_query: String::new(),
-            notification: Some("Native GPUI skeleton is running".to_string()),
+            notification: None,
         }
     }
+
+    pub fn from_items(
+        status: AppStatus,
+        items: &[AuthenticatorItem],
+        codes: &[GeneratedCode],
+        notification: Option<String>,
+    ) -> Self {
+        let code_by_id = codes
+            .iter()
+            .map(|code| (code.item_id.as_str(), code))
+            .collect::<HashMap<_, _>>();
+        let now = unix_now();
+        let items = items
+            .iter()
+            .filter_map(|item| {
+                let code = code_by_id.get(item.id.as_str())?;
+                Some(AuthenticatorItemViewModel {
+                    id: item.id.clone(),
+                    issuer: item.issuer.clone(),
+                    name: item.name.clone(),
+                    current_code: code.current_code.clone(),
+                    next_code: code.next_code.clone(),
+                    period: code.period,
+                    remaining_seconds: item.period - (now % item.period as u64) as u16,
+                })
+            })
+            .collect();
+        Self {
+            status,
+            items,
+            search_query: String::new(),
+            notification,
+        }
+    }
+}
+
+pub fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
 }
