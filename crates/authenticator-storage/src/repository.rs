@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use crate::migrations::{MigrationError, run_migrations};
+use authenticator_domain::AuthenticatorItem;
+use authenticator_security::{
+    CipherTag, StorageKey, StorageKeyRef, StorageKeySource, decrypt, encrypt,
+};
+use libsql::{Builder, Connection, params};
+use std::path::Path;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("libSQL error: {0}")]
+    Libsql(#[from] libsql::Error),
+    #[error("migration error: {0}")]
+    Migration(#[from] MigrationError),
+    #[error("serialization error: {0}")]
+    Serialization(#[from] serde_json::Error),
+    #[error("crypto error: {0}")]
+    Crypto(#[from] authenticator_security::crypto::CryptoError),
+    #[error("invalid storage key source: {0}")]
+    InvalidStorageKeySource(i64),
+    #[error("item not found: {0}")]
+    ItemNotFound(String),
+    #[error("storage key ref not found")]
+    StorageKeyRefNotFound,
+}
+
+#[allow(async_fn_in_trait)]
+pub trait ItemRepository {
+    async fn upsert_item(
+        &self,
+        item: &AuthenticatorItem,
+        key: &StorageKey,
+    ) -> Result<(), StorageError>;
+    async fn list_items(&self, key: &StorageKey) -> Result<Vec<AuthenticatorItem>, StorageError>;
+    async fn search_items(
+        &self,
+        query: &str,
+        key: &StorageKey,
+    ) -> Result<Vec<AuthenticatorItem>, StorageError>;
+    async fn get_item(&self, id: &str, key: &StorageKey)
+    -> Result<AuthenticatorItem, StorageError>;
+    async fn delete_item(&self, id: &str) -> Result<(), StorageError>;
+    async fn max_order(&self) -> Result<Option<f64>, StorageError>;
+}
+
+#[derive(Clone)]
+pub struct LibsqlItemRepository {
+    conn: Connection,
+}
+
+impl LibsqlItemRepository {
+    pub async fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
+        let db = Builder::new_local(path).build().await?;
+        let conn = db.connect()?;
+        run_migrations(&conn).await?;
+        Ok(Self { conn })
+    }
+
+    pub async fn open_in_memory() -> Result<Self, StorageError> {
+        let db = Builder::new_local(":memory:").build().await?;
+        let conn = db.connect()?;
+        run_migrations(&conn).await?;
+        Ok(Self { conn })
+    }
+
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub async fn put_storage_key_ref(&self, key_ref: &StorageKeyRef) -> Result<(), StorageError> {
+        self.conn.execute("DELETE FROM storage_key_ref", ()).await?;
+        self.conn
+            .execute(
+                "INSERT INTO storage_key_ref (id, source, adapter_key_id, salt, unsafe_key, offline_verifier) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    key_ref.id.clone(),
+                    key_ref.source.as_i64(),
+                    key_ref.adapter_key_id.clone(),
+                    key_ref.salt.clone(),
+                    key_ref.unsafe_key.clone(),
+                    key_ref.offline_verifier.clone(),
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn get_storage_key_ref(&self) -> Result<StorageKeyRef, StorageError> {
+        let mut rows = self
+            .conn
+            .query(
+                "SELECT id, source, adapter_key_id, salt, unsafe_key, offline_verifier FROM storage_key_ref ORDER BY created_at DESC LIMIT 1",
+                (),
+            )
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or(StorageError::StorageKeyRefNotFound)?;
+        let source_value: i64 = row.get(1)?;
+        let source = StorageKeySource::from_i64(source_value)
+            .ok_or(StorageError::InvalidStorageKeySource(source_value))?;
+        Ok(StorageKeyRef {
+            id: row.get(0)?,
+            source,
+            adapter_key_id: row.get(2)?,
+            salt: row.get(3)?,
+            unsafe_key: row.get(4)?,
+            offline_verifier: row.get(5)?,
+        })
+    }
+
+    pub async fn rotate_storage_key(
+        &self,
+        old_key: &StorageKey,
+        new_key: &StorageKey,
+        new_key_ref: &StorageKeyRef,
+    ) -> Result<(), StorageError> {
+        let rows = self.read_encrypted_item_rows(None).await?;
+        let mut decrypted = Vec::with_capacity(rows.len());
+        for row in rows {
+            decrypted.push((
+                row.id,
+                row.issuer,
+                row.name,
+                row.order,
+                decrypt_item(&row.encrypted_data, old_key)?,
+            ));
+        }
+
+        let tx = self.conn.transaction().await?;
+        tx.execute("DELETE FROM items", ()).await?;
+        tx.execute("DELETE FROM storage_key_ref", ()).await?;
+        tx.execute(
+            "INSERT INTO storage_key_ref (id, source, adapter_key_id, salt, unsafe_key, offline_verifier) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                new_key_ref.id.clone(),
+                new_key_ref.source.as_i64(),
+                new_key_ref.adapter_key_id.clone(),
+                new_key_ref.salt.clone(),
+                new_key_ref.unsafe_key.clone(),
+                new_key_ref.offline_verifier.clone(),
+            ],
+        )
+        .await?;
+        for (id, issuer, name, order, item) in decrypted {
+            let encrypted = encrypt_item(&item, new_key)?;
+            tx.execute(
+                "INSERT INTO items (id, issuer, name, order_index, encrypted_data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, issuer, name, order, encrypted],
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn raw_encrypted_item_for_test(&self, id: &str) -> Result<Vec<u8>, StorageError> {
+        let mut rows = self
+            .conn
+            .query(
+                "SELECT encrypted_data FROM items WHERE id = ?1",
+                params![id.to_string()],
+            )
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or_else(|| StorageError::ItemNotFound(id.to_string()))?;
+        Ok(row.get(0)?)
+    }
+
+    async fn read_encrypted_item_rows(
+        &self,
+        search_query: Option<&str>,
+    ) -> Result<Vec<ItemRow>, StorageError> {
+        let mut rows = match search_query {
+            Some(query) if !query.trim().is_empty() => {
+                let lowered = query.trim().to_lowercase();
+                let like = format!("%{}%", escape_like(&lowered));
+                self.conn
+                    .query(
+                        "SELECT id, issuer, name, order_index, encrypted_data FROM items WHERE lower(issuer) LIKE ?1 ESCAPE '\\' OR lower(name) LIKE ?1 ESCAPE '\\' ORDER BY order_index ASC, issuer ASC, name ASC",
+                        params![like],
+                    )
+                    .await?
+            }
+            _ => {
+                self.conn
+                    .query(
+                        "SELECT id, issuer, name, order_index, encrypted_data FROM items ORDER BY order_index ASC, issuer ASC, name ASC",
+                        (),
+                    )
+                    .await?
+            }
+        };
+
+        let mut output = Vec::new();
+        while let Some(row) = rows.next().await? {
+            output.push(ItemRow {
+                id: row.get(0)?,
+                issuer: row.get(1)?,
+                name: row.get(2)?,
+                order: row.get(3)?,
+                encrypted_data: row.get(4)?,
+            });
+        }
+        Ok(output)
+    }
+}
+
+impl ItemRepository for LibsqlItemRepository {
+    async fn upsert_item(
+        &self,
+        item: &AuthenticatorItem,
+        key: &StorageKey,
+    ) -> Result<(), StorageError> {
+        let encrypted = encrypt_item(item, key)?;
+        self.conn
+            .execute(
+                "INSERT INTO items (id, issuer, name, order_index, encrypted_data) VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(id) DO UPDATE SET issuer = excluded.issuer, name = excluded.name, order_index = excluded.order_index, encrypted_data = excluded.encrypted_data",
+                params![item.id.clone(), item.issuer.clone(), item.name.clone(), item.order, encrypted],
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn list_items(&self, key: &StorageKey) -> Result<Vec<AuthenticatorItem>, StorageError> {
+        let rows = self.read_encrypted_item_rows(None).await?;
+        rows.into_iter().map(|row| row.decrypt(key)).collect()
+    }
+
+    async fn search_items(
+        &self,
+        query: &str,
+        key: &StorageKey,
+    ) -> Result<Vec<AuthenticatorItem>, StorageError> {
+        let rows = self.read_encrypted_item_rows(Some(query)).await?;
+        rows.into_iter().map(|row| row.decrypt(key)).collect()
+    }
+
+    async fn get_item(
+        &self,
+        id: &str,
+        key: &StorageKey,
+    ) -> Result<AuthenticatorItem, StorageError> {
+        let mut rows = self
+            .conn
+            .query(
+                "SELECT id, issuer, name, order_index, encrypted_data FROM items WHERE id = ?1",
+                params![id.to_string()],
+            )
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or_else(|| StorageError::ItemNotFound(id.to_string()))?;
+        ItemRow {
+            id: row.get(0)?,
+            issuer: row.get(1)?,
+            name: row.get(2)?,
+            order: row.get(3)?,
+            encrypted_data: row.get(4)?,
+        }
+        .decrypt(key)
+    }
+
+    async fn delete_item(&self, id: &str) -> Result<(), StorageError> {
+        self.conn
+            .execute("DELETE FROM items WHERE id = ?1", params![id.to_string()])
+            .await?;
+        Ok(())
+    }
+
+    async fn max_order(&self) -> Result<Option<f64>, StorageError> {
+        let mut rows = self
+            .conn
+            .query("SELECT MAX(order_index) FROM items", ())
+            .await?;
+        let row = rows.next().await?.expect("aggregate query returns a row");
+        Ok(row.get(0)?)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ItemRow {
+    id: String,
+    issuer: String,
+    name: String,
+    order: f64,
+    encrypted_data: Vec<u8>,
+}
+
+impl ItemRow {
+    fn decrypt(self, key: &StorageKey) -> Result<AuthenticatorItem, StorageError> {
+        let mut item = decrypt_item(&self.encrypted_data, key)?;
+        item.id = self.id;
+        item.issuer = self.issuer;
+        item.name = self.name;
+        item.order = self.order;
+        Ok(item)
+    }
+}
+
+fn encrypt_item(item: &AuthenticatorItem, key: &StorageKey) -> Result<Vec<u8>, StorageError> {
+    let plaintext = serde_json::to_vec(item)?;
+    encrypt(&plaintext, key, CipherTag::Item).map_err(StorageError::from)
+}
+
+fn decrypt_item(
+    encrypted_data: &[u8],
+    key: &StorageKey,
+) -> Result<AuthenticatorItem, StorageError> {
+    let plaintext = decrypt(encrypted_data, key, CipherTag::Item)?;
+    Ok(serde_json::from_slice(&plaintext)?)
+}
+
+fn escape_like(input: &str) -> String {
+    input
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use authenticator_domain::{EntryType, NewItem, OtpAlgorithm};
+
+    fn new_test_item(order: f64) -> AuthenticatorItem {
+        NewItem {
+            entry_type: EntryType::Totp,
+            issuer: "Example".to_string(),
+            name: "alice".to_string(),
+            note: "top note".to_string(),
+            period: 30,
+            digits: 6,
+            algorithm: OtpAlgorithm::Sha1,
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+        }
+        .into_item(order)
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn item_round_trip_uses_encrypted_payload() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let key = StorageKey::generate();
+        let item = new_test_item(1.0);
+        repo.upsert_item(&item, &key).await.unwrap();
+
+        let encrypted = repo.raw_encrypted_item_for_test(&item.id).await.unwrap();
+        let encrypted_string = String::from_utf8_lossy(&encrypted);
+        assert!(!encrypted_string.contains("JBSWY3DPEHPK3PXP"));
+        assert!(!encrypted_string.contains("otpauth://"));
+
+        let restored = repo.get_item(&item.id, &key).await.unwrap();
+        assert_eq!(restored.secret, item.secret);
+        assert_eq!(restored.note, item.note);
+    }
+
+    #[tokio::test]
+    async fn lists_items_by_order() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let key = StorageKey::generate();
+        let mut second = new_test_item(2.0);
+        second.name = "second".to_string();
+        let mut first = new_test_item(1.0);
+        first.name = "first".to_string();
+        repo.upsert_item(&second, &key).await.unwrap();
+        repo.upsert_item(&first, &key).await.unwrap();
+
+        let items = repo.list_items(&key).await.unwrap();
+        assert_eq!(
+            items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(),
+            vec!["first", "second"]
+        );
+    }
+
+    #[tokio::test]
+    async fn search_uses_clear_text_metadata() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let key = StorageKey::generate();
+        let item = new_test_item(1.0);
+        repo.upsert_item(&item, &key).await.unwrap();
+
+        assert_eq!(repo.search_items("exam", &key).await.unwrap().len(), 1);
+        assert_eq!(repo.search_items("alice", &key).await.unwrap().len(), 1);
+        assert_eq!(repo.search_items("missing", &key).await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn storage_key_ref_round_trip() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let key = StorageKey::generate();
+        let key_ref = StorageKeyRef::new_fallback(&key);
+        repo.put_storage_key_ref(&key_ref).await.unwrap();
+        assert_eq!(repo.get_storage_key_ref().await.unwrap(), key_ref);
+    }
+
+    #[tokio::test]
+    async fn key_rotation_reencrypts_items() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let old_key = StorageKey::generate();
+        let new_key = StorageKey::generate();
+        let item = new_test_item(1.0);
+        repo.upsert_item(&item, &old_key).await.unwrap();
+
+        let new_ref = StorageKeyRef::new_fallback(&new_key);
+        repo.rotate_storage_key(&old_key, &new_key, &new_ref)
+            .await
+            .unwrap();
+
+        assert!(repo.get_item(&item.id, &old_key).await.is_err());
+        let restored = repo.get_item(&item.id, &new_key).await.unwrap();
+        assert_eq!(restored.secret, item.secret);
+        assert_eq!(repo.get_storage_key_ref().await.unwrap(), new_ref);
+    }
+}

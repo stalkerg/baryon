@@ -4,5 +4,61 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 
-[dependencies]
+[workspace]
+resolver = "2"
+members = [
+    ".",
+    "crates/authenticator-domain",
+    "crates/authenticator-security",
+    "crates/authenticator-storage",
+    "crates/authenticator-import",
+    "crates/authenticator-sync",
+    "crates/authenticator-ui",
+]
+
+[workspace.package]
+edition = "2024"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+proton-authenticator = { path = "../proton-pass-common/proton-authenticator" }
+
+gpui = "0.2.2"
 libsql = { version = "0.9", default-features = false, features = ["core"] }
+keyring = "4"
+keyring-core = "1"
+
+argon2 = "0.5"
+aes-gcm = "0.10"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+directories = "6"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[workspace.dependencies.authenticator-domain]
+path = "crates/authenticator-domain"
+[workspace.dependencies.authenticator-security]
+path = "crates/authenticator-security"
+[workspace.dependencies.authenticator-storage]
+path = "crates/authenticator-storage"
+[workspace.dependencies.authenticator-import]
+path = "crates/authenticator-import"
+[workspace.dependencies.authenticator-sync]
+path = "crates/authenticator-sync"
+[workspace.dependencies.authenticator-ui]
+path = "crates/authenticator-ui"
+
+[dev-dependencies]
+
+[dependencies]
+authenticator-ui.workspace = true
+tracing-subscriber.workspace = true
+tracing.workspace = true
