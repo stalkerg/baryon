@@ -89,6 +89,12 @@ struct AddForm {
     error: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+enum MoveDirection {
+    Up,
+    Down,
+}
+
 struct RootView {
     runtime: Runtime,
     service: UiService,
@@ -113,7 +119,7 @@ impl RootView {
             add_form: None,
             pending_delete: None,
         };
-        this.reload_all_items("Native GPUI app is using local libSQL storage".to_string());
+        this.reload_current_items("Native GPUI app is using local libSQL storage".to_string());
         this
     }
 
@@ -139,10 +145,16 @@ impl RootView {
             .detach();
     }
 
-    fn reload_all_items(&mut self, notification: String) {
+    fn reload_current_items(&mut self, notification: String) {
+        let query = self.state.search_query.clone();
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
-                match self.runtime.block_on(service.list_items()) {
+                let items = if query.trim().is_empty() {
+                    self.runtime.block_on(service.list_items())
+                } else {
+                    self.runtime.block_on(service.search_items(&query))
+                };
+                match items {
                     Ok(items) => {
                         self.loaded_items = items;
                         self.refresh_codes(Some(notification));
@@ -193,9 +205,8 @@ impl RootView {
     ) {
         match self.service.as_mut() {
             Ok(service) => match self.runtime.block_on(service.accept_fallback_storage()) {
-                Ok(()) => {
-                    self.reload_all_items("Fallback storage key accepted explicitly".to_string())
-                }
+                Ok(()) => self
+                    .reload_current_items("Fallback storage key accepted explicitly".to_string()),
                 Err(err) => {
                     self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
                 }
@@ -240,7 +251,7 @@ impl RootView {
         self.search_input
             .update(cx, |input, cx| input.set_text("", cx));
         self.state.search_query.clear();
-        self.reload_all_items("Search cleared".to_string());
+        self.reload_current_items("Search cleared".to_string());
         cx.notify();
     }
 
@@ -372,7 +383,7 @@ impl RootView {
                 match result {
                     Ok(_) => {
                         self.add_form = None;
-                        self.reload_all_items("Saved local entry".to_string());
+                        self.reload_current_items("Saved local entry".to_string());
                     }
                     Err(err) => {
                         if let Some(form) = self.add_form.as_mut() {
@@ -411,7 +422,53 @@ impl RootView {
                 match self.runtime.block_on(service.delete_item(&id)) {
                     Ok(()) => {
                         self.pending_delete = None;
-                        self.reload_all_items("Deleted local entry".to_string());
+                        self.reload_current_items("Deleted local entry".to_string());
+                    }
+                    Err(err) => {
+                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
+                    }
+                }
+            }
+            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+        }
+        cx.notify();
+    }
+
+    fn move_item(&mut self, id: String, direction: MoveDirection, cx: &mut Context<Self>) {
+        if !self.state.search_query.trim().is_empty() {
+            self.state.notification = Some("Clear search before reordering entries".to_string());
+            cx.notify();
+            return;
+        }
+
+        match self.service.as_ref() {
+            Ok(service) if service.is_ready() => {
+                let result = self.runtime.block_on(async {
+                    let mut items = service.list_items().await?;
+                    let Some(index) = items.iter().position(|item| item.id == id) else {
+                        return Err(authenticator_app::AppError::Storage(
+                            authenticator_storage::StorageError::ItemNotFound(id),
+                        ));
+                    };
+                    let target_index = match direction {
+                        MoveDirection::Up if index > 0 => Some(index - 1),
+                        MoveDirection::Down if index + 1 < items.len() => Some(index + 1),
+                        _ => None,
+                    };
+                    if let Some(target_index) = target_index {
+                        items.swap(index, target_index);
+                        let ordered_ids =
+                            items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
+                        service.reorder_items(&ordered_ids).await?;
+                    }
+                    Ok::<_, authenticator_app::AppError>(target_index.is_some())
+                });
+
+                match result {
+                    Ok(true) => self.reload_current_items("Entries reordered".to_string()),
+                    Ok(false) => {
+                        self.state.notification = Some("Entry is already at that edge".to_string())
                     }
                     Err(err) => {
                         self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
@@ -724,6 +781,8 @@ fn item_card(
 ) -> impl IntoElement {
     let code_to_copy = item.current_code.clone();
     let edit_id = item.id.clone();
+    let move_up_id = item.id.clone();
+    let move_down_id = item.id.clone();
     let delete_id = item.id.clone();
     div()
         .rounded_md()
@@ -783,6 +842,18 @@ fn item_card(
                 .child(secondary_button(
                     "Edit",
                     cx.listener(move |this, _, _, cx| this.open_edit_form(edit_id.clone(), cx)),
+                ))
+                .child(secondary_button(
+                    "Move up",
+                    cx.listener(move |this, _, _, cx| {
+                        this.move_item(move_up_id.clone(), MoveDirection::Up, cx)
+                    }),
+                ))
+                .child(secondary_button(
+                    "Move down",
+                    cx.listener(move |this, _, _, cx| {
+                        this.move_item(move_down_id.clone(), MoveDirection::Down, cx)
+                    }),
                 ))
                 .child(danger_button(
                     "Delete",

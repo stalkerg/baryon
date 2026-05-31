@@ -68,6 +68,8 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 - Added edit-entry UI using the same native GPUI text-input form and real encrypted update service path.
 - Added native search input UI backed by clear-text metadata search.
 - Added delete confirmation before removing a local entry.
+- Added native move-up/move-down reorder UI backed by the implemented encrypted storage reorder service.
+- Fixed item reload behavior so add/edit/delete preserves the active search filter instead of showing an inconsistent full list.
 - Added import/export application-service methods:
   - import from supported provider bytes through the Proton Rust core;
   - persist imported items into encrypted libSQL storage;
@@ -88,10 +90,9 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 
 ## Next Actions
 
-1. Add drag/drop or keyboard reorder UI over the implemented reorder service.
-2. Add password unlock / enable-lock UI over the implemented password-lock service.
-3. Add native import/export file dialog UI over the implemented service methods.
-4. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
+1. Add password unlock / enable-lock UI over the implemented password-lock service.
+2. Add native import/export file dialog UI over the implemented service methods.
+3. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
 
 ## Open Decisions / Blockers
 
