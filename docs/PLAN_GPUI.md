@@ -617,6 +617,9 @@ Native sync responsibilities:
 Chosen implementation direction:
 
 - use the existing native SRP/session implementation from `../proton-sdk-rs2/crates/proton-sdk-rs2`;
+- treat the browserless `proton-sdk-rs2` flow as the canonical Linux desktop login path:
+  SRP, 2FA, key-salt/data-password handling, session resume, and token refresh all stay in
+  native Rust;
 - keep the login UI fully native in GPUI;
 - do not use an embedded browser, external browser, OAuth WebView, Tauri login window, or manual token entry;
 - persist Proton session credentials only through Linux Secret Service/keyring;
@@ -631,6 +634,8 @@ Avoid embedding a web login view in the application.
 Chosen direction:
 
 - native SRP login using `proton-sdk-rs2`;
+- no browser is required for the normal Proton Authenticator desktop flow because
+  `proton-sdk-rs2` already provides the native session machinery we need;
 - username/password form rendered in GPUI;
 - native 2FA prompt rendered in GPUI when required;
 - data-password/key-salt handling through `proton-sdk-rs2`;

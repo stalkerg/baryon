@@ -487,6 +487,21 @@ mod tests {
     }
 
     #[test]
+    fn reorder_entry_request_uses_nullable_after_id() {
+        assert_eq!(
+            serde_json::to_value(ReorderEntryRequest {
+                after_id: Some("previous-entry-id".to_string()),
+            })
+            .unwrap(),
+            json!({ "AfterID": "previous-entry-id" })
+        );
+        assert_eq!(
+            serde_json::to_value(ReorderEntryRequest { after_id: None }).unwrap(),
+            json!({ "AfterID": null })
+        );
+    }
+
+    #[test]
     fn remote_entry_decodes_base64_content() {
         let entry = RemoteAuthenticatorEntry {
             entry_id: "entry-id".to_string(),

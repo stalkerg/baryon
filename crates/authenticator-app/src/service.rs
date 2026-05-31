@@ -317,6 +317,25 @@ where
         Ok(())
     }
 
+    pub async fn reorder_remote_entry_with_proton(
+        &self,
+        session: &mut ProtonAPISession,
+        moved_item_id: &str,
+    ) -> Result<bool, AppError> {
+        let key = self.storage_key()?.clone();
+        session.ensure_authenticated().await?;
+
+        let items = visible_items(self.repository.list_items(&key).await?);
+        let Some(target) = remote_reorder_target(&items, moved_item_id) else {
+            return Ok(false);
+        };
+
+        AuthenticatorApiClient::default()
+            .reorder_entry(session, &target.entry_id, target.after_id)
+            .await?;
+        Ok(true)
+    }
+
     pub async fn list_items(&self) -> Result<Vec<AuthenticatorItem>, AppError> {
         let key = self.storage_key()?;
         Ok(visible_items(self.repository.list_items(key).await?))
@@ -844,6 +863,35 @@ fn is_pending_delete(item: &AuthenticatorItem) -> bool {
     )
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RemoteReorderTarget {
+    entry_id: String,
+    after_id: Option<String>,
+}
+
+fn remote_reorder_target(
+    items: &[AuthenticatorItem],
+    moved_item_id: &str,
+) -> Option<RemoteReorderTarget> {
+    let moved_index = items.iter().position(|item| item.id == moved_item_id)?;
+    let entry_id = synced_remote_entry_id(&items[moved_index])?.to_string();
+    let after_id = items[..moved_index]
+        .iter()
+        .rev()
+        .find_map(synced_remote_entry_id)
+        .map(ToString::to_string);
+    Some(RemoteReorderTarget { entry_id, after_id })
+}
+
+fn synced_remote_entry_id(item: &AuthenticatorItem) -> Option<&str> {
+    if is_pending_delete(item) {
+        return None;
+    }
+    item.sync_metadata.as_ref().and_then(|sync| {
+        (!sync.entry_id.is_empty() && !sync.key_id.is_empty()).then_some(sync.entry_id.as_str())
+    })
+}
+
 fn sync_key_id_for_update(
     item: &AuthenticatorItem,
     remote_id: &str,
@@ -899,6 +947,19 @@ mod tests {
             algorithm: OtpAlgorithm::Sha1,
             secret: "JBSWY3DPEHPK3PXP".to_string(),
         }
+    }
+
+    fn synced_item(name: &str, remote_id: &str) -> AuthenticatorItem {
+        let mut item = new_item(name).into_item(0.0).unwrap();
+        item.sync_metadata = Some(ItemSyncMetadata {
+            entry_id: remote_id.to_string(),
+            revision: 1,
+            key_id: "remote-key-id".to_string(),
+            modify_time: 10,
+            state: LocalEntryState::Synced,
+            local_modify_time: None,
+        });
+        item
     }
 
     #[tokio::test]
@@ -1006,6 +1067,48 @@ mod tests {
                 .map(|item| item.id.as_str())
                 .collect::<Vec<_>>(),
             vec![second.id.as_str(), first.id.as_str()]
+        );
+    }
+
+    #[test]
+    fn remote_reorder_target_uses_previous_synced_entry() {
+        let local_only = new_item("local-only").into_item(0.0).unwrap();
+        let first = synced_item("first", "remote-first");
+        let moved = synced_item("moved", "remote-moved");
+        let items = vec![first, local_only, moved.clone()];
+
+        assert_eq!(
+            remote_reorder_target(&items, &moved.id),
+            Some(RemoteReorderTarget {
+                entry_id: "remote-moved".to_string(),
+                after_id: Some("remote-first".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn remote_reorder_target_moves_synced_entry_to_remote_start() {
+        let moved = synced_item("moved", "remote-moved");
+        let local_only = new_item("local-only").into_item(0.0).unwrap();
+        let second = synced_item("second", "remote-second");
+        let items = vec![local_only, moved.clone(), second];
+
+        assert_eq!(
+            remote_reorder_target(&items, &moved.id),
+            Some(RemoteReorderTarget {
+                entry_id: "remote-moved".to_string(),
+                after_id: None,
+            })
+        );
+    }
+
+    #[test]
+    fn remote_reorder_target_skips_unsynced_moved_entry() {
+        let unsynced = new_item("unsynced").into_item(0.0).unwrap();
+
+        assert_eq!(
+            remote_reorder_target(&[unsynced.clone()], &unsynced.id),
+            None
         );
     }
 

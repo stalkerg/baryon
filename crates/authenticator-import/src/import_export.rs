@@ -6,6 +6,7 @@ use proton_authenticator::{
     parse_aegis_txt, parse_bitwarden_csv, parse_bitwarden_json, parse_ente_encrypted,
     parse_ente_txt, parse_google_authenticator_totp, parse_lastpass_json, parse_pass_zip,
     parse_proton_authenticator_export, parse_proton_authenticator_export_with_password,
+    qr::parse_qr_code,
 };
 use thiserror::Error;
 
@@ -19,6 +20,7 @@ pub enum ImportProvider {
     EnteTxt,
     EnteEncrypted,
     GoogleAuthenticatorUri,
+    GoogleAuthenticatorQrImage,
     LastPassJson,
     ProtonAuthenticatorJson,
     ProtonAuthenticatorEncryptedJson,
@@ -43,6 +45,8 @@ pub enum ImportError {
     InvalidUtf8,
     #[error("password is required for this import")]
     MissingPassword,
+    #[error("QR code was not found in the selected image")]
+    QrCodeNotFound,
     #[error("provider parser failed: {0}")]
     Parser(String),
     #[error("domain conversion failed: {0}")]
@@ -57,6 +61,11 @@ pub fn import_items(
     password: Option<&str>,
 ) -> Result<ImportSummary, ImportError> {
     let result = match provider {
+        ImportProvider::GoogleAuthenticatorQrImage => {
+            let input = parse_qr_code(bytes).ok_or(ImportError::QrCodeNotFound)?;
+            parse_google_authenticator_totp(&input)
+                .map_err(|e| ImportError::Parser(format!("{e:?}")))?
+        }
         ImportProvider::ProtonPassZip => {
             parse_pass_zip(bytes).map_err(|e| ImportError::Parser(format!("{e:?}")))?
         }
@@ -121,6 +130,9 @@ fn parse_text_provider(
         }
         ImportProvider::GoogleAuthenticatorUri => parse_google_authenticator_totp(input)
             .map_err(|e| ImportError::Parser(format!("{e:?}"))),
+        ImportProvider::GoogleAuthenticatorQrImage => {
+            unreachable!("QR image provider is handled before text parsing")
+        }
         ImportProvider::LastPassJson => {
             parse_lastpass_json(input).map_err(|e| ImportError::Parser(format!("{e:?}")))
         }
@@ -207,5 +219,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(imported.imported.len(), 1);
+    }
+
+    #[test]
+    fn google_authenticator_qr_image_import_uses_core_qr_parser() {
+        let image = include_bytes!(
+            "../../../../proton-pass-common/proton-authenticator/test_data/qr/GoogleAuthenticatorExport_1.png"
+        );
+
+        let imported = import_items(ImportProvider::GoogleAuthenticatorQrImage, image, None)
+            .expect("Google Authenticator QR image should import");
+
+        assert!(!imported.imported.is_empty());
+    }
+
+    #[test]
+    fn google_authenticator_qr_image_import_rejects_non_images() {
+        assert!(matches!(
+            import_items(
+                ImportProvider::GoogleAuthenticatorQrImage,
+                b"not an image",
+                None
+            ),
+            Err(ImportError::QrCodeNotFound)
+        ));
     }
 }

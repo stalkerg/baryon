@@ -130,6 +130,7 @@ fn import_provider_label(provider: ImportProvider) -> &'static str {
         ImportProvider::EnteTxt => "Ente TXT",
         ImportProvider::EnteEncrypted => "Ente encrypted",
         ImportProvider::GoogleAuthenticatorUri => "Google Authenticator URI",
+        ImportProvider::GoogleAuthenticatorQrImage => "Google Authenticator QR image",
         ImportProvider::LastPassJson => "LastPass JSON",
         ImportProvider::ProtonAuthenticatorJson => "Proton Authenticator JSON",
         ImportProvider::ProtonAuthenticatorEncryptedJson => "Proton Authenticator encrypted JSON",
@@ -146,7 +147,8 @@ fn next_import_provider(provider: ImportProvider) -> ImportProvider {
         ImportProvider::BitwardenJson => ImportProvider::EnteTxt,
         ImportProvider::EnteTxt => ImportProvider::EnteEncrypted,
         ImportProvider::EnteEncrypted => ImportProvider::GoogleAuthenticatorUri,
-        ImportProvider::GoogleAuthenticatorUri => ImportProvider::LastPassJson,
+        ImportProvider::GoogleAuthenticatorUri => ImportProvider::GoogleAuthenticatorQrImage,
+        ImportProvider::GoogleAuthenticatorQrImage => ImportProvider::LastPassJson,
         ImportProvider::LastPassJson => ImportProvider::ProtonAuthenticatorJson,
         ImportProvider::ProtonAuthenticatorJson => ImportProvider::ProtonAuthenticatorEncryptedJson,
         ImportProvider::ProtonAuthenticatorEncryptedJson => ImportProvider::ProtonPassZip,
@@ -799,7 +801,13 @@ impl RootView {
         cx.notify();
     }
 
-    fn move_item(&mut self, id: String, direction: MoveDirection, cx: &mut Context<Self>) {
+    fn move_item(
+        &mut self,
+        id: String,
+        direction: MoveDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.state.search_query.trim().is_empty() {
             self.state.notification = Some("Clear search before reordering entries".to_string());
             cx.notify();
@@ -808,11 +816,12 @@ impl RootView {
 
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
+                let moved_item_id = id.clone();
                 let result = self.runtime.block_on(async {
                     let mut items = service.list_items().await?;
-                    let Some(index) = items.iter().position(|item| item.id == id) else {
+                    let Some(index) = items.iter().position(|item| item.id == moved_item_id) else {
                         return Err(authenticator_app::AppError::Storage(
-                            authenticator_storage::StorageError::ItemNotFound(id),
+                            authenticator_storage::StorageError::ItemNotFound(moved_item_id),
                         ));
                     };
                     let target_index = match direction {
@@ -830,7 +839,10 @@ impl RootView {
                 });
 
                 match result {
-                    Ok(true) => self.reload_after_local_change("Entries reordered".to_string()),
+                    Ok(true) => {
+                        self.reload_after_local_change("Entries reordered".to_string());
+                        self.sync_proton_reorder_after_local_move(id, window, cx);
+                    }
                     Ok(false) => {
                         self.state.notification = Some("Entry is already at that edge".to_string())
                     }
@@ -841,6 +853,59 @@ impl RootView {
             }
             Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+        }
+        cx.notify();
+    }
+
+    fn sync_proton_reorder_after_local_move(
+        &mut self,
+        moved_item_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.proton_session.clone() else {
+            return;
+        };
+        let service = match self.service.clone() {
+            Ok(service) if service.is_ready() => service,
+            _ => return,
+        };
+
+        let task = self.runtime.spawn(async move {
+            let mut session = session;
+            service
+                .reorder_remote_entry_with_proton(&mut session, &moved_item_id)
+                .await
+                .map_err(|err| err.to_string())
+        });
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = match task.await {
+                    Ok(result) => result,
+                    Err(err) => Err(format!("Proton reorder task failed: {err}")),
+                };
+                let _ = cx.update(|_, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.finish_proton_reorder(result, cx);
+                    });
+                });
+            })
+            .detach();
+    }
+
+    fn finish_proton_reorder(&mut self, result: Result<bool, String>, cx: &mut Context<Self>) {
+        match result {
+            Ok(true) => {
+                self.state.notification =
+                    Some("Entries reordered and Proton order updated.".to_string());
+            }
+            Ok(false) => {}
+            Err(message) => {
+                self.state.notification = Some(format!(
+                    "Entries reordered locally, but Proton order update failed: {message}"
+                ));
+            }
         }
         cx.notify();
     }
@@ -2580,14 +2645,14 @@ fn item_card(
                 ))
                 .child(secondary_button(
                     "Move up",
-                    cx.listener(move |this, _, _, cx| {
-                        this.move_item(move_up_id.clone(), MoveDirection::Up, cx)
+                    cx.listener(move |this, _, window, cx| {
+                        this.move_item(move_up_id.clone(), MoveDirection::Up, window, cx)
                     }),
                 ))
                 .child(secondary_button(
                     "Move down",
-                    cx.listener(move |this, _, _, cx| {
-                        this.move_item(move_down_id.clone(), MoveDirection::Down, cx)
+                    cx.listener(move |this, _, window, cx| {
+                        this.move_item(move_down_id.clone(), MoveDirection::Down, window, cx)
                     }),
                 ))
                 .child(danger_button(

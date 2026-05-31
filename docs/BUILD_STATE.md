@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 ## Current Stage
 
 - Stage: Phase 5 — Proton Sync
-- Status: in progress — native SRP/session via `proton-sdk-rs2`
+- Status: in progress — native SRP/session via `proton-sdk-rs2`; local validation is green, real-account sync validation remains
 - Last updated: 2026-06-01
 
 ## Governing Constraints
@@ -153,18 +153,28 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - authenticated sessions can show a dedicated secure Proton password prompt to run `apply_data_password`;
   - the password is cleared immediately after dispatching the unlock task;
   - no browser/WebView flow and no persisted Proton password are introduced.
+- Added native Google Authenticator QR-image import:
+  - the importer reuses the existing `proton-authenticator` QR parser instead of adding a new decoder;
+  - the GPUI import provider picker exposes the QR-image provider;
+  - invalid/non-image QR imports fail explicitly instead of falling through as UTF-8 text.
+- Added native remote reorder propagation for authenticated Proton sessions:
+  - local GPUI move-up/move-down still updates encrypted local ordering first;
+  - when a Proton session is available, the app derives the moved remote entry and nearest previous synced entry and calls the Authenticator reorder API asynchronously;
+  - unsynced local entries are skipped when deriving the remote `AfterID`, because the server can only order remote entries.
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
 
 ## Test Coverage Snapshot
 
-- 53 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
+- 59 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, Proton auth UI status mapping, Authenticator API payload/base64/response-code mapping, remote key PGP encryption/decryption, remote entry encrypt/decrypt mapping, synced-delete tombstones, sync summary UI messaging, and restored-session key-unlock detection.
+- New coverage includes Google Authenticator QR-image import success/failure, remote reorder target derivation around unsynced local entries, and Authenticator reorder API payload shape.
 
 ## Next Actions
 
 1. Exercise native sync against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
-2. Improve sync progress reporting if real-account validation shows long-running phases need separate status messages.
-3. For release Flatpak packaging, replace development build-time network access with generated Cargo sources and validate with `flatpak-builder` when available.
+2. Decide whether offline reorders made while signed out should be queued durably or whether remote order should remain authoritative until the next authenticated reorder.
+3. Improve sync progress reporting if real-account validation shows long-running phases need separate status messages.
+4. For release Flatpak packaging, replace development build-time network access with generated Cargo sources and validate with `flatpak-builder` when available.
 
 ## Open Decisions / Blockers
 
