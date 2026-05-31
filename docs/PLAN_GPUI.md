@@ -14,7 +14,7 @@ SPDX-License-Identifier: GPL-3.0-only
 
 Build a fully native Linux Proton Authenticator client using **Rust + GPUI**.
 
-This is not a web wrapper, not a Tauri application, and not a WebView-based desktop shell. The application must be native from the first commit: native Rust application state, native storage, native Linux keyring integration, native file dialogs, native clipboard integration, and a GPUI interface designed specifically for Linux desktop usage.
+This is not a web wrapper, not a Tauri application, and not a WebView-based desktop shell. The application must be native from the first commit: native Rust application state, native libSQL-backed storage, native Linux keyring integration, native file dialogs, native clipboard integration, and a GPUI interface designed specifically for Linux desktop usage.
 
 Existing Proton Authenticator Rust code should be reused for the security-sensitive and protocol-sensitive parts: TOTP/Steam generation, imports, exports, QR parsing, entry encryption, ordering, and sync operation calculation.
 
@@ -55,7 +55,7 @@ proton-authenticator-gpui/
     main.rs
   crates/
     authenticator-domain/       # application models, use-cases, domain errors
-    authenticator-storage/      # SQLite, migrations, encrypted repositories
+    authenticator-storage/      # libSQL, migrations, encrypted repositories
     authenticator-security/     # keyring, app lock, HKDF/AES-GCM helpers
     authenticator-sync/         # Proton Sync client and sync orchestration
     authenticator-ui/           # GPUI windows, views, theme, components
@@ -142,7 +142,7 @@ Application services
   ↓ use-cases
 Domain model
   ↓ repositories / adapters
-SQLite | Linux Secret Service | filesystem | network
+libSQL | Linux Secret Service | filesystem | network
   ↓
 Existing proton-authenticator Rust core
 ```
@@ -151,7 +151,7 @@ Core principles:
 
 - GPUI is the real UI layer, not a host for web content.
 - Application state lives in Rust.
-- Storage is native SQLite.
+- Storage is native libSQL using the local embedded core engine.
 - Secrets use Linux keyring/Secret Service when available.
 - Filesystem access uses native Rust APIs and native file picker integration.
 - Network and sync code must be native Rust.
@@ -199,7 +199,13 @@ Mapping between `AuthenticatorItem` and `proton_authenticator::AuthenticatorEntr
 
 ## Local Storage
 
-Use SQLite instead of IndexedDB.
+Use `libsql` instead of IndexedDB or direct `rusqlite` usage. The storage dependency should be:
+
+```toml
+libsql = { version = "0.9.29", default-features = false, features = ["core"] }
+```
+
+At this stage, use libSQL as an embedded local database engine. Do not add remote database features unless a future milestone explicitly needs them.
 
 Recommended minimum schema:
 
@@ -264,7 +270,7 @@ authenticator;backup-password
 authenticator;offline-verifier
 ```
 
-## SQLite Migrations
+## libSQL Migrations
 
 Implement explicit numbered migrations from the beginning.
 
@@ -282,7 +288,7 @@ Migration rules:
 - every migration is idempotent at the application level;
 - failed migrations must not destroy user data;
 - create a recoverable backup before destructive migrations;
-- test upgrades with real temporary SQLite databases.
+- test upgrades with real temporary libSQL databases.
 
 ## Storage Key Design
 
@@ -704,23 +710,24 @@ Native Linux integrations to implement:
 
 Do not depend on WebKitGTK or browser storage for any Linux integration.
 
-## Packaging
+## Packaging and Run Targets
 
-Targets:
+Supported targets at this stage:
 
-- AppImage;
-- `.deb`;
-- `.rpm`;
-- later Flatpak.
+- `cargo run` for local development;
+- Flatpak for packaged Linux distribution.
 
-Packaging requirements:
+Do not spend time on AppImage, `.deb`, or `.rpm` packaging right now. Those targets are intentionally out of scope for the current stage.
 
-- include license metadata;
+Flatpak packaging requirements:
+
+- include GPL-3.0-only license metadata;
 - include desktop entry;
 - include app icon;
 - declare Secret Service/D-Bus expectations;
-- document GPU/graphics requirements for GPUI;
-- reproducible release artifacts where practical.
+- document GPUI graphics/runtime requirements;
+- keep sandbox permissions minimal and explicit;
+- make filesystem access user-driven through native portals where possible.
 
 ## Testing Strategy
 
@@ -766,7 +773,7 @@ Packaging requirements:
 
 ### Phase 1 — Local-only authenticator
 
-- SQLite repository.
+- libSQL repository.
 - Secret Service/keyring storage key.
 - Add TOTP entry.
 - Add Steam entry.
@@ -815,16 +822,15 @@ Packaging requirements:
 - Offline queue.
 - Sync status UI.
 
-### Phase 6 — Linux production packaging
+### Phase 6 — Flatpak packaging
 
-- AppImage.
-- deb.
-- rpm.
+- Flatpak manifest.
 - Desktop entry.
 - Icons.
-- Release metadata.
-- Update strategy.
-- Documentation.
+- AppStream metadata.
+- Portal-based file access.
+- Minimal sandbox permissions.
+- Documentation for `cargo run` and Flatpak usage.
 
 ## MVP Acceptance Criteria
 
@@ -848,6 +854,6 @@ The first serious MVP is accepted when:
 3. Add path dependency to `../proton-pass-common/proton-authenticator`.
 4. Build a minimal `AuthenticatorClient` wrapper.
 5. Render a hardcoded test TOTP card in GPUI.
-6. Add SQLite storage crate.
+6. Add libSQL storage crate.
 7. Add keyring storage key service.
 8. Replace hardcoded card with real encrypted local item storage.

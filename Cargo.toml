@@ -5,3 +5,4 @@ edition = "2024"
 license = "GPL-3.0-only"
 
 [dependencies]
+libsql = { version = "0.9.29", default-features = false, features = ["core"] }
