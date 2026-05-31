@@ -202,7 +202,7 @@ Mapping between `AuthenticatorItem` and `proton_authenticator::AuthenticatorEntr
 Use `libsql` instead of IndexedDB or direct `rusqlite` usage. The storage dependency should be:
 
 ```toml
-libsql = { version = "0.9.29", default-features = false, features = ["core"] }
+libsql = { version = "0.9", default-features = false, features = ["core"] }
 ```
 
 At this stage, use libSQL as an embedded local database engine. Do not add remote database features unless a future milestone explicitly needs them.
