@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: GPL-3.0-only
+app-id: com.proton.AuthenticatorGPUI
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: proton-authenticator-gpui
+finish-args:
+  # GPUI renders natively through the desktop graphics stack.
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Linux Secret Service keyring access.
+  - --talk-name=org.freedesktop.secrets
+  # File chooser portals for import/export/backups.
+  - --talk-name=org.freedesktop.portal.Desktop
+modules:
+  - name: proton-authenticator-gpui
+    buildsystem: simple
+    build-options:
+      # Runtime network access is intentionally not granted. Build-time network is used by
+      # this development manifest so Cargo can fetch crates. Release packaging should replace
+      # this with generated cargo-sources.json for fully offline/reproducible Flatpak builds.
+      build-args:
+        - --share=network
+      env:
+        CARGO_HOME: /run/build/proton-authenticator-gpui/cargo
+        CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    sources:
+      - type: dir
+        path: ../..
+        dest: proton-authenticator-gpui
+      # The app intentionally reuses Proton's shared Rust authenticator core through a sibling
+      # path dependency. Keep it as a separate source so the Cargo path remains DRY and native.
+      - type: dir
+        path: ../../../proton-pass-common/proton-authenticator
+        dest: proton-pass-common/proton-authenticator
+      - type: file
+        path: com.proton.AuthenticatorGPUI.desktop
+      - type: file
+        path: com.proton.AuthenticatorGPUI.metainfo.xml
+      - type: file
+        path: icons/hicolor/scalable/apps/com.proton.AuthenticatorGPUI.svg
+    build-commands:
+      - cd proton-authenticator-gpui && cargo build --release --locked
+      - install -Dm755 proton-authenticator-gpui/target/release/proton-authenticator-gpui /app/bin/proton-authenticator-gpui
+      - install -Dm644 com.proton.AuthenticatorGPUI.desktop /app/share/applications/com.proton.AuthenticatorGPUI.desktop
+      - install -Dm644 com.proton.AuthenticatorGPUI.metainfo.xml /app/share/metainfo/com.proton.AuthenticatorGPUI.metainfo.xml
+      - install -Dm644 com.proton.AuthenticatorGPUI.svg /app/share/icons/hicolor/scalable/apps/com.proton.AuthenticatorGPUI.svg

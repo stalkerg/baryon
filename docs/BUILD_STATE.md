@@ -108,6 +108,11 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - issuer initials badges on item cards;
   - native countdown progress indicator on each item card while keeping one central ticker;
   - baseline keyboard shortcuts for add entry (`Ctrl+N`), focus search (`Ctrl+F`), and cancel/clear (`Escape`).
+- Added Phase 6 development Flatpak packaging assets and documentation:
+  - Flatpak manifest under `packaging/flatpak/`;
+  - desktop entry, AppStream metadata, and scalable SVG icon;
+  - minimal runtime permissions for Wayland/X11 fallback, DRI, Secret Service, and desktop portals;
+  - `docs/RUNNING.md` with `cargo run`, tests, and Flatpak build/run instructions.
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
 
 ## Test Coverage Snapshot
@@ -117,9 +122,10 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 
 ## Next Actions
 
-1. Continue Phase 4 UX completion: settings screen, modal/toast polish, and additional keyboard shortcuts if needed.
-2. Begin Phase 6 Flatpak packaging metadata and documentation for `cargo run`/Flatpak usage.
+1. Decide Proton Sync native authentication/session design before Phase 5 implementation.
+2. For release Flatpak packaging, replace development build-time network access with generated Cargo sources and validate with `flatpak-builder` when available.
 
 ## Open Decisions / Blockers
 
 - Proton Sync native authentication/session design is an explicit future product/security decision. Do not invent a hacky login or WebView flow.
+- Flatpak metadata is present, but `flatpak-builder` is not available in this environment, so only Rust formatting/tests were verified locally.

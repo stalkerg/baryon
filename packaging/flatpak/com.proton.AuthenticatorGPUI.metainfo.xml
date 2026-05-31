@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<component type="desktop-application">
+  <id>com.proton.AuthenticatorGPUI</id>
+  <metadata_license>GPL-3.0-only</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Proton Authenticator GPUI</name>
+  <summary>Native Linux Proton Authenticator client</summary>
+  <description>
+    <p>Proton Authenticator GPUI is a native Rust and GPUI Linux client for local TOTP and Steam authenticator codes.</p>
+    <p>It uses encrypted libSQL storage, Linux Secret Service when available, native clipboard integration, and portal-backed file pickers for import, export, and backups.</p>
+  </description>
+  <launchable type="desktop-id">com.proton.AuthenticatorGPUI.desktop</launchable>
+  <categories>
+    <category>Utility</category>
+    <category>Security</category>
+  </categories>
+  <provides>
+    <binary>proton-authenticator-gpui</binary>
+  </provides>
+  <releases>
+    <release version="0.1.0" date="2026-06-01" />
+  </releases>
+</component>
