@@ -9,20 +9,32 @@ use authenticator_security::KeyringSecretStore;
 use authenticator_storage::LibsqlItemRepository;
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
-    AnyElement, App, Application, Bounds, ClipboardItem, Context, Entity, IntoElement,
-    PathPromptOptions, SharedString, Timer, Window, WindowBounds, WindowOptions, div, prelude::*,
-    px, rgb, size,
+    AnyElement, App, Application, Bounds, ClipboardItem, Context, Entity, Focusable, IntoElement,
+    KeyBinding, PathPromptOptions, SharedString, Timer, Window, WindowBounds, WindowOptions,
+    actions, div, prelude::*, px, rgb, size,
 };
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::runtime::Runtime;
+use unicode_segmentation::UnicodeSegmentation;
+
+actions!(authenticator_root, [NewEntry, FocusSearch, CancelUi]);
+
+fn bind_root_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-n", NewEntry, Some("Root")),
+        KeyBinding::new("ctrl-f", FocusSearch, Some("Root")),
+        KeyBinding::new("escape", CancelUi, Some("Root")),
+    ]);
+}
 
 pub fn run() {
     let runtime = Runtime::new().expect("failed to create Tokio runtime");
     let service = runtime.block_on(open_service(false));
     Application::new().run(move |cx: &mut App| {
         bind_text_input_keys(cx);
+        bind_root_keys(cx);
         let bounds = Bounds::centered(None, size(px(980.0), px(760.0)), cx);
         let mut runtime = Some(runtime);
         let mut service = Some(service);
@@ -133,6 +145,26 @@ fn next_import_provider(provider: ImportProvider) -> ImportProvider {
         ImportProvider::ProtonAuthenticatorEncryptedJson => ImportProvider::ProtonPassZip,
         ImportProvider::ProtonPassZip => ImportProvider::TwoFas,
     }
+}
+
+fn issuer_initials(issuer: &str) -> String {
+    let words = issuer
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    let initials = if words.len() >= 2 {
+        words
+            .iter()
+            .take(2)
+            .filter_map(|word| word.graphemes(true).next())
+            .collect::<String>()
+    } else {
+        words
+            .first()
+            .map(|word| word.graphemes(true).take(2).collect::<String>())
+            .unwrap_or_else(|| "?".to_string())
+    };
+    initials.to_uppercase()
 }
 
 type UiService = Result<LocalAuthenticatorService<KeyringSecretStore>, String>;
@@ -381,6 +413,10 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_add_form(cx);
+    }
+
+    fn show_add_form(&mut self, cx: &mut Context<Self>) {
         self.add_form = Some(AddForm {
             editing_id: None,
             entry_type: EntryType::Totp,
@@ -391,6 +427,49 @@ impl RootView {
             error: None,
         });
         cx.notify();
+    }
+
+    fn shortcut_new_entry(
+        &mut self,
+        _event: &NewEntry,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.state.status, AppStatus::Ready) {
+            self.show_add_form(cx);
+        }
+    }
+
+    fn shortcut_focus_search(
+        &mut self,
+        _event: &FocusSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search_input.read(cx).focus_handle(cx).focus(window);
+    }
+
+    fn shortcut_cancel(&mut self, _event: &CancelUi, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.add_form.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.pending_delete.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.pending_reset {
+            self.pending_reset = false;
+            cx.notify();
+            return;
+        }
+        if !self.state.search_query.is_empty() {
+            self.search_input
+                .update(cx, |input, cx| input.set_text("", cx));
+            self.state.search_query.clear();
+            self.reload_current_items("Search cleared".to_string());
+            cx.notify();
+        }
     }
 
     fn open_edit_form(&mut self, id: String, cx: &mut Context<Self>) {
@@ -1134,6 +1213,10 @@ impl Render for RootView {
 
         div()
             .size_full()
+            .key_context("Root")
+            .on_action(cx.listener(Self::shortcut_new_entry))
+            .on_action(cx.listener(Self::shortcut_focus_search))
+            .on_action(cx.listener(Self::shortcut_cancel))
             .bg(theme.background)
             .text_color(theme.text)
             .flex()
@@ -1639,6 +1722,12 @@ fn item_card(
     let move_up_id = item.id.clone();
     let move_down_id = item.id.clone();
     let delete_id = item.id.clone();
+    let countdown_ratio = if item.period == 0 {
+        0.0
+    } else {
+        item.remaining_seconds as f32 / item.period as f32
+    };
+    let countdown_width = px(96.0 * countdown_ratio.clamp(0.0, 1.0));
     div()
         .rounded_md()
         .bg(theme.panel)
@@ -1657,19 +1746,55 @@ fn item_card(
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().text_xl().child(item.issuer.clone()))
-                        .child(div().text_color(theme.muted_text).child(item.name.clone())),
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .w(px(44.0))
+                                .h(px(44.0))
+                                .rounded_full()
+                                .bg(theme.accent)
+                                .text_color(rgb(0xffffff))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(issuer_initials(&item.issuer)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().text_xl().child(item.issuer.clone()))
+                                .child(div().text_color(theme.muted_text).child(item.name.clone())),
+                        ),
                 )
                 .child(
                     div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .items_end()
                         .rounded_md()
                         .border_1()
                         .border_color(theme.accent)
                         .px_3()
                         .py_1()
-                        .child(format!("{}s", item.remaining_seconds)),
+                        .child(format!("{}s", item.remaining_seconds))
+                        .child(
+                            div()
+                                .w(px(96.0))
+                                .h(px(5.0))
+                                .rounded_full()
+                                .bg(theme.border)
+                                .child(
+                                    div()
+                                        .w(countdown_width)
+                                        .h(px(5.0))
+                                        .rounded_full()
+                                        .bg(theme.accent),
+                                ),
+                        ),
                 ),
         )
         .child(
@@ -1755,4 +1880,16 @@ fn base_button(
         .active(|style| style.opacity(0.85))
         .child(label)
         .on_click(listener)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::issuer_initials;
+
+    #[test]
+    fn issuer_initials_use_words_or_first_graphemes() {
+        assert_eq!(issuer_initials("Proton Mail"), "PM");
+        assert_eq!(issuer_initials("GitHub"), "GI");
+        assert_eq!(issuer_initials("  "), "?");
+    }
 }

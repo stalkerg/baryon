@@ -104,16 +104,20 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - app-service reset that also removes obsolete keyring secrets when applicable and creates a fresh first-run storage key;
   - automatic destructive local reset after the configured maximum failed password unlock attempts;
   - explicit two-step GPUI reset confirmation with destructive-data warnings.
+- Added Phase 4 native UX improvements:
+  - issuer initials badges on item cards;
+  - native countdown progress indicator on each item card while keeping one central ticker;
+  - baseline keyboard shortcuts for add entry (`Ctrl+N`), focus search (`Ctrl+F`), and cancel/clear (`Escape`).
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
 
 ## Test Coverage Snapshot
 
-- 39 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
-- Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, and local pending sync operation mapping.
+- 40 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
+- Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, and local pending sync operation mapping.
 
 ## Next Actions
 
-1. Continue Phase 4 UX completion: countdown ring, settings screen, modal/toast polish, keyboard shortcuts, issuer initials/icons.
+1. Continue Phase 4 UX completion: settings screen, modal/toast polish, and additional keyboard shortcuts if needed.
 2. Begin Phase 6 Flatpak packaging metadata and documentation for `cargo run`/Flatpak usage.
 
 ## Open Decisions / Blockers
