@@ -186,6 +186,12 @@ fn sync_summary_message(summary: &SyncSummary) -> String {
     )
 }
 
+fn requires_proton_key_unlock(message: &str) -> bool {
+    message.contains("no unlocked user keys")
+        || message.contains("none could be unlocked")
+        || message.contains("Unable to locate passphrase")
+}
+
 type UiService = Result<LocalAuthenticatorService<KeyringSecretStore>, String>;
 
 struct AddForm {
@@ -242,6 +248,7 @@ struct RootView {
     proton_pending_second_factor: Option<PendingSecondFactorSession>,
     proton_auth_status: ProtonAuthStatus,
     proton_sync_in_progress: bool,
+    proton_key_unlock_required: bool,
     loaded_items: Vec<AuthenticatorItem>,
     state: AuthenticatorAppState,
     theme: Theme,
@@ -249,6 +256,7 @@ struct RootView {
     proton_username: Entity<TextInput>,
     proton_password: Entity<TextInput>,
     proton_second_factor_code: Entity<TextInput>,
+    proton_key_password: Entity<TextInput>,
     unlock_password: Entity<TextInput>,
     lock_password: Entity<TextInput>,
     lock_password_confirmation: Entity<TextInput>,
@@ -268,6 +276,8 @@ impl RootView {
         let proton_username = cx.new(|cx| TextInput::new("Proton username or email", cx));
         let proton_password = cx.new(|cx| TextInput::new_secure("Proton password", cx));
         let proton_second_factor_code = cx.new(|cx| TextInput::new("2FA code", cx));
+        let proton_key_password =
+            cx.new(|cx| TextInput::new_secure("Proton password for key unlock", cx));
         let unlock_password = cx.new(|cx| TextInput::new_secure("Password", cx));
         let lock_password = cx.new(|cx| TextInput::new_secure("New password", cx));
         let lock_password_confirmation =
@@ -321,6 +331,7 @@ impl RootView {
             proton_pending_second_factor: None,
             proton_auth_status,
             proton_sync_in_progress: false,
+            proton_key_unlock_required: false,
             loaded_items: Vec::new(),
             state: AuthenticatorAppState::new(AppStatus::Launching),
             theme: Theme::dark(),
@@ -328,6 +339,7 @@ impl RootView {
             proton_username,
             proton_password,
             proton_second_factor_code,
+            proton_key_password,
             unlock_password,
             lock_password,
             lock_password_confirmation,
@@ -1301,6 +1313,7 @@ impl RootView {
                 let username = session.username.clone();
                 self.proton_session = Some(session);
                 self.proton_pending_second_factor = None;
+                self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
                 self.proton_second_factor_code
                     .update(cx, |input, cx| input.set_text("", cx));
@@ -1310,6 +1323,7 @@ impl RootView {
             Ok(ProtonLoginOutcome::NeedsSecondFactor { pending }) => {
                 self.proton_session = None;
                 self.proton_pending_second_factor = Some(pending);
+                self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::AwaitingSecondFactor { username };
                 self.state.notification =
                     Some("Enter the Proton two-factor authentication code.".to_string());
@@ -1317,6 +1331,7 @@ impl RootView {
             Err(message) => {
                 self.proton_session = None;
                 self.proton_pending_second_factor = None;
+                self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::Error {
                     message: message.clone(),
                 };
@@ -1397,6 +1412,7 @@ impl RootView {
                 let username = session.username.clone();
                 self.proton_session = Some(session);
                 self.proton_pending_second_factor = None;
+                self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
                 self.proton_second_factor_code
                     .update(cx, |input, cx| input.set_text("", cx));
@@ -1410,12 +1426,14 @@ impl RootView {
             }) => {
                 self.proton_session = None;
                 self.proton_pending_second_factor = Some(pending);
+                self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::AwaitingSecondFactor { username };
                 self.state.notification = Some(format!("Proton 2FA failed: {message}"));
             }
             Err(message) => {
                 self.proton_session = None;
                 self.proton_pending_second_factor = None;
+                self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::Error {
                     message: message.clone(),
                 };
@@ -1432,6 +1450,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.proton_pending_second_factor = None;
+        self.proton_key_unlock_required = false;
         self.proton_auth_status = ProtonAuthStatus::SignedOut;
         self.proton_second_factor_code
             .update(cx, |input, cx| input.set_text("", cx));
@@ -1453,6 +1472,7 @@ impl RootView {
 
         let Some(mut session) = self.proton_session.take() else {
             self.proton_pending_second_factor = None;
+            self.proton_key_unlock_required = false;
             self.proton_auth_status = ProtonAuthStatus::SignedOut;
             self.state.notification = Some("Stored Proton session removed".to_string());
             cx.notify();
@@ -1460,6 +1480,7 @@ impl RootView {
         };
 
         self.proton_pending_second_factor = None;
+        self.proton_key_unlock_required = false;
         self.proton_auth_status = ProtonAuthStatus::Busy {
             message: "Signing out from Proton…".to_string(),
         };
@@ -1550,8 +1571,98 @@ impl RootView {
     fn finish_proton_sync(&mut self, result: Result<SyncSummary, String>, cx: &mut Context<Self>) {
         self.proton_sync_in_progress = false;
         match result {
-            Ok(summary) => self.reload_current_items(sync_summary_message(&summary)),
-            Err(message) => self.refresh_codes(Some(format!("Proton sync failed: {message}"))),
+            Ok(summary) => {
+                self.proton_key_unlock_required = false;
+                self.reload_current_items(sync_summary_message(&summary));
+            }
+            Err(message) => {
+                if requires_proton_key_unlock(&message) {
+                    self.proton_key_unlock_required = true;
+                    self.refresh_codes(Some(
+                        "Proton sync needs your Proton password to unlock account keys."
+                            .to_string(),
+                    ));
+                } else {
+                    self.refresh_codes(Some(format!("Proton sync failed: {message}")));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn unlock_proton_keys(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut session) = self.proton_session.clone() else {
+            self.state.notification = Some("Sign in to Proton before unlocking keys".to_string());
+            cx.notify();
+            return;
+        };
+        let password = self.proton_key_password.read(cx).text();
+        if password.is_empty() {
+            self.state.notification = Some("Enter your Proton password to unlock keys".to_string());
+            cx.notify();
+            return;
+        }
+
+        self.proton_auth_status = ProtonAuthStatus::Busy {
+            message: "Unlocking Proton account keys…".to_string(),
+        };
+        self.state.notification = Some("Unlocking Proton account keys…".to_string());
+        self.proton_key_password
+            .update(cx, |input, cx| input.set_text("", cx));
+
+        let task = self.runtime.spawn(async move {
+            session
+                .apply_data_password(&password)
+                .await
+                .map(|_| session)
+                .map_err(|err| err.to_string())
+        });
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = match task.await {
+                    Ok(result) => result,
+                    Err(err) => Err(format!("Proton key-unlock task failed: {err}")),
+                };
+                let _ = cx.update(|_, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.finish_proton_key_unlock(result, cx);
+                    });
+                });
+            })
+            .detach();
+        cx.notify();
+    }
+
+    fn finish_proton_key_unlock(
+        &mut self,
+        result: Result<ProtonAPISession, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(session) => {
+                let username = session.username.clone();
+                self.proton_session = Some(session);
+                self.proton_key_unlock_required = false;
+                self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
+                self.state.notification =
+                    Some("Proton account keys unlocked for sync.".to_string());
+            }
+            Err(message) => {
+                let username = self
+                    .proton_session
+                    .as_ref()
+                    .map(|session| session.username.clone())
+                    .unwrap_or_else(|| "Proton account".to_string());
+                self.proton_key_unlock_required = true;
+                self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
+                self.state.notification = Some(format!("Proton key unlock failed: {message}"));
+            }
         }
         cx.notify();
     }
@@ -1559,6 +1670,7 @@ impl RootView {
     fn finish_proton_sign_out(&mut self, result: Result<bool, String>, cx: &mut Context<Self>) {
         self.proton_session = None;
         self.proton_pending_second_factor = None;
+        self.proton_key_unlock_required = false;
         self.proton_auth_status = ProtonAuthStatus::SignedOut;
         self.state.notification = Some(match result {
             Ok(true) => "Signed out from Proton and removed the local session.".to_string(),
@@ -1626,9 +1738,11 @@ impl Render for RootView {
                 self.search_input.clone(),
                 &self.proton_auth_status,
                 self.proton_sync_in_progress,
+                self.proton_key_unlock_required,
                 self.proton_username.clone(),
                 self.proton_password.clone(),
                 self.proton_second_factor_code.clone(),
+                self.proton_key_password.clone(),
                 self.lock_password.clone(),
                 self.lock_password_confirmation.clone(),
                 self.import_provider,
@@ -1706,9 +1820,11 @@ fn main_content(
     search_input: Entity<TextInput>,
     proton_auth_status: &ProtonAuthStatus,
     proton_sync_in_progress: bool,
+    proton_key_unlock_required: bool,
     proton_username: Entity<TextInput>,
     proton_password: Entity<TextInput>,
     proton_second_factor_code: Entity<TextInput>,
+    proton_key_password: Entity<TextInput>,
     lock_password: Entity<TextInput>,
     lock_password_confirmation: Entity<TextInput>,
     import_provider: ImportProvider,
@@ -1781,9 +1897,11 @@ fn main_content(
             theme,
             proton_auth_status,
             proton_sync_in_progress,
+            proton_key_unlock_required,
             proton_username,
             proton_password,
             proton_second_factor_code,
+            proton_key_password,
             cx,
         ))
         .child(security_panel(
@@ -1860,9 +1978,11 @@ fn proton_sync_panel(
     theme: Theme,
     status: &ProtonAuthStatus,
     sync_in_progress: bool,
+    key_unlock_required: bool,
     username: Entity<TextInput>,
     password: Entity<TextInput>,
     second_factor_code: Entity<TextInput>,
+    key_password: Entity<TextInput>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let body = match status {
@@ -1924,6 +2044,35 @@ fn proton_sync_panel(
             .child(div().text_color(theme.muted_text).child(format!(
                 "Signed in as {account}. Session credentials are stored in Secret Service."
             )))
+            .children(key_unlock_required.then(|| {
+                div()
+                    .rounded_md()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.accent)
+                    .p(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_color(theme.muted_text).child(
+                        "This restored session needs your Proton password once to unlock account keys for sync.",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().w(px(300.0)).child(labeled_input(
+                                theme,
+                                "Proton password",
+                                key_password,
+                            )))
+                            .child(primary_button(
+                                "Unlock keys",
+                                cx.listener(RootView::unlock_proton_keys),
+                            )),
+                    )
+            }))
             .children(
                 sync_in_progress
                     .then(|| div().text_color(theme.muted_text).child("Sync is running…")),
@@ -2490,7 +2639,9 @@ fn base_button(
 
 #[cfg(test)]
 mod tests {
-    use super::{ProtonAuthStatus, issuer_initials, sync_summary_message};
+    use super::{
+        ProtonAuthStatus, issuer_initials, requires_proton_key_unlock, sync_summary_message,
+    };
     use authenticator_app::SyncSummary;
 
     #[test]
@@ -2534,5 +2685,16 @@ mod tests {
         assert!(message.contains("3 remote entries fetched"));
         assert!(message.contains("2 local upserts"));
         assert!(message.contains("6 remote deletes"));
+    }
+
+    #[test]
+    fn key_unlock_detection_matches_proton_key_errors() {
+        assert!(requires_proton_key_unlock(
+            "Proton account has no unlocked user keys for Authenticator sync"
+        ));
+        assert!(requires_proton_key_unlock(
+            "At least one active user key exists, but none could be unlocked"
+        ));
+        assert!(!requires_proton_key_unlock("network timeout"));
     }
 }
