@@ -43,6 +43,7 @@ pub trait ItemRepository {
     async fn get_item(&self, id: &str, key: &StorageKey)
     -> Result<AuthenticatorItem, StorageError>;
     async fn delete_item(&self, id: &str) -> Result<(), StorageError>;
+    async fn reorder_items(&self, ordered_ids: &[String]) -> Result<(), StorageError>;
     async fn max_order(&self) -> Result<Option<f64>, StorageError>;
 }
 
@@ -276,6 +277,23 @@ impl ItemRepository for LibsqlItemRepository {
         Ok(())
     }
 
+    async fn reorder_items(&self, ordered_ids: &[String]) -> Result<(), StorageError> {
+        let tx = self.conn.transaction().await?;
+        for (index, id) in ordered_ids.iter().enumerate() {
+            let changed = tx
+                .execute(
+                    "UPDATE items SET order_index = ?1 WHERE id = ?2",
+                    params![index as f64, id.clone()],
+                )
+                .await?;
+            if changed == 0 {
+                return Err(StorageError::ItemNotFound(id.clone()));
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn max_order(&self) -> Result<Option<f64>, StorageError> {
         let mut rows = self
             .conn
@@ -391,6 +409,30 @@ mod tests {
         assert_eq!(repo.search_items("exam", &key).await.unwrap().len(), 1);
         assert_eq!(repo.search_items("alice", &key).await.unwrap().len(), 1);
         assert_eq!(repo.search_items("missing", &key).await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn reorder_items_rewrites_order_indexes() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let key = StorageKey::generate();
+        let mut first = new_test_item(0.0);
+        first.name = "first".to_string();
+        let mut second = new_test_item(1.0);
+        second.name = "second".to_string();
+        repo.upsert_item(&first, &key).await.unwrap();
+        repo.upsert_item(&second, &key).await.unwrap();
+
+        repo.reorder_items(&[second.id.clone(), first.id.clone()])
+            .await
+            .unwrap();
+        let items = repo.list_items(&key).await.unwrap();
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![second.id.as_str(), first.id.as_str()]
+        );
     }
 
     #[tokio::test]

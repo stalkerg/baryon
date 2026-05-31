@@ -198,6 +198,12 @@ where
         Ok(())
     }
 
+    pub async fn reorder_items(&self, ordered_ids: &[String]) -> Result<(), AppError> {
+        self.storage_key()?;
+        self.repository.reorder_items(ordered_ids).await?;
+        Ok(())
+    }
+
     pub async fn list_items(&self) -> Result<Vec<AuthenticatorItem>, AppError> {
         let key = self.storage_key()?;
         Ok(self.repository.list_items(key).await?)
@@ -396,6 +402,29 @@ mod tests {
         let key_ref = service.repository().get_storage_key_ref().await.unwrap();
         assert_eq!(key_ref.source, StorageKeySource::Fallback);
         assert!(key_ref.unsafe_key.is_some());
+    }
+
+    #[tokio::test]
+    async fn service_reorders_items() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let service = LocalAuthenticatorService::open(repo, store, false)
+            .await
+            .unwrap();
+        let first = service.add_item(new_item("first")).await.unwrap();
+        let second = service.add_item(new_item("second")).await.unwrap();
+        service
+            .reorder_items(&[second.id.clone(), first.id.clone()])
+            .await
+            .unwrap();
+        let items = service.list_items().await.unwrap();
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![second.id.as_str(), first.id.as_str()]
+        );
     }
 
     #[tokio::test]

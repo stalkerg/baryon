@@ -64,6 +64,8 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 - Added a temporary native local “Add sample TOTP” action that exercises the real encrypted add/list/delete flow; the full add/edit form remains next.
 
 
+
+- Added local reorder support in storage and app service with tests.
 - Added import/export application-service methods:
   - import from supported provider bytes through the Proton Rust core;
   - persist imported items into encrypted libSQL storage;
@@ -79,7 +81,7 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 
 ## Test Coverage Snapshot
 
-- 32 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync crates.
+- 34 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync crates.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, Proton export round trips, encrypted export round trips, backup pruning, and local pending sync operation mapping.
 
 ## Next Actions
@@ -87,10 +89,11 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 1. Replace the temporary “Add sample TOTP” action with a real native add/edit modal and validation messages.
 2. Add search input UI backed by the already implemented clear-metadata search service.
 3. Add delete confirmation before destructive deletion.
-4. Add Steam entry creation in the UI.
-5. Add password unlock / enable-lock UI over the implemented password-lock service.
-6. Add native import/export file dialog UI over the implemented service methods.
-7. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
+4. Add drag/drop or keyboard reorder UI over the implemented reorder service.
+5. Add Steam entry creation in the UI.
+6. Add password unlock / enable-lock UI over the implemented password-lock service.
+7. Add native import/export file dialog UI over the implemented service methods.
+8. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
 
 ## Open Decisions / Blockers
 
