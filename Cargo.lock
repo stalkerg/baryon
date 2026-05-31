@@ -604,6 +604,7 @@ name = "authenticator-app"
 version = "0.1.0"
 dependencies = [
  "authenticator-domain",
+ "authenticator-import",
  "authenticator-security",
  "authenticator-storage",
  "thiserror 2.0.18",
