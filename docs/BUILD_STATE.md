@@ -134,16 +134,22 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - retryable 2FA failures keep the pending SRP session instead of forcing password re-entry;
   - sign-out removes local Secret Service credentials before attempting remote session revocation;
   - session status is visible in the Proton Sync panel.
+- Added native Authenticator API client foundation:
+  - default production API base `https://authenticator.proton.me/api/`;
+  - typed request/response models for remote keys, paged entries, bulk create/update/delete, and reorder;
+  - authenticated requests use `ProtonAPISession` token credentials directly and retry once after token refresh on HTTP 401;
+  - entry contents are base64 encoded/decoded with typed helpers;
+  - Proton success code validation rejects non-1000 responses.
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
 
 ## Test Coverage Snapshot
 
-- 43 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
-- Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, and Proton auth UI status mapping.
+- 47 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
+- Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, Proton auth UI status mapping, and Authenticator API payload/base64/response-code mapping.
 
 ## Next Actions
 
-1. Implement Authenticator-specific sync API client and connect it to local encrypted storage.
+1. Implement remote Authenticator key crypto and local encrypted storage sync apply operations.
 2. Add sync orchestration from the GPUI Proton Sync panel once the client is tested.
 3. For release Flatpak packaging, replace development build-time network access with generated Cargo sources and validate with `flatpak-builder` when available.
 
