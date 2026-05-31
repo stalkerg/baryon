@@ -353,7 +353,7 @@ Rotation algorithm:
 
 1. Load and decrypt all encrypted records with current key.
 2. Generate or resolve the new storage key source.
-3. Start SQLite transaction.
+3. Start a libSQL transaction.
 4. Clear encrypted tables.
 5. Store new `storage_key_ref`.
 6. Re-encrypt all records with new key.
@@ -704,7 +704,7 @@ Native Linux integrations to implement:
 - file picker;
 - open logs folder;
 - desktop file metadata;
-- AppImage/deb/rpm packaging;
+- Flatpak packaging;
 - optional fprintd biometrics;
 - system theme detection where practical.
 
@@ -744,7 +744,7 @@ Flatpak packaging requirements:
 
 ### Integration tests
 
-- SQLite migrations;
+- libSQL migrations;
 - key rotation;
 - import/export round trips;
 - encrypted export round trips;
@@ -753,7 +753,7 @@ Flatpak packaging requirements:
 
 ### Security tests
 
-- no plaintext secret in SQLite encrypted columns;
+- no plaintext secret in libSQL encrypted columns;
 - no secret in logs;
 - failed unlock attempt behavior;
 - fallback key warning path;
