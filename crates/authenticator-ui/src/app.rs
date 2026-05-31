@@ -102,6 +102,9 @@ struct RootView {
     state: AuthenticatorAppState,
     theme: Theme,
     search_input: Entity<TextInput>,
+    unlock_password: Entity<TextInput>,
+    lock_password: Entity<TextInput>,
+    lock_password_confirmation: Entity<TextInput>,
     add_form: Option<AddForm>,
     pending_delete: Option<String>,
 }
@@ -109,6 +112,10 @@ struct RootView {
 impl RootView {
     fn new(runtime: Runtime, service: UiService, cx: &mut Context<Self>) -> Self {
         let search_input = cx.new(|cx| TextInput::new("Search issuer or account", cx));
+        let unlock_password = cx.new(|cx| TextInput::new_secure("Password", cx));
+        let lock_password = cx.new(|cx| TextInput::new_secure("New password", cx));
+        let lock_password_confirmation =
+            cx.new(|cx| TextInput::new_secure("Confirm new password", cx));
         let mut this = Self {
             runtime,
             service,
@@ -116,6 +123,9 @@ impl RootView {
             state: AuthenticatorAppState::new(AppStatus::Launching),
             theme: Theme::dark(),
             search_input,
+            unlock_password,
+            lock_password,
+            lock_password_confirmation,
             add_form: None,
             pending_delete: None,
         };
@@ -481,6 +491,98 @@ impl RootView {
         cx.notify();
     }
 
+    fn unlock_with_password(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let password = self.unlock_password.read(cx).text();
+        if password.is_empty() {
+            self.state.notification = Some("Enter the app-lock password".to_string());
+            cx.notify();
+            return;
+        }
+
+        let result = match self.service.as_mut() {
+            Ok(service) => {
+                let result = self
+                    .runtime
+                    .block_on(service.unlock_with_password(&password));
+                Ok((
+                    result,
+                    service.failed_unlock_attempts(),
+                    service.max_failed_unlock_attempts(),
+                ))
+            }
+            Err(err) => Err(err.clone()),
+        };
+
+        match result {
+            Ok((Ok(()), _, _)) => {
+                self.unlock_password
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.reload_current_items("Storage unlocked".to_string());
+            }
+            Ok((Err(err), attempts, max_attempts)) => {
+                self.state = AuthenticatorAppState::new(AppStatus::Locked);
+                self.state.notification = Some(format!(
+                    "Unlock failed: {err}. Attempts: {attempts}/{max_attempts}"
+                ));
+            }
+            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err)),
+        }
+        cx.notify();
+    }
+
+    fn enable_password_lock(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let password = self.lock_password.read(cx).text();
+        let confirmation = self.lock_password_confirmation.read(cx).text();
+
+        if password.is_empty() {
+            self.state.notification = Some("Enter a password before enabling app lock".to_string());
+            cx.notify();
+            return;
+        }
+        if password != confirmation {
+            self.state.notification = Some("Password confirmation does not match".to_string());
+            cx.notify();
+            return;
+        }
+
+        let result = match self.service.as_mut() {
+            Ok(service) if service.is_ready() => self
+                .runtime
+                .block_on(service.enable_password_lock(&password)),
+            Ok(_) => Err(authenticator_app::AppError::NotUnlocked),
+            Err(err) => {
+                self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone()));
+                cx.notify();
+                return;
+            }
+        };
+
+        match result {
+            Ok(()) => {
+                self.lock_password
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.lock_password_confirmation
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.state.notification = Some(
+                    "Password lock enabled. Storage was re-encrypted with the password-derived key."
+                        .to_string(),
+                );
+            }
+            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string())),
+        }
+        cx.notify();
+    }
+
     fn copied_code(&mut self, cx: &mut Context<Self>) {
         self.state.notification = Some("Code copied to clipboard".to_string());
         cx.notify();
@@ -508,16 +610,32 @@ impl Render for RootView {
             AppStatus::Error(message) => {
                 status_panel(theme, "Error", message.clone()).into_any_element()
             }
-            AppStatus::Locked => status_panel(
-                theme,
-                "Locked",
-                "Password unlock UI is next in Phase 2".to_string(),
-            )
-            .into_any_element(),
+            AppStatus::Locked => {
+                let (failed_attempts, max_attempts) = self
+                    .service
+                    .as_ref()
+                    .map(|service| {
+                        (
+                            service.failed_unlock_attempts(),
+                            service.max_failed_unlock_attempts(),
+                        )
+                    })
+                    .unwrap_or((0, 0));
+                unlock_panel(
+                    theme,
+                    self.unlock_password.clone(),
+                    failed_attempts,
+                    max_attempts,
+                    cx,
+                )
+                .into_any_element()
+            }
             _ => main_content(
                 theme,
                 &self.state,
                 self.search_input.clone(),
+                self.lock_password.clone(),
+                self.lock_password_confirmation.clone(),
                 self.add_form.as_ref(),
                 self.pending_delete.as_ref(),
                 cx,
@@ -581,6 +699,8 @@ fn main_content(
     theme: Theme,
     state: &AuthenticatorAppState,
     search_input: Entity<TextInput>,
+    lock_password: Entity<TextInput>,
+    lock_password_confirmation: Entity<TextInput>,
     add_form: Option<&AddForm>,
     pending_delete: Option<&String>,
     cx: &mut Context<RootView>,
@@ -642,6 +762,12 @@ fn main_content(
                         )),
                 ),
         )
+        .child(security_panel(
+            theme,
+            lock_password,
+            lock_password_confirmation,
+            cx,
+        ))
         .children(add_panel)
         .children(delete_panel)
         .when(state.items.is_empty(), |this| {
@@ -653,6 +779,82 @@ fn main_content(
             ))
         })
         .children(cards)
+}
+
+fn unlock_panel(
+    theme: Theme,
+    password: Entity<TextInput>,
+    failed_attempts: u8,
+    max_attempts: u8,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    div()
+        .rounded_md()
+        .bg(theme.panel)
+        .border_1()
+        .border_color(theme.accent)
+        .p(px(18.0))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(div().text_xl().child("Storage is locked"))
+        .child(
+            div()
+                .text_color(theme.muted_text)
+                .child("Enter the password used to derive the local storage key."),
+        )
+        .child(labeled_input(theme, "Password", password))
+        .children((failed_attempts > 0).then(|| {
+            div()
+                .text_color(theme.danger)
+                .child(format!("Failed attempts: {failed_attempts}/{max_attempts}"))
+        }))
+        .child(primary_button(
+            "Unlock",
+            cx.listener(RootView::unlock_with_password),
+        ))
+}
+
+fn security_panel(
+    theme: Theme,
+    password: Entity<TextInput>,
+    confirmation: Entity<TextInput>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    div()
+        .rounded_md()
+        .bg(theme.panel)
+        .border_1()
+        .border_color(theme.border)
+        .p(px(14.0))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(div().text_xl().child("Security"))
+        .child(
+            div()
+                .text_color(theme.muted_text)
+                .child("Password lock rotates encrypted local storage to a password-derived key."),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(300.0))
+                        .child(labeled_input(theme, "New password", password)),
+                )
+                .child(div().w(px(300.0)).child(labeled_input(
+                    theme,
+                    "Confirm password",
+                    confirmation,
+                )))
+                .child(primary_button(
+                    "Set password lock",
+                    cx.listener(RootView::enable_password_lock),
+                )),
+        )
 }
 
 fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {

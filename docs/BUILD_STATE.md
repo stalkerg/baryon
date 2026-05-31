@@ -81,18 +81,21 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - key rotation from current storage key to password-derived key;
   - locked startup detection for password-keyed storage;
   - password unlock with failed-attempt accounting.
+- Added password-lock GPUI surfaces:
+  - secure native text input masking for password fields;
+  - locked startup unlock screen;
+  - password-lock enable/change panel that rotates local encrypted storage to a password-derived key.
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
 
 ## Test Coverage Snapshot
 
-- 34 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync crates.
+- 35 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, Proton export round trips, encrypted export round trips, backup pruning, and local pending sync operation mapping.
 
 ## Next Actions
 
-1. Add password unlock / enable-lock UI over the implemented password-lock service.
-2. Add native import/export file dialog UI over the implemented service methods.
-3. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
+1. Add native import/export file dialog UI over the implemented service methods.
+2. Continue Phase 2 recovery work: key rotation UI, reset/recovery flow, explicit destructive reset warnings.
 
 ## Open Decisions / Blockers
 

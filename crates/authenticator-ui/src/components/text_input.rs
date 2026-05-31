@@ -64,6 +64,7 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    secure: bool,
 }
 
 impl TextInput {
@@ -78,6 +79,14 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            secure: false,
+        }
+    }
+
+    pub fn new_secure(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        Self {
+            secure: true,
+            ..Self::new(placeholder, cx)
         }
     }
 
@@ -183,6 +192,9 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.secure {
+            return;
+        }
         if !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
@@ -190,6 +202,12 @@ impl TextInput {
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.secure {
+            if !self.selected_range.is_empty() {
+                self.replace_text_in_range(None, "", window, cx)
+            }
+            return;
+        }
         if !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
@@ -226,7 +244,8 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        let display_offset = line.closest_index_for_x(position.x - bounds.left());
+        self.content_offset_for_display_offset(display_offset)
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -304,6 +323,49 @@ impl TextInput {
         self.last_bounds = None;
         self.is_selecting = false;
     }
+
+    fn display_text(&self) -> SharedString {
+        if self.secure {
+            secure_display_text(&self.content).into()
+        } else {
+            self.content.clone()
+        }
+    }
+
+    fn display_offset_for_content_offset(&self, content_offset: usize) -> usize {
+        if self.secure {
+            secure_display_offset(&self.content, content_offset)
+        } else {
+            content_offset
+        }
+    }
+
+    fn content_offset_for_display_offset(&self, display_offset: usize) -> usize {
+        if self.secure {
+            secure_content_offset(&self.content, display_offset)
+        } else {
+            display_offset
+        }
+    }
+}
+
+fn secure_display_text(content: &str) -> String {
+    "*".repeat(content.graphemes(true).count())
+}
+
+fn secure_display_offset(content: &str, content_offset: usize) -> usize {
+    content
+        .grapheme_indices(true)
+        .take_while(|(index, _)| *index < content_offset)
+        .count()
+}
+
+fn secure_content_offset(content: &str, display_offset: usize) -> usize {
+    content
+        .grapheme_indices(true)
+        .nth(display_offset)
+        .map(|(index, _)| index)
+        .unwrap_or(content.len())
 }
 
 impl EntityInputHandler for TextInput {
@@ -406,13 +468,15 @@ impl EntityInputHandler for TextInput {
     ) -> Option<Bounds<Pixels>> {
         let last_layout = self.last_layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
+        let display_start = self.display_offset_for_content_offset(range.start);
+        let display_end = self.display_offset_for_content_offset(range.end);
         Some(Bounds::from_corners(
             point(
-                bounds.left() + last_layout.x_for_index(range.start),
+                bounds.left() + last_layout.x_for_index(display_start),
                 bounds.top(),
             ),
             point(
-                bounds.left() + last_layout.x_for_index(range.end),
+                bounds.left() + last_layout.x_for_index(display_end),
                 bounds.bottom(),
             ),
         ))
@@ -427,9 +491,9 @@ impl EntityInputHandler for TextInput {
         let line_point = self.last_bounds?.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
 
-        assert_eq!(last_layout.text, self.content);
-        let utf8_index = last_layout.index_for_x(point.x - line_point.x)?;
-        Some(self.offset_to_utf16(utf8_index))
+        let display_index = last_layout.index_for_x(point.x - line_point.x)?;
+        let content_index = self.content_offset_for_display_offset(display_index);
+        Some(self.offset_to_utf16(content_index))
     }
 }
 
@@ -486,15 +550,14 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        let content = input.content.clone();
         let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
+        let cursor = input.display_offset_for_content_offset(input.cursor_offset());
         let style = window.text_style();
 
-        let (display_text, text_color) = if content.is_empty() {
+        let (display_text, text_color) = if input.content.is_empty() {
             (input.placeholder.clone(), hsla(0., 0., 0., 0.2))
         } else {
-            (content, style.color)
+            (input.display_text(), style.color)
         };
 
         let run = TextRun {
@@ -554,11 +617,17 @@ impl Element for TextElement {
                 Some(fill(
                     Bounds::from_corners(
                         point(
-                            bounds.left() + line.x_for_index(selected_range.start),
+                            bounds.left()
+                                + line.x_for_index(
+                                    input.display_offset_for_content_offset(selected_range.start),
+                                ),
                             bounds.top(),
                         ),
                         point(
-                            bounds.left() + line.x_for_index(selected_range.end),
+                            bounds.left()
+                                + line.x_for_index(
+                                    input.display_offset_for_content_offset(selected_range.end),
+                                ),
                             bounds.bottom(),
                         ),
                     ),
@@ -651,5 +720,26 @@ impl Render for TextInput {
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{secure_content_offset, secure_display_offset, secure_display_text};
+
+    #[test]
+    fn secure_display_masks_graphemes_and_preserves_offset_mapping() {
+        let content = "aé🦀";
+
+        assert_eq!(secure_display_text(content), "***");
+        assert_eq!(secure_display_offset(content, 0), 0);
+        assert_eq!(secure_display_offset(content, 1), 1);
+        assert_eq!(secure_display_offset(content, 3), 2);
+        assert_eq!(secure_display_offset(content, content.len()), 3);
+
+        assert_eq!(secure_content_offset(content, 0), 0);
+        assert_eq!(secure_content_offset(content, 1), 1);
+        assert_eq!(secure_content_offset(content, 2), 3);
+        assert_eq!(secure_content_offset(content, 3), content.len());
     }
 }
