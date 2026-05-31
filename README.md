@@ -1,6 +1,10 @@
 # Proton Authenticator GPUI
 
-Experimental native Linux Proton Authenticator client built with Rust + GPUI.
+Native Linux Proton Authenticator client built with Rust + GPUI.
+
+The app is intentionally native: GPUI UI, Rust application state, encrypted local libSQL storage,
+Linux Secret Service integration, native file dialogs/clipboard, and native Proton Sync through
+`proton-sdk-rs2`. It is not a Tauri/WebView/browser wrapper.
 
 This project is licensed under GPL-3.0-only.
 

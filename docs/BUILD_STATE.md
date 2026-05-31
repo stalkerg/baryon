@@ -175,6 +175,8 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 - Expanded keyboard shortcuts:
   - `Ctrl+I` opens the native import file picker;
   - `Ctrl+E` opens the native export save dialog.
+- Refreshed README/RUNNING documentation to describe the app as a native Rust + GPUI client
+  rather than an experimental web-wrapper-style project, and documented useful shortcuts.
 - Updated development Flatpak packaging for the native sync direction:
   - runtime network access is now declared because Proton Sync uses the native Rust API client;
   - sibling path sources now include the full `proton-pass-common` tree and `proton-sdk-rs2`, matching Cargo path dependencies;

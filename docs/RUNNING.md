@@ -17,6 +17,14 @@ cargo fmt --all
 cargo test --workspace
 ```
 
+## Useful shortcuts
+
+- `Ctrl+N` — add a new entry.
+- `Ctrl+F` — focus search.
+- `Ctrl+I` — import from a file.
+- `Ctrl+E` — export to a file.
+- `Escape` — close the current panel or clear search.
+
 ## Flatpak development build
 
 The current supported package target is Flatpak. The development manifest is:
