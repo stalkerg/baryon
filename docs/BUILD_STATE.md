@@ -6,8 +6,8 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 
 ## Current Stage
 
-- Stage: Phase 1 — Local-only authenticator
-- Status: in progress
+- Stage: Phase 5 — Proton Sync
+- Status: blocked pending native Proton authentication/session design decision
 - Last updated: 2026-06-01
 
 ## Governing Constraints
@@ -122,7 +122,7 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 
 ## Next Actions
 
-1. Decide Proton Sync native authentication/session design before Phase 5 implementation.
+1. Ask the user to choose the native Proton authentication/session design before Phase 5 implementation.
 2. For release Flatpak packaging, replace development build-time network access with generated Cargo sources and validate with `flatpak-builder` when available.
 
 ## Open Decisions / Blockers
