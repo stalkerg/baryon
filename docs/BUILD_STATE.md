@@ -140,17 +140,25 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - authenticated requests use `ProtonAPISession` token credentials directly and retry once after token refresh on HTTP 401;
   - entry contents are base64 encoded/decoded with typed helpers;
   - Proton success code validation rejects non-1000 responses.
+- Added native sync crypto and orchestration:
+  - remote Authenticator keys are encrypted/decrypted with Proton user keys through `proton-rpgp` exposed by `proton-sdk-rs2`;
+  - if no remote Authenticator key exists, sync creates one and uploads it through the native API client;
+  - remote entries are decrypted with the `proton-authenticator` core and converted into local sync entries;
+  - local entries are encrypted with the selected remote Authenticator key for create/update requests;
+  - local synced deletes are now hidden tombstones until remote deletion succeeds;
+  - app-service sync fetches remote entries, calculates operations with the existing Rust core, applies local upserts/deletes, pushes creates/updates/deletes, and reapplies remote-first ordering;
+  - the GPUI Proton Sync panel exposes a real native “Sync now” action for authenticated sessions.
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
 
 ## Test Coverage Snapshot
 
-- 47 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
-- Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, Proton auth UI status mapping, and Authenticator API payload/base64/response-code mapping.
+- 52 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
+- Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, Proton auth UI status mapping, Authenticator API payload/base64/response-code mapping, remote key PGP encryption/decryption, remote entry encrypt/decrypt mapping, synced-delete tombstones, and sync summary UI messaging.
 
 ## Next Actions
 
-1. Implement remote Authenticator key crypto and local encrypted storage sync apply operations.
-2. Add sync orchestration from the GPUI Proton Sync panel once the client is tested.
+1. Exercise native sync against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
+2. Add a dedicated key-unlock prompt if restored sessions cannot decrypt user keys without a fresh login.
 3. For release Flatpak packaging, replace development build-time network access with generated Cargo sources and validate with `flatpak-builder` when available.
 
 ## Open Decisions / Blockers

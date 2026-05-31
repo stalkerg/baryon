@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use authenticator_domain::{AuthenticatorItem, GeneratedCode, ItemUpdate, NewItem, generate_codes};
+use authenticator_domain::{
+    AuthenticatorItem, GeneratedCode, ItemUpdate, LocalEntryState, NewItem, generate_codes,
+};
 use authenticator_import::{
     ImportProvider, ImportSummary, automatic_backup_file_name, export_items,
     export_items_with_password, import_items, plan_backup_pruning,
@@ -10,8 +12,15 @@ use authenticator_security::{
     StorageKeyRef, StorageKeySource, decrypt, encrypt,
 };
 use authenticator_storage::{ItemRepository, LibsqlItemRepository, StorageError};
+use authenticator_sync::{
+    AuthenticatorApiClient, AuthenticatorApiError, AuthenticatorCryptoSyncError, LocalSyncEntry,
+    ProtonAPISession, RemoteEntryUpdate, RemoteKeySyncError, RemoteSyncEntry, SyncError,
+    SyncOperation, calculate_sync_operations, encrypt_items_for_remote_key,
+    load_or_create_remote_encryption_keys, parse_remote_entries,
+};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-use chrono::{Local, NaiveDate};
+use chrono::{Local, NaiveDate, Utc};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -65,12 +74,39 @@ pub enum AppError {
     BackupNotConfigured,
     #[error("backup state is corrupted: {0}")]
     CorruptBackupState(String),
+    #[error("Proton session error: {0}")]
+    ProtonSession(#[from] anyhow::Error),
+    #[error("Authenticator sync API error: {0}")]
+    SyncApi(#[from] AuthenticatorApiError),
+    #[error("Authenticator sync crypto error: {0}")]
+    SyncCrypto(#[from] AuthenticatorCryptoSyncError),
+    #[error("Authenticator remote key sync error: {0}")]
+    RemoteKeySync(#[from] RemoteKeySyncError),
+    #[error("Authenticator sync operation error: {0}")]
+    SyncOperation(#[from] SyncError),
+    #[error("remote Authenticator encryption key is missing: {0}")]
+    MissingRemoteEncryptionKey(String),
+    #[error("sync invariant failed: {0}")]
+    SyncInvariant(String),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BackupWriteSummary {
     pub path: PathBuf,
     pub pruned: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SyncSummary {
+    pub remote_keys_created: bool,
+    pub skipped_remote_keys: usize,
+    pub fetched_remote_entries: usize,
+    pub skipped_remote_entries: usize,
+    pub local_upserts: usize,
+    pub local_deletes: usize,
+    pub remote_creates: usize,
+    pub remote_updates: usize,
+    pub remote_deletes: usize,
 }
 
 pub struct LocalAuthenticatorService<S>
@@ -84,6 +120,23 @@ where
     password_verifier: PasswordVerifier,
     failed_unlock_attempts: u8,
     max_failed_unlock_attempts: u8,
+}
+
+impl<S> Clone for LocalAuthenticatorService<S>
+where
+    S: SecretStore + Clone,
+{
+    fn clone(&self) -> Self {
+        Self {
+            repository: self.repository.clone(),
+            secret_store: self.secret_store.clone(),
+            storage_key: self.storage_key.clone(),
+            startup_status: self.startup_status.clone(),
+            password_verifier: self.password_verifier.clone(),
+            failed_unlock_attempts: self.failed_unlock_attempts,
+            max_failed_unlock_attempts: self.max_failed_unlock_attempts,
+        }
+    }
 }
 
 impl<S> LocalAuthenticatorService<S>
@@ -220,7 +273,10 @@ where
             .max_order()
             .await?
             .map_or(0.0, |max| max + 1.0);
-        let item = item.into_item(order)?;
+        let mut item = item.into_item(order)?;
+        if let Some(sync) = item.sync_metadata.as_mut() {
+            sync.local_modify_time = Some(now_unix_seconds());
+        }
         self.repository.upsert_item(&item, key).await?;
         Ok(item)
     }
@@ -233,13 +289,25 @@ where
         let key = self.storage_key()?;
         let mut item = self.repository.get_item(id, key).await?;
         update.apply_to(&mut item)?;
+        if let Some(sync) = item.sync_metadata.as_mut() {
+            sync.local_modify_time = Some(now_unix_seconds());
+        }
         self.repository.upsert_item(&item, key).await?;
         Ok(item)
     }
 
     pub async fn delete_item(&self, id: &str) -> Result<(), AppError> {
-        self.storage_key()?;
-        self.repository.delete_item(id).await?;
+        let key = self.storage_key()?;
+        let mut item = self.repository.get_item(id, key).await?;
+        if has_remote_sync_metadata(&item) {
+            if let Some(sync) = item.sync_metadata.as_mut() {
+                sync.state = LocalEntryState::PendingToDelete;
+                sync.local_modify_time = Some(now_unix_seconds());
+            }
+            self.repository.upsert_item(&item, key).await?;
+        } else {
+            self.repository.delete_item(id).await?;
+        }
         Ok(())
     }
 
@@ -251,12 +319,14 @@ where
 
     pub async fn list_items(&self) -> Result<Vec<AuthenticatorItem>, AppError> {
         let key = self.storage_key()?;
-        Ok(self.repository.list_items(key).await?)
+        Ok(visible_items(self.repository.list_items(key).await?))
     }
 
     pub async fn search_items(&self, query: &str) -> Result<Vec<AuthenticatorItem>, AppError> {
         let key = self.storage_key()?;
-        Ok(self.repository.search_items(query, key).await?)
+        Ok(visible_items(
+            self.repository.search_items(query, key).await?,
+        ))
     }
 
     pub async fn import_from_bytes(
@@ -341,6 +411,215 @@ where
             .map(Some)
     }
 
+    pub async fn sync_with_proton(
+        &self,
+        session: &mut ProtonAPISession,
+    ) -> Result<SyncSummary, AppError> {
+        let key = self.storage_key()?.clone();
+        session.ensure_authenticated().await?;
+
+        let api_client = AuthenticatorApiClient::default();
+        let remote_key_summary =
+            load_or_create_remote_encryption_keys(&api_client, session).await?;
+        let primary_remote_key = remote_key_summary.keys.first().cloned().ok_or_else(|| {
+            AppError::SyncInvariant("remote key loader returned no Authenticator keys".to_string())
+        })?;
+        let remote_key_by_id = remote_key_summary
+            .keys
+            .iter()
+            .map(|key| (key.id.clone(), key.clone()))
+            .collect::<HashMap<_, _>>();
+
+        let remote_api_entries = api_client.get_all_entries(session).await?;
+        let parsed_remote_entries =
+            parse_remote_entries(&remote_api_entries, &remote_key_summary.keys)?;
+        let remote_by_id = parsed_remote_entries
+            .entries
+            .iter()
+            .map(|entry| (entry.remote_id.clone(), entry.clone()))
+            .collect::<HashMap<_, _>>();
+        let remote_order_by_id = parsed_remote_entries
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.remote_id.clone(), index))
+            .collect::<HashMap<_, _>>();
+
+        let local_items = self.repository.list_items(&key).await?;
+        let local_by_id = local_items
+            .iter()
+            .map(|item| (item.id.clone(), item.clone()))
+            .collect::<HashMap<_, _>>();
+        let operations = calculate_sync_operations(
+            parsed_remote_entries.entries.clone(),
+            local_sync_entries(local_items.clone()),
+        )?;
+
+        let mut local_upserts = Vec::new();
+        let mut local_delete_ids = Vec::new();
+        let mut remote_create_items = Vec::new();
+        let mut remote_updates = Vec::new();
+        let mut remote_delete_pairs = Vec::new();
+
+        for operation in operations {
+            match operation {
+                SyncOperation::Upsert { remote_id, .. } => {
+                    if let Some(remote_entry) =
+                        remote_id.as_ref().and_then(|id| remote_by_id.get(id))
+                    {
+                        local_upserts.push(remote_entry.item.clone());
+                    }
+                }
+                SyncOperation::DeleteLocal { item_id } => local_delete_ids.push(item_id),
+                SyncOperation::DeleteLocalAndRemote {
+                    remote_id, item_id, ..
+                } => {
+                    if let Some(remote_id) = remote_id {
+                        remote_delete_pairs.push((item_id, remote_id));
+                    } else {
+                        local_delete_ids.push(item_id);
+                    }
+                }
+                SyncOperation::Push {
+                    remote_id,
+                    revision,
+                    item_id,
+                } => {
+                    let Some(item) = local_by_id.get(&item_id).cloned() else {
+                        continue;
+                    };
+                    if is_pending_delete(&item) {
+                        local_delete_ids.push(item_id);
+                        continue;
+                    }
+                    if let Some(remote_id) = remote_id {
+                        let key_id = sync_key_id_for_update(&item, &remote_id, &remote_by_id)?;
+                        remote_updates.push((
+                            item,
+                            remote_id,
+                            revision.unwrap_or_default(),
+                            key_id,
+                        ));
+                    } else {
+                        remote_create_items.push(item);
+                    }
+                }
+            }
+        }
+
+        let mut summary = SyncSummary {
+            remote_keys_created: remote_key_summary.created_key,
+            skipped_remote_keys: remote_key_summary.skipped_remote_keys,
+            fetched_remote_entries: remote_api_entries.len(),
+            skipped_remote_entries: parsed_remote_entries.skipped,
+            local_upserts: 0,
+            local_deletes: 0,
+            remote_creates: 0,
+            remote_updates: 0,
+            remote_deletes: 0,
+        };
+
+        if !remote_delete_pairs.is_empty() {
+            let remote_ids = remote_delete_pairs
+                .iter()
+                .map(|(_, remote_id)| remote_id.clone())
+                .collect::<Vec<_>>();
+            api_client.delete_entries(session, remote_ids).await?;
+            summary.remote_deletes = remote_delete_pairs.len();
+            local_delete_ids.extend(remote_delete_pairs.into_iter().map(|(item_id, _)| item_id));
+        }
+
+        if !remote_create_items.is_empty() {
+            let encrypted =
+                encrypt_items_for_remote_key(&remote_create_items, &primary_remote_key)?;
+            let created = api_client
+                .create_entries(session, encrypted, primary_remote_key.id.clone())
+                .await?;
+            if created.len() != remote_create_items.len() {
+                return Err(AppError::SyncInvariant(format!(
+                    "created {} remote entries but received {} metadata entries",
+                    remote_create_items.len(),
+                    created.len()
+                )));
+            }
+            let parsed_created = parse_remote_entries(&created, &remote_key_summary.keys)?;
+            if parsed_created.entries.len() != created.len() {
+                return Err(AppError::SyncInvariant(
+                    "failed to parse newly created remote entries".to_string(),
+                ));
+            }
+            summary.remote_creates = created.len();
+            for (remote_entry, local_item) in parsed_created
+                .entries
+                .into_iter()
+                .zip(remote_create_items.iter())
+            {
+                let mut item = remote_entry.item;
+                item.order = local_item.order;
+                local_upserts.push(item);
+            }
+        }
+
+        if !remote_updates.is_empty() {
+            let mut update_requests = Vec::new();
+            let mut update_source_items = Vec::new();
+            for (item, remote_id, revision, key_id) in remote_updates {
+                let remote_key = remote_key_by_id
+                    .get(&key_id)
+                    .ok_or_else(|| AppError::MissingRemoteEncryptionKey(key_id.clone()))?;
+                let mut encrypted =
+                    encrypt_items_for_remote_key(std::slice::from_ref(&item), remote_key)?;
+                let encrypted = encrypted.pop().ok_or_else(|| {
+                    AppError::SyncInvariant("entry encryption returned no payload".to_string())
+                })?;
+                update_requests.push(RemoteEntryUpdate::new(
+                    remote_id, key_id, encrypted, revision,
+                ));
+                update_source_items.push(item);
+            }
+            let updated = api_client.update_entries(session, update_requests).await?;
+            if updated.len() != update_source_items.len() {
+                return Err(AppError::SyncInvariant(format!(
+                    "updated {} remote entries but received {} metadata entries",
+                    update_source_items.len(),
+                    updated.len()
+                )));
+            }
+            let parsed_updated = parse_remote_entries(&updated, &remote_key_summary.keys)?;
+            if parsed_updated.entries.len() != updated.len() {
+                return Err(AppError::SyncInvariant(
+                    "failed to parse updated remote entries".to_string(),
+                ));
+            }
+            summary.remote_updates = updated.len();
+            for (remote_entry, local_item) in parsed_updated
+                .entries
+                .into_iter()
+                .zip(update_source_items.iter())
+            {
+                let mut item = remote_entry.item;
+                item.order = local_item.order;
+                local_upserts.push(item);
+            }
+        }
+
+        summary.local_upserts = local_upserts.len();
+        for item in &local_upserts {
+            self.repository.upsert_item(item, &key).await?;
+        }
+
+        local_delete_ids.sort();
+        local_delete_ids.dedup();
+        summary.local_deletes = local_delete_ids.len();
+        for item_id in &local_delete_ids {
+            self.repository.delete_item(item_id).await?;
+        }
+
+        self.apply_sync_order(&key, &remote_order_by_id).await?;
+
+        Ok(summary)
+    }
+
     pub async fn write_encrypted_backup_for_date(
         &self,
         directory: &Path,
@@ -378,6 +657,40 @@ where
     ) -> Result<Vec<GeneratedCode>, AppError> {
         self.storage_key()?;
         Ok(generate_codes(items, unix_time)?)
+    }
+
+    async fn apply_sync_order(
+        &self,
+        key: &StorageKey,
+        remote_order_by_id: &HashMap<String, usize>,
+    ) -> Result<(), AppError> {
+        let mut items = visible_items(self.repository.list_items(key).await?);
+        items.sort_by(|left, right| {
+            let left_remote_order = left
+                .sync_metadata
+                .as_ref()
+                .and_then(|sync| remote_order_by_id.get(&sync.entry_id))
+                .copied();
+            let right_remote_order = right
+                .sync_metadata
+                .as_ref()
+                .and_then(|sync| remote_order_by_id.get(&sync.entry_id))
+                .copied();
+            match (left_remote_order, right_remote_order) {
+                (Some(left), Some(right)) => left.cmp(&right),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => left
+                    .order
+                    .partial_cmp(&right.order)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            }
+        });
+        if items.len() > 1 {
+            let ids = items.into_iter().map(|item| item.id).collect::<Vec<_>>();
+            self.repository.reorder_items(&ids).await?;
+        }
+        Ok(())
     }
 
     async fn resolve_storage_key(&mut self, allow_fallback_creation: bool) -> Result<(), AppError> {
@@ -478,6 +791,89 @@ fn validate_backup_directory(directory: &Path, home_dir: &Path) -> Result<PathBu
     Ok(directory)
 }
 
+fn visible_items(items: Vec<AuthenticatorItem>) -> Vec<AuthenticatorItem> {
+    items
+        .into_iter()
+        .filter(|item| {
+            !matches!(
+                item.sync_metadata.as_ref().map(|sync| sync.state),
+                Some(LocalEntryState::PendingToDelete)
+            )
+        })
+        .collect()
+}
+
+fn local_sync_entries(items: Vec<AuthenticatorItem>) -> Vec<LocalSyncEntry> {
+    items
+        .into_iter()
+        .map(|item| {
+            let state = item
+                .sync_metadata
+                .as_ref()
+                .map(|sync| sync.state)
+                .unwrap_or(LocalEntryState::PendingSync);
+            let modify_time = item
+                .sync_metadata
+                .as_ref()
+                .map(|sync| sync.modify_time)
+                .unwrap_or_default();
+            let local_modify_time = item
+                .sync_metadata
+                .as_ref()
+                .and_then(|sync| sync.local_modify_time);
+            LocalSyncEntry {
+                item,
+                state,
+                modify_time,
+                local_modify_time,
+            }
+        })
+        .collect()
+}
+
+fn has_remote_sync_metadata(item: &AuthenticatorItem) -> bool {
+    item.sync_metadata
+        .as_ref()
+        .is_some_and(|sync| !sync.entry_id.is_empty() && !sync.key_id.is_empty())
+}
+
+fn is_pending_delete(item: &AuthenticatorItem) -> bool {
+    matches!(
+        item.sync_metadata.as_ref().map(|sync| sync.state),
+        Some(LocalEntryState::PendingToDelete)
+    )
+}
+
+fn sync_key_id_for_update(
+    item: &AuthenticatorItem,
+    remote_id: &str,
+    remote_by_id: &HashMap<String, RemoteSyncEntry>,
+) -> Result<String, AppError> {
+    if let Some(key_id) = item
+        .sync_metadata
+        .as_ref()
+        .map(|sync| sync.key_id.as_str())
+        .filter(|key_id| !key_id.is_empty())
+    {
+        return Ok(key_id.to_string());
+    }
+    remote_by_id
+        .get(remote_id)
+        .and_then(|remote| {
+            remote
+                .item
+                .sync_metadata
+                .as_ref()
+                .map(|sync| sync.key_id.clone())
+        })
+        .filter(|key_id| !key_id.is_empty())
+        .ok_or_else(|| AppError::MissingRemoteEncryptionKey(remote_id.to_string()))
+}
+
+fn now_unix_seconds() -> i64 {
+    Utc::now().timestamp()
+}
+
 fn reject_symlink(path: &Path) -> Result<(), AppError> {
     if path.symlink_metadata()?.file_type().is_symlink() {
         return Err(AppError::BackupPathSymlink);
@@ -488,7 +884,7 @@ fn reject_symlink(path: &Path) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use authenticator_domain::{EntryType, OtpAlgorithm};
+    use authenticator_domain::{EntryType, ItemSyncMetadata, OtpAlgorithm};
     use authenticator_security::MemorySecretStore;
     use authenticator_security::keyring_store::{SecretStore, SecretStoreError};
 
@@ -534,6 +930,35 @@ mod tests {
         assert_eq!(service.search_items("ali").await.unwrap().len(), 1);
         service.delete_item(&item.id).await.unwrap();
         assert!(service.list_items().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn deleting_synced_item_marks_hidden_tombstone() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let service = LocalAuthenticatorService::open(repo, store, false)
+            .await
+            .unwrap();
+        let mut item = service.add_item(new_item("alice")).await.unwrap();
+        item.sync_metadata = Some(ItemSyncMetadata {
+            entry_id: "remote-entry-id".to_string(),
+            revision: 2,
+            key_id: "remote-key-id".to_string(),
+            modify_time: 10,
+            state: LocalEntryState::Synced,
+            local_modify_time: None,
+        });
+        let key = service.storage_key().unwrap().clone();
+        service.repository().upsert_item(&item, &key).await.unwrap();
+
+        service.delete_item(&item.id).await.unwrap();
+
+        assert!(service.list_items().await.unwrap().is_empty());
+        assert!(service.search_items("alice").await.unwrap().is_empty());
+        let tombstone = service.repository().get_item(&item.id, &key).await.unwrap();
+        let sync = tombstone.sync_metadata.unwrap();
+        assert_eq!(sync.state, LocalEntryState::PendingToDelete);
+        assert!(sync.local_modify_time.is_some());
     }
 
     #[tokio::test]

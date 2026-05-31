@@ -3,7 +3,7 @@
 use crate::components::text_input::{TextInput, bind_keys as bind_text_input_keys};
 use crate::state::{AppStatus, AuthenticatorAppState, AuthenticatorItemViewModel, unix_now};
 use crate::theme::Theme;
-use authenticator_app::{ImportProvider, LocalAuthenticatorService};
+use authenticator_app::{ImportProvider, LocalAuthenticatorService, SyncSummary};
 use authenticator_domain::{AuthenticatorItem, EntryType, ItemUpdate, NewItem, OtpAlgorithm};
 use authenticator_security::KeyringSecretStore;
 use authenticator_storage::LibsqlItemRepository;
@@ -174,6 +174,18 @@ fn issuer_initials(issuer: &str) -> String {
     initials.to_uppercase()
 }
 
+fn sync_summary_message(summary: &SyncSummary) -> String {
+    format!(
+        "Proton sync complete: {} remote entries fetched, {} local upserts, {} local deletes, {} remote creates, {} remote updates, {} remote deletes.",
+        summary.fetched_remote_entries,
+        summary.local_upserts,
+        summary.local_deletes,
+        summary.remote_creates,
+        summary.remote_updates,
+        summary.remote_deletes,
+    )
+}
+
 type UiService = Result<LocalAuthenticatorService<KeyringSecretStore>, String>;
 
 struct AddForm {
@@ -229,6 +241,7 @@ struct RootView {
     proton_session: Option<ProtonAPISession>,
     proton_pending_second_factor: Option<PendingSecondFactorSession>,
     proton_auth_status: ProtonAuthStatus,
+    proton_sync_in_progress: bool,
     loaded_items: Vec<AuthenticatorItem>,
     state: AuthenticatorAppState,
     theme: Theme,
@@ -307,6 +320,7 @@ impl RootView {
             proton_session,
             proton_pending_second_factor: None,
             proton_auth_status,
+            proton_sync_in_progress: false,
             loaded_items: Vec::new(),
             state: AuthenticatorAppState::new(AppStatus::Launching),
             theme: Theme::dark(),
@@ -1475,6 +1489,73 @@ impl RootView {
         cx.notify();
     }
 
+    fn sync_proton_now(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.proton_sync_in_progress {
+            self.state.notification = Some("Proton sync is already running".to_string());
+            cx.notify();
+            return;
+        }
+        let Some(session) = self.proton_session.clone() else {
+            self.state.notification = Some("Sign in to Proton before syncing".to_string());
+            cx.notify();
+            return;
+        };
+        let service = match self.service.clone() {
+            Ok(service) if service.is_ready() => service,
+            Ok(_) => {
+                self.state.notification = Some("Unlock local storage before syncing".to_string());
+                cx.notify();
+                return;
+            }
+            Err(err) => {
+                self.state = AuthenticatorAppState::new(AppStatus::Error(err));
+                cx.notify();
+                return;
+            }
+        };
+
+        self.proton_sync_in_progress = true;
+        self.state.status = AppStatus::Syncing;
+        self.state.notification = Some("Proton sync started".to_string());
+
+        let task = self.runtime.spawn(async move {
+            let mut session = session;
+            service
+                .sync_with_proton(&mut session)
+                .await
+                .map_err(|err| err.to_string())
+        });
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = match task.await {
+                    Ok(result) => result,
+                    Err(err) => Err(format!("Proton sync task failed: {err}")),
+                };
+                let _ = cx.update(|_, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.finish_proton_sync(result, cx);
+                    });
+                });
+            })
+            .detach();
+        cx.notify();
+    }
+
+    fn finish_proton_sync(&mut self, result: Result<SyncSummary, String>, cx: &mut Context<Self>) {
+        self.proton_sync_in_progress = false;
+        match result {
+            Ok(summary) => self.reload_current_items(sync_summary_message(&summary)),
+            Err(message) => self.refresh_codes(Some(format!("Proton sync failed: {message}"))),
+        }
+        cx.notify();
+    }
+
     fn finish_proton_sign_out(&mut self, result: Result<bool, String>, cx: &mut Context<Self>) {
         self.proton_session = None;
         self.proton_pending_second_factor = None;
@@ -1544,6 +1625,7 @@ impl Render for RootView {
                 &self.state,
                 self.search_input.clone(),
                 &self.proton_auth_status,
+                self.proton_sync_in_progress,
                 self.proton_username.clone(),
                 self.proton_password.clone(),
                 self.proton_second_factor_code.clone(),
@@ -1623,6 +1705,7 @@ fn main_content(
     state: &AuthenticatorAppState,
     search_input: Entity<TextInput>,
     proton_auth_status: &ProtonAuthStatus,
+    proton_sync_in_progress: bool,
     proton_username: Entity<TextInput>,
     proton_password: Entity<TextInput>,
     proton_second_factor_code: Entity<TextInput>,
@@ -1697,6 +1780,7 @@ fn main_content(
         .child(proton_sync_panel(
             theme,
             proton_auth_status,
+            proton_sync_in_progress,
             proton_username,
             proton_password,
             proton_second_factor_code,
@@ -1775,6 +1859,7 @@ fn unlock_panel(
 fn proton_sync_panel(
     theme: Theme,
     status: &ProtonAuthStatus,
+    sync_in_progress: bool,
     username: Entity<TextInput>,
     password: Entity<TextInput>,
     second_factor_code: Entity<TextInput>,
@@ -1839,10 +1924,22 @@ fn proton_sync_panel(
             .child(div().text_color(theme.muted_text).child(format!(
                 "Signed in as {account}. Session credentials are stored in Secret Service."
             )))
-            .child(div().flex().gap_2().child(secondary_button(
-                "Sign out",
-                cx.listener(RootView::sign_out_proton),
-            )))
+            .children(
+                sync_in_progress
+                    .then(|| div().text_color(theme.muted_text).child("Sync is running…")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .children((!sync_in_progress).then(|| {
+                        primary_button("Sync now", cx.listener(RootView::sync_proton_now))
+                    }))
+                    .child(secondary_button(
+                        "Sign out",
+                        cx.listener(RootView::sign_out_proton),
+                    )),
+            )
             .into_any_element(),
     };
 
@@ -2393,7 +2490,8 @@ fn base_button(
 
 #[cfg(test)]
 mod tests {
-    use super::{ProtonAuthStatus, issuer_initials};
+    use super::{ProtonAuthStatus, issuer_initials, sync_summary_message};
+    use authenticator_app::SyncSummary;
 
     #[test]
     fn issuer_initials_use_words_or_first_graphemes() {
@@ -2419,5 +2517,22 @@ mod tests {
             .badge_label(),
             "Connected"
         );
+    }
+
+    #[test]
+    fn sync_summary_message_reports_counts() {
+        let message = sync_summary_message(&SyncSummary {
+            fetched_remote_entries: 3,
+            local_upserts: 2,
+            local_deletes: 1,
+            remote_creates: 4,
+            remote_updates: 5,
+            remote_deletes: 6,
+            ..SyncSummary::default()
+        });
+
+        assert!(message.contains("3 remote entries fetched"));
+        assert!(message.contains("2 local upserts"));
+        assert!(message.contains("6 remote deletes"));
     }
 }
