@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use authenticator_security::{SecretStore, keyring_store::SecretStoreError};
+use proton_sdk_rs2::{
+    AppVersionConfiguration, client::ProtonClientOptions, ser::StoredCredentials,
+    session::ProtonAPISession,
+};
+use thiserror::Error;
+
+const PROTON_SESSION_KEY_ID: &str = "adapter::proton-session::current";
+
+#[derive(Debug, Error)]
+pub enum ProtonSessionError {
+    #[error("secret store error: {0}")]
+    SecretStore(#[from] SecretStoreError),
+    #[error("session serialization error: {0}")]
+    Serialization(#[from] serde_json::Error),
+    #[error("proton session error: {0}")]
+    Proton(#[from] anyhow::Error),
+}
+
+#[derive(Clone)]
+pub struct ProtonSessionStore<S>
+where
+    S: SecretStore,
+{
+    secret_store: S,
+}
+
+impl<S> ProtonSessionStore<S>
+where
+    S: SecretStore,
+{
+    pub fn new(secret_store: S) -> Self {
+        Self { secret_store }
+    }
+
+    pub fn save_credentials(
+        &self,
+        credentials: &StoredCredentials,
+    ) -> Result<(), ProtonSessionError> {
+        let bytes = serde_json::to_vec(credentials)?;
+        self.secret_store
+            .set_secret(PROTON_SESSION_KEY_ID, &bytes)
+            .map_err(ProtonSessionError::from)
+    }
+
+    pub fn load_credentials(&self) -> Result<Option<StoredCredentials>, ProtonSessionError> {
+        match self.secret_store.get_secret(PROTON_SESSION_KEY_ID) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(SecretStoreError::NotFound) => Ok(None),
+            Err(err) => Err(ProtonSessionError::SecretStore(err)),
+        }
+    }
+
+    pub fn delete_credentials(&self) -> Result<(), ProtonSessionError> {
+        match self.secret_store.delete_secret(PROTON_SESSION_KEY_ID) {
+            Ok(()) | Err(SecretStoreError::NotFound) => Ok(()),
+            Err(err) => Err(ProtonSessionError::SecretStore(err)),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ProtonSessionService<S>
+where
+    S: SecretStore + Clone + 'static,
+{
+    store: ProtonSessionStore<S>,
+    app_version: AppVersionConfiguration,
+}
+
+impl<S> ProtonSessionService<S>
+where
+    S: SecretStore + Clone + 'static,
+{
+    pub fn new(secret_store: S) -> Self {
+        Self {
+            store: ProtonSessionStore::new(secret_store),
+            app_version: AppVersionConfiguration::new("proton-authenticator-gpui", 0, 1, 0),
+        }
+    }
+
+    pub fn store(&self) -> &ProtonSessionStore<S> {
+        &self.store
+    }
+
+    pub fn restore_saved_session(&self) -> Result<Option<ProtonAPISession>, ProtonSessionError> {
+        let Some(credentials) = self.store.load_credentials()? else {
+            return Ok(None);
+        };
+        let session = ProtonAPISession::from_stored_credentials(
+            credentials,
+            self.app_version.clone(),
+            ProtonClientOptions::default(),
+        );
+        self.persist_session_tokens_on_refresh(&session);
+        Ok(Some(session))
+    }
+
+    pub async fn begin_login(
+        &self,
+        username: String,
+        password: &str,
+    ) -> Result<ProtonLoginOutcome, ProtonSessionError> {
+        let session = ProtonAPISession::begin(
+            username,
+            password,
+            self.app_version.clone(),
+            ProtonClientOptions::default(),
+        )
+        .await?;
+
+        if session.is_waiting_for_second_factor_code {
+            Ok(ProtonLoginOutcome::NeedsSecondFactor {
+                pending: PendingSecondFactorSession {
+                    session,
+                    password: password.to_string(),
+                },
+            })
+        } else {
+            self.save_authenticated_session(&session)?;
+            Ok(ProtonLoginOutcome::Ready { session })
+        }
+    }
+
+    pub async fn complete_second_factor(
+        &self,
+        mut pending: PendingSecondFactorSession,
+        code: String,
+    ) -> Result<ProtonAPISession, ProtonSessionError> {
+        pending.session.apply_second_factor_code(code).await?;
+        pending
+            .session
+            .apply_data_password(&pending.password)
+            .await?;
+        self.save_authenticated_session(&pending.session)?;
+        Ok(pending.session)
+    }
+
+    pub fn save_authenticated_session(
+        &self,
+        session: &ProtonAPISession,
+    ) -> Result<(), ProtonSessionError> {
+        self.store
+            .save_credentials(&session.to_stored_credentials())?;
+        self.persist_session_tokens_on_refresh(session);
+        Ok(())
+    }
+
+    pub fn sign_out(&self) -> Result<(), ProtonSessionError> {
+        self.store.delete_credentials()
+    }
+
+    fn persist_session_tokens_on_refresh(&self, session: &ProtonAPISession) {
+        let mut refreshed = session.token_credential.subscribe_tokens_refreshed();
+        let store = self.store.clone();
+        let session_id = session.session_id.raw().clone();
+        let username = session.username.clone();
+        let user_id = session.user_id.raw().clone();
+        let scopes = session.scopes.clone();
+        let is_waiting_for_second_factor_code = session.is_waiting_for_second_factor_code;
+        let password_mode = session.password_mode;
+
+        tokio::spawn(async move {
+            while let Ok((access_token, refresh_token)) = refreshed.recv().await {
+                let credentials = StoredCredentials::new(
+                    session_id.clone(),
+                    username.clone(),
+                    user_id.clone(),
+                    access_token,
+                    refresh_token,
+                    scopes.clone(),
+                    is_waiting_for_second_factor_code,
+                    password_mode,
+                );
+                let _ = store.save_credentials(&credentials);
+            }
+        });
+    }
+}
+
+pub enum ProtonLoginOutcome {
+    Ready { session: ProtonAPISession },
+    NeedsSecondFactor { pending: PendingSecondFactorSession },
+}
+
+pub struct PendingSecondFactorSession {
+    session: ProtonAPISession,
+    password: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use authenticator_security::MemorySecretStore;
+    use proton_sdk_rs2::PasswordMode;
+
+    fn credentials() -> StoredCredentials {
+        StoredCredentials::new(
+            "session-id".to_string(),
+            "alice@example.test".to_string(),
+            "user-id".to_string(),
+            "access-token".to_string(),
+            "refresh-token".to_string(),
+            vec!["full".to_string()],
+            false,
+            PasswordMode::Single,
+        )
+    }
+
+    #[test]
+    fn session_store_round_trips_credentials_through_secret_store() {
+        let store = ProtonSessionStore::new(MemorySecretStore::default());
+        let credentials = credentials();
+
+        store.save_credentials(&credentials).unwrap();
+        let loaded = store.load_credentials().unwrap().unwrap();
+
+        assert_eq!(loaded.session_id(), credentials.session_id());
+        assert_eq!(loaded.username(), credentials.username());
+        assert_eq!(loaded.access_token(), credentials.access_token());
+        assert_eq!(loaded.refresh_token(), credentials.refresh_token());
+    }
+
+    #[test]
+    fn session_store_missing_and_delete_are_safe() {
+        let store = ProtonSessionStore::new(MemorySecretStore::default());
+
+        assert!(store.load_credentials().unwrap().is_none());
+        store.delete_credentials().unwrap();
+        store.save_credentials(&credentials()).unwrap();
+        assert!(store.load_credentials().unwrap().is_some());
+        store.delete_credentials().unwrap();
+        assert!(store.load_credentials().unwrap().is_none());
+    }
+}

@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 authenticator-domain.workspace = true
 proton-authenticator.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+proton-sdk-rs2.workspace = true
+authenticator-security.workspace = true
 thiserror.workspace = true

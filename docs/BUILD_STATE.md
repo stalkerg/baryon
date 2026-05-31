@@ -118,16 +118,24 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - implement GPUI-native username/password and 2FA surfaces;
   - persist Proton `StoredCredentials` only through Linux Secret Service/keyring;
   - do not use browser, WebView, Tauri login, OAuth web flow, manual token entry, or plaintext token fallback.
+- Added Phase 5 Proton session foundation:
+  - path dependency on `../proton-sdk-rs2/crates/proton-sdk-rs2`;
+  - `authenticator-sync` session module for Secret Service-backed `StoredCredentials`;
+  - native SRP login entry point using `ProtonAPISession::begin`;
+  - native 2FA completion through `apply_second_factor_code` and `apply_data_password`;
+  - session resume from keyring credentials;
+  - token-refresh subscription that persists refreshed credentials back to the keyring;
+  - no plaintext credential fallback.
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
 
 ## Test Coverage Snapshot
 
-- 40 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
-- Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, and local pending sync operation mapping.
+- 42 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
+- Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, and Proton session credential persistence.
 
 ## Next Actions
 
-1. Implement Phase 5 native Proton session foundation on top of `proton-sdk-rs2`.
+1. Add GPUI-native Proton login / 2FA / session status UI over the session foundation.
 2. Implement Authenticator-specific sync API client and connect it to local encrypted storage.
 3. For release Flatpak packaging, replace development build-time network access with generated Cargo sources and validate with `flatpak-builder` when available.
 

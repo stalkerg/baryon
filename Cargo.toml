@@ -23,6 +23,7 @@ license = "GPL-3.0-only"
 
 [workspace.dependencies]
 proton-authenticator = { path = "../proton-pass-common/proton-authenticator" }
+proton-sdk-rs2 = { path = "../proton-sdk-rs2/crates/proton-sdk-rs2" }
 
 gpui = "0.2.2"
 libsql = { version = "0.9", default-features = false, features = ["core"] }
@@ -31,6 +32,7 @@ keyring-core = "1"
 
 argon2 = "0.5"
 aes-gcm = "0.10"
+anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 directories = "6"
