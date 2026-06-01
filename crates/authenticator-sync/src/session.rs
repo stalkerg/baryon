@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use authenticator_security::{SecretStore, keyring_store::SecretStoreError};
-use proton_sdk_rs2::{
+use proton_auth_native::{
     AppVersionConfiguration, client::ProtonClientOptions, ser::StoredCredentials,
     session::ProtonAPISession,
 };
@@ -194,7 +194,7 @@ pub struct PendingSecondFactorSession {
 mod tests {
     use super::*;
     use authenticator_security::MemorySecretStore;
-    use proton_sdk_rs2::PasswordMode;
+    use proton_auth_native::PasswordMode;
 
     fn credentials() -> StoredCredentials {
         StoredCredentials::new(

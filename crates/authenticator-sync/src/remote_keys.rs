@@ -5,8 +5,8 @@ use crate::crypto::{
     AuthenticatorCryptoSyncError, RemoteEncryptionKey, decrypt_remote_keys,
     encrypt_remote_key_for_user_key, generate_remote_encryption_key,
 };
-use proton_sdk_rs2::account::ProtonAccountClient;
-use proton_sdk_rs2::session::ProtonAPISession;
+use proton_auth_native::account::ProtonAccountClient;
+use proton_auth_native::session::ProtonAPISession;
 use thiserror::Error;
 
 #[derive(Debug, Error)]

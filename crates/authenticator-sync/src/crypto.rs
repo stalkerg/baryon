@@ -5,9 +5,7 @@ use crate::operations::RemoteSyncEntry;
 use authenticator_domain::{AuthenticatorItem, DomainError, ItemSyncMetadata, LocalEntryState};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use proton_authenticator::{AuthenticatorError, decrypt_entries, encrypt_entries};
-use proton_sdk_rs2::crypto::proton_rpgp::{
-    AsPublicKeyRef, DataEncoding, Decryptor, Encryptor, PrivateKey,
-};
+use proton_rpgp::{AsPublicKeyRef, DataEncoding, Decryptor, Encryptor, PrivateKey};
 use std::collections::HashMap;
 use thiserror::Error;
 
@@ -163,7 +161,7 @@ pub fn parse_remote_entries(
 mod tests {
     use super::*;
     use authenticator_domain::{EntryType, NewItem, OtpAlgorithm};
-    use proton_sdk_rs2::crypto::proton_rpgp::{KeyGenerationType, KeyGenerator};
+    use proton_rpgp::{KeyGenerationType, KeyGenerator};
 
     fn pgp_key() -> PrivateKey {
         KeyGenerator::default()

@@ -18,7 +18,7 @@ pub use crypto::{
 pub use operations::{
     LocalSyncEntry, RemoteSyncEntry, SyncError, SyncOperation, calculate_sync_operations,
 };
-pub use proton_sdk_rs2::session::ProtonAPISession;
+pub use proton_auth_native::session::ProtonAPISession;
 pub use remote_keys::{
     RemoteKeySyncError, RemoteKeySyncSummary, load_or_create_remote_encryption_keys,
 };

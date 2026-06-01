@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use proton_sdk_rs2::session::ProtonAPISession;
+use proton_auth_native::session::ProtonAPISession;
 use reqwest::{Method, StatusCode, Url};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
@@ -441,6 +441,10 @@ fn ensure_success(code: u16) -> Result<(), AuthenticatorApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proton_auth_native::{
+        AppVersionConfiguration, PasswordMode, client::ProtonClientOptions, ser::StoredCredentials,
+        session::ProtonAPISession,
+    };
     use serde_json::json;
 
     #[test]
@@ -524,5 +528,46 @@ mod tests {
             ensure_success(2500),
             Err(AuthenticatorApiError::UnexpectedResponseCode(2500))
         ));
+    }
+
+    #[test]
+    fn request_builder_sets_authorization_and_uid_headers() {
+        let client = AuthenticatorApiClient::default();
+        let session = ProtonAPISession::from_stored_credentials(
+            StoredCredentials::new(
+                "session-id".to_string(),
+                "alice@example.test".to_string(),
+                "user-id".to_string(),
+                "stored-access".to_string(),
+                "stored-refresh".to_string(),
+                vec!["full".to_string()],
+                false,
+                PasswordMode::Single,
+            ),
+            AppVersionConfiguration::new("proton-authenticator-gpui", 0, 1, 0),
+            ProtonClientOptions::default(),
+        );
+
+        let request = client
+            .build_request(
+                &session,
+                Method::GET,
+                "authenticator/v1/key",
+                "access-token",
+                Option::<&()>::None,
+                None,
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+
+        assert_eq!(
+            request
+                .headers()
+                .get(reqwest::header::AUTHORIZATION)
+                .unwrap(),
+            "Bearer access-token"
+        );
+        assert_eq!(request.headers().get("x-pm-uid").unwrap(), "session-id");
     }
 }
