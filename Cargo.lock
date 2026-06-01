@@ -6527,6 +6527,7 @@ dependencies = [
  "prost",
  "prost-build",
  "prost-types",
+ "protoc-bin-vendored",
  "proton-crypto",
  "proton-rpgp",
  "proton-srp",

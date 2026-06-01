@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 ## Current Stage
 
 - Stage: Phase 5 — Proton Sync
-- Status: in progress — native SRP/session via `proton-sdk-rs2`; local validation is green, real-account sync validation remains
+- Status: in progress — native SRP/session via `proton-sdk-rs2`; local validation and development Flatpak build are green, real-account sync validation remains
 - Last updated: 2026-06-01
 
 ## Governing Constraints
@@ -181,6 +181,14 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - runtime network access is now declared because Proton Sync uses the native Rust API client;
   - sibling path sources now include the full `proton-pass-common` tree and `proton-sdk-rs2`, matching Cargo path dependencies;
   - `docs/RUNNING.md` documents the required sibling checkout layout and runtime network requirement.
+- Validated the development Flatpak build with `flatpak-builder 1.4.6` after the builder became available:
+  - manifest now targets Freedesktop 25.08 so the Rust SDK extension provides a compiler new enough for the locked dependency graph;
+  - manifest declares the Rust, Go, and LLVM 21 SDK extensions required by the native dependency stack;
+  - source copies skip `.git`, `target`, `.flatpak-builder`, and `build-dir` artifacts to avoid packaging local build output;
+  - AppStream metadata composes successfully with GPL-3.0-only project license metadata and a permissive metadata-file license accepted by AppStream;
+  - `/app/bin/proton-authenticator-gpui` and installed desktop/metainfo assets were smoke-checked inside the Flatpak sandbox;
+  - `ldd` inside the Flatpak sandbox reports no missing dynamic libraries.
+- Updated `proton-sdk-rs2` sibling checkout so its protobuf build uses `protoc-bin-vendored` instead of relying on a host `protoc` binary; validated with `cargo check -p proton-sdk-rs2 --locked`.
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
 
 ## Test Coverage Snapshot
@@ -188,14 +196,14 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 - 62 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, Proton auth UI status mapping, Authenticator API payload/base64/response-code mapping, remote key PGP encryption/decryption, remote entry encrypt/decrypt mapping, synced-delete tombstones, sync summary UI messaging, and restored-session key-unlock detection.
 - New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup, and Authenticator reorder API payload shape.
+- Flatpak validation now covers a full development `flatpak-builder --force-clean` release build plus sandbox smoke checks for installed files and dynamic-library resolution.
 
 ## Next Actions
 
 1. Exercise native sync against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
 2. Improve sync progress reporting if real-account validation shows long-running phases need separate status messages.
-3. For release Flatpak packaging, replace development build-time network access with generated Cargo sources and validate with `flatpak-builder` when available.
+3. For release Flatpak packaging, replace development build-time network access with generated Cargo sources and revalidate the offline/reproducible manifest.
 
 ## Open Decisions / Blockers
 
 - Native Proton Sync protocol validation requires a real Proton account session from `cargo run`.
-- Flatpak metadata is present, but `flatpak-builder` is not available in this environment, so only Rust formatting/tests were verified locally.

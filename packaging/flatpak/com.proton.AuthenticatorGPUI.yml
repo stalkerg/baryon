@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
 app-id: com.proton.AuthenticatorGPUI
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.golang
+  - org.freedesktop.Sdk.Extension.llvm21
 command: proton-authenticator-gpui
 finish-args:
   # Proton Sync uses the native Rust API client.
@@ -20,6 +24,7 @@ modules:
   - name: proton-authenticator-gpui
     buildsystem: simple
     build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/golang/bin:/usr/lib/sdk/llvm21/bin
       # Build-time network is used by this development manifest so Cargo can fetch crates.
       # Release packaging should replace this with generated cargo-sources.json for fully
       # offline/reproducible Flatpak builds. Runtime network access remains required for
@@ -29,19 +34,32 @@ modules:
       env:
         CARGO_HOME: /run/build/proton-authenticator-gpui/cargo
         CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+        LIBCLANG_PATH: /usr/lib/sdk/llvm21/lib
+        LD_LIBRARY_PATH: /usr/lib/sdk/llvm21/lib
     sources:
       - type: dir
         path: ../..
         dest: proton-authenticator-gpui
+        skip:
+          - .git
+          - target
+          - .flatpak-builder
+          - build-dir
       # The app intentionally reuses Proton's shared Rust authenticator core and SDK through
       # sibling path dependencies. Keep them as separate sources so the Cargo paths remain DRY
       # and native.
       - type: dir
         path: ../../../proton-pass-common
         dest: proton-pass-common
+        skip:
+          - .git
+          - target
       - type: dir
         path: ../../../proton-sdk-rs2
         dest: proton-sdk-rs2
+        skip:
+          - .git
+          - target
       - type: file
         path: com.proton.AuthenticatorGPUI.desktop
       - type: file

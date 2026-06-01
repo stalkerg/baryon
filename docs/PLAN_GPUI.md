@@ -735,11 +735,11 @@ Do not spend time on AppImage, `.deb`, or `.rpm` packaging right now. Those targ
 
 Flatpak packaging requirements:
 
-- include GPL-3.0-only license metadata;
+- include GPL-3.0-only project license metadata;
 - include desktop entry;
 - include app icon;
 - declare Secret Service/D-Bus expectations;
-- document GPUI graphics/runtime requirements;
+- document GPUI graphics/runtime requirements and Flatpak SDK extensions;
 - keep sandbox permissions minimal and explicit;
 - make filesystem access user-driven through native portals where possible.
 
