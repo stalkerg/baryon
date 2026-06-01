@@ -383,7 +383,7 @@ impl RootView {
                     Timer::after(Duration::from_millis(500)).await;
                     if cx
                         .update(|_, cx| {
-                            let _ = view.update(cx, |view, cx| {
+                            view.update(cx, |view, cx| {
                                 view.refresh_codes(None);
                                 cx.notify();
                             });
@@ -925,7 +925,7 @@ impl RootView {
                     Err(err) => Err(format!("Proton reorder task failed: {err}")),
                 };
                 let _ = cx.update(|_, cx| {
-                    let _ = view.update(cx, |view, cx| {
+                    view.update(cx, |view, cx| {
                         view.finish_proton_reorder(result, cx);
                     });
                 });
@@ -1102,7 +1102,7 @@ impl RootView {
             .spawn(cx, async move |cx| {
                 let result = receiver.await;
                 let _ = cx.update(|_, cx| {
-                    let _ = view.update(cx, |view, cx| match result {
+                    view.update(cx, |view, cx| match result {
                         Ok(Ok(Some(paths))) => {
                             if let Some(path) = paths.into_iter().next() {
                                 view.import_from_path(path, cx);
@@ -1187,7 +1187,7 @@ impl RootView {
             .spawn(cx, async move |cx| {
                 let result = receiver.await;
                 let _ = cx.update(|_, cx| {
-                    let _ = view.update(cx, |view, cx| match result {
+                    view.update(cx, |view, cx| match result {
                         Ok(Ok(Some(path))) => view.export_to_path(path, cx),
                         Ok(Ok(None)) => {
                             view.state.notification = Some("Export cancelled".to_string());
@@ -1261,7 +1261,7 @@ impl RootView {
             .spawn(cx, async move |cx| {
                 let result = receiver.await;
                 let _ = cx.update(|_, cx| {
-                    let _ = view.update(cx, |view, cx| match result {
+                    view.update(cx, |view, cx| match result {
                         Ok(Ok(Some(paths))) => {
                             if let Some(path) = paths.into_iter().next() {
                                 view.backup_directory = Some(path);
@@ -1421,7 +1421,7 @@ impl RootView {
                     Err(err) => Err(format!("Proton sign-in task failed: {err}")),
                 };
                 let _ = cx.update(|_, cx| {
-                    let _ = view.update(cx, |view, cx| {
+                    view.update(cx, |view, cx| {
                         view.finish_proton_login(username, result, cx);
                     });
                 });
@@ -1521,7 +1521,7 @@ impl RootView {
                     .await
                     .map_err(|err| format!("Proton 2FA task failed: {err}"));
                 let _ = cx.update(|_, cx| {
-                    let _ = view.update(cx, |view, cx| {
+                    view.update(cx, |view, cx| {
                         view.finish_proton_second_factor(result, cx);
                     });
                 });
@@ -1656,7 +1656,7 @@ impl RootView {
                     Err(err) => Err(format!("Proton sign-out task failed: {err}")),
                 };
                 let _ = cx.update(|_, cx| {
-                    let _ = view.update(cx, |view, cx| {
+                    view.update(cx, |view, cx| {
                         view.finish_proton_sign_out(result, cx);
                     });
                 });
@@ -1714,7 +1714,7 @@ impl RootView {
                     Err(err) => Err(format!("Proton sync task failed: {err}")),
                 };
                 let _ = cx.update(|_, cx| {
-                    let _ = view.update(cx, |view, cx| {
+                    view.update(cx, |view, cx| {
                         view.finish_proton_sync(result, cx);
                     });
                 });
@@ -1785,7 +1785,7 @@ impl RootView {
                     Err(err) => Err(format!("Proton key-unlock task failed: {err}")),
                 };
                 let _ = cx.update(|_, cx| {
-                    let _ = view.update(cx, |view, cx| {
+                    view.update(cx, |view, cx| {
                         view.finish_proton_key_unlock(result, cx);
                     });
                 });
@@ -1895,24 +1895,28 @@ impl Render for RootView {
             }
             _ => main_content(
                 theme,
-                &self.state,
-                self.search_input.clone(),
-                &self.proton_auth_status,
-                self.proton_sync_in_progress,
-                self.proton_key_unlock_required,
-                self.proton_username.clone(),
-                self.proton_password.clone(),
-                self.proton_second_factor_code.clone(),
-                self.proton_key_password.clone(),
-                self.lock_password.clone(),
-                self.lock_password_confirmation.clone(),
-                self.import_provider,
-                self.import_password.clone(),
-                self.export_password.clone(),
-                self.backup_password.clone(),
-                self.backup_directory.clone(),
-                self.add_form.as_ref(),
-                self.pending_delete.as_ref(),
+                MainContentProps {
+                    state: &self.state,
+                    search_input: self.search_input.clone(),
+                    proton: ProtonSyncPanelProps {
+                        status: &self.proton_auth_status,
+                        sync_in_progress: self.proton_sync_in_progress,
+                        key_unlock_required: self.proton_key_unlock_required,
+                        username: self.proton_username.clone(),
+                        password: self.proton_password.clone(),
+                        second_factor_code: self.proton_second_factor_code.clone(),
+                        key_password: self.proton_key_password.clone(),
+                    },
+                    lock_password: self.lock_password.clone(),
+                    lock_password_confirmation: self.lock_password_confirmation.clone(),
+                    import_provider: self.import_provider,
+                    import_password: self.import_password.clone(),
+                    export_password: self.export_password.clone(),
+                    backup_password: self.backup_password.clone(),
+                    backup_directory: self.backup_directory.clone(),
+                    add_form: self.add_form.as_ref(),
+                    pending_delete: self.pending_delete.as_ref(),
+                },
                 cx,
             )
             .into_any_element(),
@@ -1977,17 +1981,10 @@ fn header(theme: Theme, status: SharedString) -> impl IntoElement {
         )
 }
 
-fn main_content(
-    theme: Theme,
-    state: &AuthenticatorAppState,
+struct MainContentProps<'a> {
+    state: &'a AuthenticatorAppState,
     search_input: Entity<TextInput>,
-    proton_auth_status: &ProtonAuthStatus,
-    proton_sync_in_progress: bool,
-    proton_key_unlock_required: bool,
-    proton_username: Entity<TextInput>,
-    proton_password: Entity<TextInput>,
-    proton_second_factor_code: Entity<TextInput>,
-    proton_key_password: Entity<TextInput>,
+    proton: ProtonSyncPanelProps<'a>,
     lock_password: Entity<TextInput>,
     lock_password_confirmation: Entity<TextInput>,
     import_provider: ImportProvider,
@@ -1995,18 +1992,37 @@ fn main_content(
     export_password: Entity<TextInput>,
     backup_password: Entity<TextInput>,
     backup_directory: Option<PathBuf>,
-    add_form: Option<&AddForm>,
-    pending_delete: Option<&String>,
+    add_form: Option<&'a AddForm>,
+    pending_delete: Option<&'a String>,
+}
+
+struct ProtonSyncPanelProps<'a> {
+    status: &'a ProtonAuthStatus,
+    sync_in_progress: bool,
+    key_unlock_required: bool,
+    username: Entity<TextInput>,
+    password: Entity<TextInput>,
+    second_factor_code: Entity<TextInput>,
+    key_password: Entity<TextInput>,
+}
+
+fn main_content(
+    theme: Theme,
+    props: MainContentProps<'_>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
-    let cards = state
+    let cards = props
+        .state
         .items
         .iter()
         .map(|item| item_card(item, theme, cx).into_any_element())
         .collect::<Vec<_>>();
-    let add_panel = add_form.map(|form| add_form_panel(theme, form, cx).into_any_element());
-    let delete_panel =
-        pending_delete.map(|id| delete_confirmation(theme, id.clone(), cx).into_any_element());
+    let add_panel = props
+        .add_form
+        .map(|form| add_form_panel(theme, form, cx).into_any_element());
+    let delete_panel = props
+        .pending_delete
+        .map(|id| delete_confirmation(theme, id.clone(), cx).into_any_element());
 
     div()
         .flex()
@@ -2038,7 +2054,7 @@ fn main_content(
                         .flex()
                         .gap_2()
                         .items_center()
-                        .child(div().w(px(360.0)).child(search_input))
+                        .child(div().w(px(360.0)).child(props.search_input))
                         .child(primary_button(
                             "Search",
                             cx.listener(RootView::apply_search),
@@ -2048,42 +2064,37 @@ fn main_content(
                             cx.listener(RootView::clear_search),
                         ))
                         .child(div().text_color(theme.muted_text).child(
-                            if state.search_query.is_empty() {
+                            if props.state.search_query.is_empty() {
                                 "Showing all entries".to_string()
                             } else {
-                                format!("Filtered by: {}", state.search_query)
+                                format!("Filtered by: {}", props.state.search_query)
                             },
                         )),
                 ),
         )
-        .child(proton_sync_panel(
-            theme,
-            proton_auth_status,
-            proton_sync_in_progress,
-            proton_key_unlock_required,
-            proton_username,
-            proton_password,
-            proton_second_factor_code,
-            proton_key_password,
-            cx,
-        ))
+        .child(proton_sync_panel(theme, props.proton, cx))
         .child(security_panel(
             theme,
-            lock_password,
-            lock_password_confirmation,
+            props.lock_password,
+            props.lock_password_confirmation,
             cx,
         ))
         .child(import_export_panel(
             theme,
-            import_provider,
-            import_password,
-            export_password,
+            props.import_provider,
+            props.import_password,
+            props.export_password,
             cx,
         ))
-        .child(backup_panel(theme, backup_password, backup_directory, cx))
+        .child(backup_panel(
+            theme,
+            props.backup_password,
+            props.backup_directory,
+            cx,
+        ))
         .children(add_panel)
         .children(delete_panel)
-        .when(state.items.is_empty(), |this| {
+        .when(props.state.items.is_empty(), |this| {
             this.child(status_panel(
                 theme,
                 "No entries yet",
@@ -2139,20 +2150,14 @@ fn unlock_panel(
 
 fn proton_sync_panel(
     theme: Theme,
-    status: &ProtonAuthStatus,
-    sync_in_progress: bool,
-    key_unlock_required: bool,
-    username: Entity<TextInput>,
-    password: Entity<TextInput>,
-    second_factor_code: Entity<TextInput>,
-    key_password: Entity<TextInput>,
+    props: ProtonSyncPanelProps<'_>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
-    let body = match status {
+    let body = match props.status {
         ProtonAuthStatus::SignedOut => proton_sign_in_controls(
             theme,
-            username,
-            password,
+            props.username.clone(),
+            props.password.clone(),
             "Sign in with your Proton account to enable native sync.",
             None,
             cx,
@@ -2160,8 +2165,8 @@ fn proton_sync_panel(
         .into_any_element(),
         ProtonAuthStatus::Error { message } => proton_sign_in_controls(
             theme,
-            username,
-            password,
+            props.username.clone(),
+            props.password.clone(),
             "Sign in again after resolving the Proton session error.",
             Some(message.clone()),
             cx,
@@ -2188,7 +2193,7 @@ fn proton_sync_panel(
                     .child(div().w(px(240.0)).child(labeled_input(
                         theme,
                         "Two-factor code",
-                        second_factor_code,
+                        props.second_factor_code.clone(),
                     )))
                     .child(primary_button(
                         "Verify 2FA",
@@ -2207,7 +2212,7 @@ fn proton_sync_panel(
             .child(div().text_color(theme.muted_text).child(format!(
                 "Signed in as {account}. Session credentials are stored in Secret Service."
             )))
-            .children(key_unlock_required.then(|| {
+            .children(props.key_unlock_required.then(|| {
                 div()
                     .rounded_md()
                     .bg(theme.background)
@@ -2228,7 +2233,7 @@ fn proton_sync_panel(
                             .child(div().w(px(300.0)).child(labeled_input(
                                 theme,
                                 "Proton password",
-                                key_password,
+                                props.key_password.clone(),
                             )))
                             .child(primary_button(
                                 "Unlock keys",
@@ -2237,14 +2242,15 @@ fn proton_sync_panel(
                     )
             }))
             .children(
-                sync_in_progress
+                props
+                    .sync_in_progress
                     .then(|| div().text_color(theme.muted_text).child("Sync is running…")),
             )
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .children((!sync_in_progress).then(|| {
+                    .children((!props.sync_in_progress).then(|| {
                         primary_button("Sync now", cx.listener(RootView::sync_proton_now))
                     }))
                     .child(secondary_button(
@@ -2279,7 +2285,7 @@ fn proton_sync_panel(
                         .border_1()
                         .border_color(theme.border)
                         .text_color(theme.muted_text)
-                        .child(status.badge_label()),
+                        .child(props.status.badge_label()),
                 ),
         )
         .child(div().text_color(theme.muted_text).child(

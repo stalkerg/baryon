@@ -214,7 +214,7 @@ mod tests {
             key_bytes: generate_remote_encryption_key(),
         };
         let item = item();
-        let encrypted = encrypt_items_for_remote_key(&[item.clone()], &key).unwrap();
+        let encrypted = encrypt_items_for_remote_key(std::slice::from_ref(&item), &key).unwrap();
         let remote_entry = RemoteAuthenticatorEntry {
             entry_id: "remote-entry-id".to_string(),
             authenticator_key_id: key.id.clone(),

@@ -25,17 +25,12 @@ pub enum EntryType {
     Steam,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum OtpAlgorithm {
+    #[default]
     Sha1,
     Sha256,
     Sha512,
-}
-
-impl Default for OtpAlgorithm {
-    fn default() -> Self {
-        Self::Sha1
-    }
 }
 
 impl From<ProtonAlgorithm> for OtpAlgorithm {

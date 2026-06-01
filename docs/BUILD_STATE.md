@@ -204,6 +204,13 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo test --workspace --locked` passes with 73 tests;
   - `flatpak-builder --force-clean build-dir packaging/flatpak/dev.stalkerg.Baryon.yml` builds successfully;
   - sandbox smoke checks confirm `/app/bin/baryon`, the `dev.stalkerg.Baryon` desktop/metainfo/icon assets, and dynamic-library resolution.
+- Ran the pre-test readiness audit after Radicle publication:
+  - `cargo fmt --all -- --check` is clean;
+  - `cargo metadata --locked --format-version=1` still reports root package `baryon` and no sibling `proton-sdk-rs2` path;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings` is clean after small idiomatic cleanups;
+  - `cargo test --workspace --locked` passes with 73 tests;
+  - `flatpak-builder --force-clean build-dir packaging/flatpak/dev.stalkerg.Baryon.yml` builds successfully;
+  - sandbox smoke checks confirm installed files and dynamic-library resolution.
 - Validated the transplant:
   - `cargo metadata --locked` contains no `proton-sdk-rs2` package or `../proton-sdk-rs2` path;
   - `cargo test --workspace --locked` passes;

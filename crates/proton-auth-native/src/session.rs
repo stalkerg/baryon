@@ -267,10 +267,10 @@ impl ProtonAPISession {
             Arc::new(InMemorySessionSecretCache::new()),
         );
 
-        if !session.is_waiting_for_second_factor_code {
-            if let Err(error) = session.apply_data_password(password).await {
-                log::warn!("failed to apply data password: {error}");
-            }
+        if !session.is_waiting_for_second_factor_code
+            && let Err(error) = session.apply_data_password(password).await
+        {
+            log::warn!("failed to apply data password: {error}");
         }
 
         Ok(session)
