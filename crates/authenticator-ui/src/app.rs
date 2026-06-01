@@ -287,6 +287,7 @@ struct RootView {
     add_form: Option<AddForm>,
     pending_delete: Option<String>,
     pending_reset: bool,
+    settings_open: bool,
 }
 
 impl RootView {
@@ -370,6 +371,7 @@ impl RootView {
             add_form: None,
             pending_delete: None,
             pending_reset: false,
+            settings_open: false,
         };
         this.reload_current_items(startup_notification);
         this
@@ -543,6 +545,16 @@ impl RootView {
         self.show_add_form(cx);
     }
 
+    fn toggle_settings(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_open = !self.settings_open;
+        cx.notify();
+    }
+
     fn show_add_form(&mut self, cx: &mut Context<Self>) {
         self.add_form = Some(AddForm {
             editing_id: None,
@@ -609,6 +621,11 @@ impl RootView {
         }
         if self.pending_reset {
             self.pending_reset = false;
+            cx.notify();
+            return;
+        }
+        if self.settings_open {
+            self.settings_open = false;
             cx.notify();
             return;
         }
@@ -1916,6 +1933,7 @@ impl Render for RootView {
                     backup_directory: self.backup_directory.clone(),
                     add_form: self.add_form.as_ref(),
                     pending_delete: self.pending_delete.as_ref(),
+                    settings_open: self.settings_open,
                 },
                 cx,
             )
@@ -1996,6 +2014,7 @@ struct MainContentProps<'a> {
     backup_directory: Option<PathBuf>,
     add_form: Option<&'a AddForm>,
     pending_delete: Option<&'a String>,
+    settings_open: bool,
 }
 
 struct ProtonSyncPanelProps<'a> {
@@ -2013,6 +2032,7 @@ fn main_content(
     props: MainContentProps<'_>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
+    let has_items = !props.state.items.is_empty();
     let cards = props
         .state
         .items
@@ -2025,6 +2045,65 @@ fn main_content(
     let delete_panel = props
         .pending_delete
         .map(|id| delete_confirmation(theme, id.clone(), cx).into_any_element());
+    let search_summary = if props.state.search_query.is_empty() {
+        format!("{} entries", props.state.items.len())
+    } else {
+        format!("Filtered by: {}", props.state.search_query)
+    };
+    let search_row = (has_items || !props.state.search_query.is_empty()).then(|| {
+        div()
+            .flex()
+            .gap_2()
+            .items_center()
+            .child(div().w(px(360.0)).child(props.search_input.clone()))
+            .child(primary_button(
+                "Search",
+                cx.listener(RootView::apply_search),
+            ))
+            .child(secondary_button(
+                "Clear",
+                cx.listener(RootView::clear_search),
+            ))
+            .child(div().text_color(theme.muted_text).child(search_summary))
+    });
+    let settings_panel = props.settings_open.then(|| {
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(proton_sync_panel(
+                theme,
+                ProtonSyncPanelProps {
+                    status: props.proton.status,
+                    sync_in_progress: props.proton.sync_in_progress,
+                    key_unlock_required: props.proton.key_unlock_required,
+                    username: props.proton.username.clone(),
+                    password: props.proton.password.clone(),
+                    second_factor_code: props.proton.second_factor_code.clone(),
+                    key_password: props.proton.key_password.clone(),
+                },
+                cx,
+            ))
+            .child(security_panel(
+                theme,
+                props.lock_password.clone(),
+                props.lock_password_confirmation.clone(),
+                cx,
+            ))
+            .child(import_export_panel(
+                theme,
+                props.import_provider,
+                props.import_password.clone(),
+                props.export_password.clone(),
+                cx,
+            ))
+            .child(backup_panel(
+                theme,
+                props.backup_password.clone(),
+                props.backup_directory.clone(),
+                cx,
+            ))
+    });
 
     div()
         .flex()
@@ -2036,7 +2115,7 @@ fn main_content(
                 .bg(theme.panel)
                 .border_1()
                 .border_color(theme.border)
-                .p(px(14.0))
+                .p(px(12.0))
                 .flex()
                 .flex_col()
                 .gap_3()
@@ -2045,66 +2124,75 @@ fn main_content(
                         .flex()
                         .justify_between()
                         .items_center()
-                        .child("Local encrypted libSQL storage")
-                        .child(primary_button(
-                            "Add entry",
-                            cx.listener(RootView::open_add_form),
-                        )),
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .items_center()
+                                .child(div().text_xl().child("Codes"))
+                                .child(
+                                    div()
+                                        .text_color(theme.muted_text)
+                                        .child(format!("{} total", props.state.items.len())),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(primary_button("Add", cx.listener(RootView::open_add_form)))
+                                .child(secondary_button(
+                                    "Import",
+                                    cx.listener(RootView::choose_import_file),
+                                ))
+                                .child(secondary_button(
+                                    "Export",
+                                    cx.listener(RootView::choose_export_path),
+                                ))
+                                .child(secondary_button(
+                                    "Settings",
+                                    cx.listener(RootView::toggle_settings),
+                                )),
+                        ),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .items_center()
-                        .child(div().w(px(360.0)).child(props.search_input))
-                        .child(primary_button(
-                            "Search",
-                            cx.listener(RootView::apply_search),
-                        ))
-                        .child(secondary_button(
-                            "Clear",
-                            cx.listener(RootView::clear_search),
-                        ))
-                        .child(div().text_color(theme.muted_text).child(
-                            if props.state.search_query.is_empty() {
-                                "Showing all entries".to_string()
-                            } else {
-                                format!("Filtered by: {}", props.state.search_query)
-                            },
-                        )),
-                ),
+                .children(search_row),
         )
-        .child(proton_sync_panel(theme, props.proton, cx))
-        .child(security_panel(
-            theme,
-            props.lock_password,
-            props.lock_password_confirmation,
-            cx,
-        ))
-        .child(import_export_panel(
-            theme,
-            props.import_provider,
-            props.import_password,
-            props.export_password,
-            cx,
-        ))
-        .child(backup_panel(
-            theme,
-            props.backup_password,
-            props.backup_directory,
-            cx,
-        ))
+        .children(settings_panel)
         .children(add_panel)
         .children(delete_panel)
-        .when(props.state.items.is_empty(), |this| {
-            this.child(status_panel(
-                theme,
-                "No entries yet",
-                "Add a local TOTP or Steam entry to verify the native encrypted storage flow."
-                    .to_string(),
-            ))
-        })
+        .when(!has_items, |this| this.child(empty_state_panel(theme, cx)))
         .children(cards)
+}
+
+fn empty_state_panel(theme: Theme, cx: &mut Context<RootView>) -> impl IntoElement {
+    div()
+        .rounded_md()
+        .bg(theme.panel)
+        .border_1()
+        .border_color(theme.border)
+        .p(px(18.0))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(div().text_xl().child("No codes"))
+        .child(
+            div()
+                .text_color(theme.muted_text)
+                .child("Add a TOTP/Steam entry or import an existing authenticator export."),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(primary_button(
+                    "Add entry",
+                    cx.listener(RootView::open_add_form),
+                ))
+                .child(secondary_button(
+                    "Import",
+                    cx.listener(RootView::choose_import_file),
+                )),
+        )
 }
 
 fn unlock_panel(

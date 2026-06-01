@@ -216,6 +216,10 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - native text inputs use the dark GPUI theme instead of the unstyled white example-input appearance;
   - the root view is vertically scrollable so lower panels are reachable in the initial window size;
   - default manual export filename is now `baryon-export.json`.
+- Simplified the default manual-test surface:
+  - startup now shows a compact codes toolbar and empty state instead of every sync/security/import/backup panel at once;
+  - advanced Proton Sync, security, import/export provider, and backup controls are hidden behind `Settings`;
+  - primary empty-state actions are `Add entry` and `Import`.
 - Validated the transplant:
   - `cargo metadata --locked` contains no `proton-sdk-rs2` package or `../proton-sdk-rs2` path;
   - `cargo test --workspace --locked` passes;
