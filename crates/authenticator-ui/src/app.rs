@@ -97,7 +97,7 @@ fn app_secret_store() -> KeyringSecretStore {
 }
 
 fn database_path() -> Result<PathBuf, String> {
-    let dirs = ProjectDirs::from("com", "Proton", "Authenticator GPUI")
+    let dirs = ProjectDirs::from("dev", "stalkerg", "Baryon")
         .ok_or_else(|| "could not determine application data directory".to_string())?;
     let data_dir = dirs.data_local_dir();
     fs::create_dir_all(data_dir).map_err(|e| format!("could not create data directory: {e}"))?;

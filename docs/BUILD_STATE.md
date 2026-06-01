@@ -2,13 +2,13 @@
 
 SPDX-License-Identifier: GPL-3.0-only
 
-This file is the durable execution log for the native GPUI Proton Authenticator build. Before starting each phase or major stage, reread this file and update it with the current state, next action, and completed work.
+This file is the durable execution log for the native GPUI Baryon build. Before starting each phase or major stage, reread this file and update it with the current state, next action, and completed work.
 
 ## Current Stage
 
 - Stage: Phase 5 — Proton Sync
-- Status: in progress — `proton-auth-native` has replaced the `proton-sdk-rs2` runtime dependency; Cargo metadata, tests, and Flatpak validation are green after dependency removal, real-account sync validation remains
-- Last updated: 2026-06-01
+- Status: in progress — Baryon rename and `proton-auth-native` transplant are complete; Cargo metadata, tests, and Flatpak validation are green, real-account sync validation remains
+- Last updated: 2026-06-02
 
 ## Governing Constraints
 
@@ -187,13 +187,23 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - manifest declares the Rust, Go, and LLVM 21 SDK extensions required by the native dependency stack;
   - source copies skip `.git`, `target`, `.flatpak-builder`, and `build-dir` artifacts to avoid packaging local build output;
   - AppStream metadata composes successfully with GPL-3.0-only project license metadata and a permissive metadata-file license accepted by AppStream;
-  - `/app/bin/proton-authenticator-gpui` and installed desktop/metainfo assets were smoke-checked inside the Flatpak sandbox;
+  - `/app/bin/baryon` and installed desktop/metainfo assets were smoke-checked inside the Flatpak sandbox;
   - `ldd` inside the Flatpak sandbox reports no missing dynamic libraries.
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
 - Reverted the unintended `proton-sdk-rs2` sibling checkout change (`a66b33e`) and returned that repository to donor commit `0c40d52`; the SDK is no longer part of this app's release process.
 - Added `THIRD_PARTY_NOTICES.md` and `LICENSES/MIT.txt` for the MIT donor code.
 - Added `crates/proton-auth-native` and replaced `authenticator-sync` imports with it; PGP imports now use direct `proton-rpgp`.
 - Removed the `../proton-sdk-rs2` Cargo path dependency and Flatpak source.
+- Renamed the user-facing project identity to Baryon:
+  - Cargo package and binary are `baryon`;
+  - Flatpak app-id is `dev.stalkerg.Baryon`;
+  - `x-pm-appversion` app name is `baryon`;
+  - README/AppStream clarify that Baryon is unofficial and not affiliated with, endorsed by, or sponsored by Proton AG.
+- Validated the Baryon rename:
+  - `cargo metadata --locked --format-version=1` reports the root package as `baryon`;
+  - `cargo test --workspace --locked` passes with 73 tests;
+  - `flatpak-builder --force-clean build-dir packaging/flatpak/dev.stalkerg.Baryon.yml` builds successfully;
+  - sandbox smoke checks confirm `/app/bin/baryon`, the `dev.stalkerg.Baryon` desktop/metainfo/icon assets, and dynamic-library resolution.
 - Validated the transplant:
   - `cargo metadata --locked` contains no `proton-sdk-rs2` package or `../proton-sdk-rs2` path;
   - `cargo test --workspace --locked` passes;

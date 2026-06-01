@@ -25,8 +25,8 @@ pub struct KeyringSecretStore {
 }
 
 impl KeyringSecretStore {
-    pub const DEV_SERVICE_NAME: &'static str = "com.proton.authenticator.gpui.dev";
-    pub const SERVICE_NAME: &'static str = "com.proton.authenticator.gpui";
+    pub const DEV_SERVICE_NAME: &'static str = "dev.stalkerg.baryon.dev";
+    pub const SERVICE_NAME: &'static str = "dev.stalkerg.baryon";
 
     pub fn new(service_name: impl Into<String>) -> Self {
         #[cfg(target_os = "linux")]

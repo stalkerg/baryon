@@ -1,4 +1,4 @@
-# Running Proton Authenticator GPUI
+# Running Baryon
 
 SPDX-License-Identifier: GPL-3.0-only
 
@@ -8,13 +8,19 @@ SPDX-License-Identifier: GPL-3.0-only
 cargo run
 ```
 
-The app stores its local libSQL database under the platform-specific user data directory for `com/Proton/Authenticator GPUI`.
+The app stores its local libSQL database under the platform-specific user data directory for `dev/stalkerg/Baryon`.
 
-## Tests
+Run tests with:
 
 ```sh
 cargo fmt --all
-cargo test --workspace
+cargo test --workspace --locked
+```
+
+Check that the release dependency graph has no sibling `proton-sdk-rs2` dependency:
+
+```sh
+cargo metadata --locked
 ```
 
 ## Useful shortcuts
@@ -30,14 +36,14 @@ cargo test --workspace
 The current supported package target is Flatpak. The development manifest is:
 
 ```text
-packaging/flatpak/com.proton.AuthenticatorGPUI.yml
+packaging/flatpak/dev.stalkerg.Baryon.yml
 ```
 
 It expects this checkout to live next to `proton-pass-common`, because the app deliberately reuses the shared Proton Rust authenticator core through a sibling path dependency. The Proton auth/session layer is vendored into this workspace as `crates/proton-auth-native` with MIT notices preserved.
 
 ```text
 proton/
-  proton-authenticator-gpui/
+  baryon/
   proton-pass-common/
 ```
 
@@ -55,20 +61,20 @@ flatpak install --user flathub \
 Build locally with:
 
 ```sh
-flatpak-builder --force-clean build-dir packaging/flatpak/com.proton.AuthenticatorGPUI.yml
+flatpak-builder --force-clean build-dir packaging/flatpak/dev.stalkerg.Baryon.yml
 ```
 
-Run a sandbox smoke check with:
+Smoke-check installed files inside the sandbox with:
 
 ```sh
-flatpak-builder --run build-dir packaging/flatpak/com.proton.AuthenticatorGPUI.yml \
-  sh -lc 'test -x /app/bin/proton-authenticator-gpui && echo flatpak-smoke-ok'
+flatpak-builder --run build-dir packaging/flatpak/dev.stalkerg.Baryon.yml \
+  sh -lc 'test -x /app/bin/baryon && echo flatpak-smoke-ok'
 ```
 
-Run the built app with:
+Run the app from the build dir with:
 
 ```sh
-flatpak-builder --run build-dir packaging/flatpak/com.proton.AuthenticatorGPUI.yml proton-authenticator-gpui
+flatpak-builder --run build-dir packaging/flatpak/dev.stalkerg.Baryon.yml baryon
 ```
 
 ### Runtime permissions
@@ -85,6 +91,8 @@ The app does not request broad filesystem access. File access is user-driven thr
 
 ### Release packaging note
 
-The development manifest grants build-time network access so Cargo can fetch crates. Runtime network access is required for Proton Sync. The manifest also declares the Rust, Go, and LLVM SDK extensions needed by the current native dependency stack.
+The Flatpak manifest currently uses build-time network access so Cargo can fetch crates during development. Runtime network access is required for Proton Sync. The manifest also declares the Rust, Go, and LLVM SDK extensions needed by the current native dependency stack.
 
 For a fully offline/reproducible release build, generate Flatpak Cargo sources from `Cargo.lock` and remove the build-time network permission from the manifest. Do not remove runtime network access while Proton Sync is enabled.
+
+Baryon is unofficial and is not affiliated with, endorsed by, or sponsored by Proton AG.

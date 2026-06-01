@@ -7,7 +7,7 @@ use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-const VERIFIER_PAYLOAD: &[u8] = b"proton-authenticator-gpui/offline-verifier/v1";
+const VERIFIER_PAYLOAD: &[u8] = b"baryon/offline-verifier/v1";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct OfflineVerifier {

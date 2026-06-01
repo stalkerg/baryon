@@ -5,6 +5,6 @@ fn main() {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_target(false)
         .init();
-    tracing::info!("starting native Proton Authenticator GPUI client");
+    tracing::info!("starting Baryon native client");
     authenticator_ui::run();
 }

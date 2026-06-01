@@ -1,28 +1,29 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: FSFAP -->
 <component type="desktop-application">
-  <id>com.proton.AuthenticatorGPUI</id>
+  <id>dev.stalkerg.Baryon</id>
   <metadata_license>FSFAP</metadata_license>
   <project_license>GPL-3.0-only</project_license>
-  <name>Proton Authenticator GPUI</name>
-  <summary>Native Linux Proton Authenticator client</summary>
-  <developer id="com.proton">
-    <name>Proton Authenticator GPUI contributors</name>
+  <name>Baryon</name>
+  <summary>Unofficial native Linux authenticator client for Proton Authenticator sync</summary>
+  <developer id="dev.stalkerg">
+    <name>Baryon contributors</name>
   </developer>
   <description>
-    <p>Proton Authenticator GPUI is a native Rust and GPUI Linux client for local TOTP and Steam authenticator codes.</p>
+    <p>Baryon is an unofficial native Rust and GPUI Linux client for local TOTP and Steam authenticator codes, with optional Proton Authenticator sync support.</p>
+    <p>It is not affiliated with, endorsed by, or sponsored by Proton AG.</p>
     <p>It uses encrypted libSQL storage, Linux Secret Service when available, native clipboard integration, and portal-backed file pickers for import, export, and backups.</p>
   </description>
-  <launchable type="desktop-id">com.proton.AuthenticatorGPUI.desktop</launchable>
+  <launchable type="desktop-id">dev.stalkerg.Baryon.desktop</launchable>
   <content_rating type="oars-1.1" />
   <categories>
     <category>Utility</category>
     <category>Security</category>
   </categories>
   <provides>
-    <binary>proton-authenticator-gpui</binary>
+    <binary>baryon</binary>
   </provides>
   <releases>
-    <release version="0.1.0" date="2026-06-01" />
+    <release version="0.1.0" date="2026-06-02" />
   </releases>
 </component>

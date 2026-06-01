@@ -2,7 +2,7 @@
 //
 // Derived from proton-sdk-rs2.
 // Copyright © 2026 tirbofish
-// Modified for proton-authenticator-gpui.
+// Modified for Baryon.
 
 use crate::secret::SessionSecretCache;
 use crate::session::ProtonAPISession;

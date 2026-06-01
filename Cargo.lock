@@ -766,6 +766,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "baryon"
+version = "0.1.0"
+dependencies = [
+ "authenticator-ui",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "base16ct"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6377,15 +6386,6 @@ dependencies = [
  "uuid",
  "wasm-bindgen-futures",
  "zip",
-]
-
-[[package]]
-name = "proton-authenticator-gpui"
-version = "0.1.0"
-dependencies = [
- "authenticator-ui",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

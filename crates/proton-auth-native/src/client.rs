@@ -2,7 +2,7 @@
 //
 // Derived from proton-sdk-rs2.
 // Copyright © 2026 tirbofish
-// Modified for proton-authenticator-gpui.
+// Modified for Baryon.
 
 use std::time::Duration;
 
@@ -101,7 +101,7 @@ pub struct ProtonApiDefaults;
 impl ProtonApiDefaults {
     pub fn user_agent() -> String {
         format!(
-            "ProtonAuthenticatorGPUI/{} (Rust; {})",
+            "Baryon/{} (Rust; {})",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS
         )

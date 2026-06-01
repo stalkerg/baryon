@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-app-id: com.proton.AuthenticatorGPUI
+app-id: dev.stalkerg.Baryon
 runtime: org.freedesktop.Platform
 runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
@@ -7,7 +7,7 @@ sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
   - org.freedesktop.Sdk.Extension.golang
   - org.freedesktop.Sdk.Extension.llvm21
-command: proton-authenticator-gpui
+command: baryon
 finish-args:
   # Proton Sync uses the native Rust API client.
   - --share=network
@@ -21,7 +21,7 @@ finish-args:
   # File chooser portals for import/export/backups.
   - --talk-name=org.freedesktop.portal.Desktop
 modules:
-  - name: proton-authenticator-gpui
+  - name: baryon
     buildsystem: simple
     build-options:
       append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/golang/bin:/usr/lib/sdk/llvm21/bin
@@ -32,14 +32,14 @@ modules:
       build-args:
         - --share=network
       env:
-        CARGO_HOME: /run/build/proton-authenticator-gpui/cargo
+        CARGO_HOME: /run/build/baryon/cargo
         CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
         LIBCLANG_PATH: /usr/lib/sdk/llvm21/lib
         LD_LIBRARY_PATH: /usr/lib/sdk/llvm21/lib
     sources:
       - type: dir
         path: ../..
-        dest: proton-authenticator-gpui
+        dest: baryon
         skip:
           - .git
           - target
@@ -54,14 +54,14 @@ modules:
           - .git
           - target
       - type: file
-        path: com.proton.AuthenticatorGPUI.desktop
+        path: dev.stalkerg.Baryon.desktop
       - type: file
-        path: com.proton.AuthenticatorGPUI.metainfo.xml
+        path: dev.stalkerg.Baryon.metainfo.xml
       - type: file
-        path: icons/hicolor/scalable/apps/com.proton.AuthenticatorGPUI.svg
+        path: icons/hicolor/scalable/apps/dev.stalkerg.Baryon.svg
     build-commands:
-      - cd proton-authenticator-gpui && cargo build --release --locked
-      - install -Dm755 proton-authenticator-gpui/target/release/proton-authenticator-gpui /app/bin/proton-authenticator-gpui
-      - install -Dm644 com.proton.AuthenticatorGPUI.desktop /app/share/applications/com.proton.AuthenticatorGPUI.desktop
-      - install -Dm644 com.proton.AuthenticatorGPUI.metainfo.xml /app/share/metainfo/com.proton.AuthenticatorGPUI.metainfo.xml
-      - install -Dm644 com.proton.AuthenticatorGPUI.svg /app/share/icons/hicolor/scalable/apps/com.proton.AuthenticatorGPUI.svg
+      - cd baryon && cargo build --release --locked
+      - install -Dm755 baryon/target/release/baryon /app/bin/baryon
+      - install -Dm644 dev.stalkerg.Baryon.desktop /app/share/applications/dev.stalkerg.Baryon.desktop
+      - install -Dm644 dev.stalkerg.Baryon.metainfo.xml /app/share/metainfo/dev.stalkerg.Baryon.metainfo.xml
+      - install -Dm644 dev.stalkerg.Baryon.svg /app/share/icons/hicolor/scalable/apps/dev.stalkerg.Baryon.svg

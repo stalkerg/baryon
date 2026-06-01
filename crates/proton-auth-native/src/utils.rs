@@ -2,7 +2,7 @@
 //
 // Derived from proton-sdk-rs2.
 // Copyright © 2026 tirbofish
-// Modified for proton-authenticator-gpui.
+// Modified for Baryon.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -50,7 +50,7 @@ pub struct AppVersionConfiguration {
 impl Default for AppVersionConfiguration {
     fn default() -> Self {
         Self {
-            app_name: String::from("proton_authenticator_gpui"),
+            app_name: String::from("baryon"),
             major: 0,
             minor: 1,
             patch: 0,
@@ -174,7 +174,7 @@ impl Display for AppVersionConfiguration {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let app_name = self.normalized_app_name();
         let app_name = if app_name.is_empty() {
-            "proton_authenticator_gpui"
+            "baryon"
         } else {
             &app_name
         };
@@ -228,10 +228,7 @@ mod tests {
 
     #[test]
     fn app_version_uses_normalized_app_name() {
-        let version = AppVersionConfiguration::new("Proton Authenticator GPUI", 1, 2, 3);
-        assert_eq!(
-            version.to_string(),
-            "external-drive-proton_authenticator_gpui@1.2.3"
-        );
+        let version = AppVersionConfiguration::new("Baryon", 1, 2, 3);
+        assert_eq!(version.to_string(), "external-drive-baryon@1.2.3");
     }
 }

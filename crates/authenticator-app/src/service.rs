@@ -1414,8 +1414,7 @@ mod tests {
 
     #[tokio::test]
     async fn encrypted_backup_configuration_writes_and_prunes_backups() {
-        let home_dir =
-            std::env::temp_dir().join(format!("proton-authenticator-gpui-{}", Uuid::new_v4()));
+        let home_dir = std::env::temp_dir().join(format!("baryon-{}", Uuid::new_v4()));
         let backup_dir = home_dir.join("backups");
         std::fs::create_dir_all(&backup_dir).unwrap();
 

@@ -14,7 +14,7 @@ MIT license notice in those files.
 - Original copyright: Copyright © 2026 tirbofish
 - Local license text: `LICENSES/MIT.txt`
 
-Used parts, adapted for `proton-authenticator-gpui`:
+Used parts, adapted for `baryon`:
 
 - SRP login/session flow;
 - second-factor completion;

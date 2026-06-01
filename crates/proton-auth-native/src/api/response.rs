@@ -2,7 +2,7 @@
 //
 // Derived from proton-sdk-rs2.
 // Copyright © 2026 tirbofish
-// Modified for proton-authenticator-gpui.
+// Modified for Baryon.
 
 use crate::{EventId, PasswordMode, SessionId, UserId, api::ApiResponse};
 use base64::{Engine as _, engine::general_purpose};

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-only
+[Desktop Entry]
+Type=Application
+Name=Baryon
+Comment=Unofficial native authenticator client for Proton Authenticator sync
+Exec=baryon
+Icon=dev.stalkerg.Baryon
+Terminal=false
+Categories=Utility;Security;
+Keywords=Baryon;Proton;Authenticator;TOTP;2FA;Security;
+StartupNotify=true

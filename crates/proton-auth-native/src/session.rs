@@ -2,7 +2,7 @@
 //
 // Derived from proton-sdk-rs2.
 // Copyright © 2026 tirbofish
-// Modified for proton-authenticator-gpui.
+// Modified for Baryon.
 
 use std::{fmt::Display, sync::Arc, time::Duration};
 
@@ -587,7 +587,7 @@ mod tests {
     fn session_restores_from_stored_credentials() {
         let session = ProtonAPISession::from_stored_credentials(
             credentials(),
-            AppVersionConfiguration::new("proton-authenticator-gpui", 0, 1, 0),
+            AppVersionConfiguration::new("baryon", 0, 1, 0),
             ProtonClientOptions::default(),
         );
 

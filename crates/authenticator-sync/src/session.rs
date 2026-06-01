@@ -77,7 +77,7 @@ where
     pub fn new(secret_store: S) -> Self {
         Self {
             store: ProtonSessionStore::new(secret_store),
-            app_version: AppVersionConfiguration::new("proton-authenticator-gpui", 0, 1, 0),
+            app_version: AppVersionConfiguration::new("baryon", 0, 1, 0),
         }
     }
 

@@ -1,4 +1,4 @@
-# Proton Authenticator GPUI Build Plan
+# Baryon Build Plan
 
 ## License
 
@@ -12,7 +12,7 @@ SPDX-License-Identifier: GPL-3.0-only
 
 ## Goal
 
-Build a fully native Linux Proton Authenticator client using **Rust + GPUI**.
+Build **Baryon**, an unofficial fully native Linux authenticator client for Proton Authenticator sync, using **Rust + GPUI**.
 
 This is not a web wrapper, not a Tauri application, and not a WebView-based desktop shell. The application must be native from the first commit: native Rust application state, native libSQL-backed storage, native Linux keyring integration, native file dialogs, native clipboard integration, and a GPUI interface designed specifically for Linux desktop usage.
 
@@ -47,7 +47,7 @@ The desktop client should feel like a native Rust/Linux application, not a packa
 Recommended structure:
 
 ```text
-proton-authenticator-gpui/
+baryon/
   Cargo.toml
   LICENSE
   README.md
@@ -311,8 +311,8 @@ Linux backend should use Secret Service where available.
 Service names:
 
 ```text
-com.proton.authenticator.gpui.dev
-com.proton.authenticator.gpui
+dev.stalkerg.baryon.dev
+dev.stalkerg.baryon
 ```
 
 Key IDs:

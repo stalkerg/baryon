@@ -2,9 +2,9 @@
 //
 // Derived from proton-sdk-rs2.
 // Copyright © 2026 tirbofish
-// Modified for proton-authenticator-gpui.
+// Modified for Baryon.
 
-//! Minimal native Proton auth/session layer for proton-authenticator-gpui.
+//! Minimal native Proton auth/session layer for Baryon.
 //!
 //! This crate intentionally contains only the authentication/session/account-key
 //! surface required by the native Authenticator sync implementation.

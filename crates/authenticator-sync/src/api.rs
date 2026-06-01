@@ -544,7 +544,7 @@ mod tests {
                 false,
                 PasswordMode::Single,
             ),
-            AppVersionConfiguration::new("proton-authenticator-gpui", 0, 1, 0),
+            AppVersionConfiguration::new("baryon", 0, 1, 0),
             ProtonClientOptions::default(),
         );
 
