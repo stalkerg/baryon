@@ -2283,7 +2283,7 @@ fn proton_sync_panel(
                 ),
         )
         .child(div().text_color(theme.muted_text).child(
-            "Native SRP login through proton-sdk-rs2; no browser, WebView, Tauri, or plaintext token fallback.",
+            "Native SRP login through proton-auth-native; no browser, WebView, Tauri, or plaintext token fallback.",
         ))
         .child(body)
 }

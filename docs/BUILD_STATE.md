@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 ## Current Stage
 
 - Stage: Phase 5 — Proton Sync
-- Status: in progress — transplanting the minimal native Proton auth/session layer into this workspace; local validation and development Flatpak build were green before removing the SDK path dependency, real-account sync validation remains
+- Status: in progress — `proton-auth-native` has replaced the `proton-sdk-rs2` runtime dependency; Cargo metadata, tests, and Flatpak validation are green after dependency removal, real-account sync validation remains
 - Last updated: 2026-06-01
 
 ## Governing Constraints
@@ -114,12 +114,13 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - minimal runtime permissions for Wayland/X11 fallback, DRI, Secret Service, and desktop portals;
   - `docs/RUNNING.md` with `cargo run`, tests, and Flatpak build/run instructions.
 - Chosen Phase 5 native authentication direction:
-  - reuse `../proton-sdk-rs2/crates/proton-sdk-rs2` for SRP, 2FA, data-password/key-salt handling, session resume, and token refresh;
+  - use the in-workspace `crates/proton-auth-native` crate for SRP, 2FA, data-password/key-salt handling, session resume, and token refresh;
+  - `proton-auth-native` is the minimal MIT-derived transplant from donor commit `0c40d52`, with notices preserved and without Drive/PDCLI code;
   - implement GPUI-native username/password and 2FA surfaces;
   - persist Proton `StoredCredentials` only through Linux Secret Service/keyring;
   - do not use browser, WebView, Tauri login, OAuth web flow, manual token entry, or plaintext token fallback.
 - Added Phase 5 Proton session foundation:
-  - path dependency on `../proton-sdk-rs2/crates/proton-sdk-rs2`;
+  - in-workspace dependency on `crates/proton-auth-native`;
   - `authenticator-sync` session module for Secret Service-backed `StoredCredentials`;
   - native SRP login entry point using `ProtonAPISession::begin`;
   - native 2FA completion through `apply_second_factor_code` and `apply_data_password`;
@@ -128,7 +129,7 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - no plaintext credential fallback.
 - Added GPUI-native Proton authentication UI:
   - startup restores saved Proton sessions from Secret Service;
-  - username/password sign-in runs through native SRP via `proton-sdk-rs2`;
+  - username/password sign-in runs through native SRP via `proton-auth-native`;
   - password input is cleared immediately after dispatching sign-in;
   - native 2FA prompt completes login without a browser/WebView/Tauri flow;
   - retryable 2FA failures keep the pending SRP session instead of forcing password re-entry;
@@ -141,7 +142,7 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - entry contents are base64 encoded/decoded with typed helpers;
   - Proton success code validation rejects non-1000 responses.
 - Added native sync crypto and orchestration:
-  - remote Authenticator keys are encrypted/decrypted with Proton user keys through `proton-rpgp` exposed by `proton-sdk-rs2`;
+  - remote Authenticator keys are encrypted/decrypted with Proton user keys through a direct `proton-rpgp` dependency;
   - if no remote Authenticator key exists, sync creates one and uploads it through the native API client;
   - remote entries are decrypted with the `proton-authenticator` core and converted into local sync entries;
   - local entries are encrypted with the selected remote Authenticator key for create/update requests;
@@ -179,7 +180,7 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   rather than an experimental web-wrapper-style project, and documented useful shortcuts.
 - Updated development Flatpak packaging for the native sync direction:
   - runtime network access is now declared because Proton Sync uses the native Rust API client;
-  - sibling path sources now include the full `proton-pass-common` tree and `proton-sdk-rs2`, matching Cargo path dependencies;
+  - sibling path sources include the full `proton-pass-common` tree, matching the remaining Cargo path dependency;
   - `docs/RUNNING.md` documents the required sibling checkout layout and runtime network requirement.
 - Validated the development Flatpak build with `flatpak-builder 1.4.6` after the builder became available:
   - manifest now targets Freedesktop 25.08 so the Rust SDK extension provides a compiler new enough for the locked dependency graph;
@@ -189,21 +190,27 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - `/app/bin/proton-authenticator-gpui` and installed desktop/metainfo assets were smoke-checked inside the Flatpak sandbox;
   - `ldd` inside the Flatpak sandbox reports no missing dynamic libraries.
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
-- Reverted the unintended `proton-sdk-rs2` sibling checkout change (`a66b33e`) and returned that repository to donor commit `0c40d52`; the SDK must not be part of this app's release process.
+- Reverted the unintended `proton-sdk-rs2` sibling checkout change (`a66b33e`) and returned that repository to donor commit `0c40d52`; the SDK is no longer part of this app's release process.
+- Added `THIRD_PARTY_NOTICES.md` and `LICENSES/MIT.txt` for the MIT donor code.
+- Added `crates/proton-auth-native` and replaced `authenticator-sync` imports with it; PGP imports now use direct `proton-rpgp`.
+- Removed the `../proton-sdk-rs2` Cargo path dependency and Flatpak source.
+- Validated the transplant:
+  - `cargo metadata --locked` contains no `proton-sdk-rs2` package or `../proton-sdk-rs2` path;
+  - `cargo test --workspace --locked` passes;
+  - the development Flatpak builds without the `../../../proton-sdk-rs2` source;
+  - sandbox smoke checks confirm the installed binary/assets exist and `ldd` reports no missing dynamic libraries.
 
 ## Test Coverage Snapshot
 
-- 62 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui crates.
+- 73 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, Proton auth UI status mapping, Authenticator API payload/base64/response-code mapping, remote key PGP encryption/decryption, remote entry encrypt/decrypt mapping, synced-delete tombstones, sync summary UI messaging, and restored-session key-unlock detection.
-- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup, and Authenticator reorder API payload shape.
-- Flatpak validation now covers a full development `flatpak-builder --force-clean` release build plus sandbox smoke checks for installed files and dynamic-library resolution.
+- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, and a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency.
+- Flatpak validation now covers a full development `flatpak-builder --force-clean` release build without `proton-sdk-rs2`, plus sandbox smoke checks for installed files and dynamic-library resolution.
 
 ## Next Actions
 
-1. Add MIT third-party notices and a `crates/proton-auth-native` crate for the minimal auth/session/account surface copied from donor commit `0c40d52`.
-2. Replace `proton-sdk-rs2` imports and path dependency with the in-workspace crate, keeping Drive/PDCLI code out.
-3. Re-run `cargo fmt --all`, `cargo test --workspace --locked`, `cargo metadata --locked`, and Flatpak validation without `../../../proton-sdk-rs2`.
-4. Exercise native sync against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
+1. Exercise native sync against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
+2. Improve sync progress reporting if real-account validation shows long-running phases need separate status messages.
 
 ## Open Decisions / Blockers
 

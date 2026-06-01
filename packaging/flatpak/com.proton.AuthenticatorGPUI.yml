@@ -45,18 +45,11 @@ modules:
           - target
           - .flatpak-builder
           - build-dir
-      # The app intentionally reuses Proton's shared Rust authenticator core and SDK through
-      # sibling path dependencies. Keep them as separate sources so the Cargo paths remain DRY
-      # and native.
+      # The app intentionally reuses Proton's shared Rust authenticator core through a sibling
+      # path dependency. Keep it as a separate source so the Cargo path remains DRY and native.
       - type: dir
         path: ../../../proton-pass-common
         dest: proton-pass-common
-        skip:
-          - .git
-          - target
-      - type: dir
-        path: ../../../proton-sdk-rs2
-        dest: proton-sdk-rs2
         skip:
           - .git
           - target

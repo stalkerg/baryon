@@ -33,13 +33,12 @@ The current supported package target is Flatpak. The development manifest is:
 packaging/flatpak/com.proton.AuthenticatorGPUI.yml
 ```
 
-It expects this checkout to live next to `proton-pass-common` and `proton-sdk-rs2`, because the app deliberately reuses the shared Proton Rust authenticator core and native Proton session SDK through sibling path dependencies:
+It expects this checkout to live next to `proton-pass-common`, because the app deliberately reuses the shared Proton Rust authenticator core through a sibling path dependency. The Proton auth/session layer is vendored into this workspace as `crates/proton-auth-native` with MIT notices preserved.
 
 ```text
 proton/
   proton-authenticator-gpui/
   proton-pass-common/
-  proton-sdk-rs2/
 ```
 
 Install the Freedesktop runtime, SDK, and build-tool extensions used by the manifest:
