@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 ## Current Stage
 
 - Stage: Phase 5 — Proton Sync
-- Status: in progress — native SRP/session via `proton-sdk-rs2`; local validation and development Flatpak build are green, real-account sync validation remains
+- Status: in progress — transplanting the minimal native Proton auth/session layer into this workspace; local validation and development Flatpak build were green before removing the SDK path dependency, real-account sync validation remains
 - Last updated: 2026-06-01
 
 ## Governing Constraints
@@ -188,8 +188,8 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
   - AppStream metadata composes successfully with GPL-3.0-only project license metadata and a permissive metadata-file license accepted by AppStream;
   - `/app/bin/proton-authenticator-gpui` and installed desktop/metainfo assets were smoke-checked inside the Flatpak sandbox;
   - `ldd` inside the Flatpak sandbox reports no missing dynamic libraries.
-- Updated `proton-sdk-rs2` sibling checkout so its protobuf build uses `protoc-bin-vendored` instead of relying on a host `protoc` binary; validated with `cargo check -p proton-sdk-rs2 --locked`.
 - Verified with `cargo fmt --all` and `cargo test --workspace`.
+- Reverted the unintended `proton-sdk-rs2` sibling checkout change (`a66b33e`) and returned that repository to donor commit `0c40d52`; the SDK must not be part of this app's release process.
 
 ## Test Coverage Snapshot
 
@@ -200,9 +200,10 @@ This file is the durable execution log for the native GPUI Proton Authenticator 
 
 ## Next Actions
 
-1. Exercise native sync against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
-2. Improve sync progress reporting if real-account validation shows long-running phases need separate status messages.
-3. For release Flatpak packaging, replace development build-time network access with generated Cargo sources and revalidate the offline/reproducible manifest.
+1. Add MIT third-party notices and a `crates/proton-auth-native` crate for the minimal auth/session/account surface copied from donor commit `0c40d52`.
+2. Replace `proton-sdk-rs2` imports and path dependency with the in-workspace crate, keeping Drive/PDCLI code out.
+3. Re-run `cargo fmt --all`, `cargo test --workspace --locked`, `cargo metadata --locked`, and Flatpak validation without `../../../proton-sdk-rs2`.
+4. Exercise native sync against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
 
 ## Open Decisions / Blockers
 
