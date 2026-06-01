@@ -211,6 +211,11 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo test --workspace --locked` passes with 73 tests;
   - `flatpak-builder --force-clean build-dir packaging/flatpak/dev.stalkerg.Baryon.yml` builds successfully;
   - sandbox smoke checks confirm installed files and dynamic-library resolution.
+- Fixed first manual-launch UX issues:
+  - main in-app header now says `Baryon` instead of the old project name;
+  - native text inputs use the dark GPUI theme instead of the unstyled white example-input appearance;
+  - the root view is vertically scrollable so lower panels are reachable in the initial window size;
+  - default manual export filename is now `baryon-export.json`.
 - Validated the transplant:
   - `cargo metadata --locked` contains no `proton-sdk-rs2` package or `../proton-sdk-rs2` path;
   - `cargo test --workspace --locked` passes;

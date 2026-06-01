@@ -7,8 +7,8 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, hsla,
-    point, prelude::*, px, relative, rgb, rgba, size, white,
+    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
+    point, prelude::*, px, relative, rgb, rgba, size,
 };
 use unicode_segmentation::*;
 
@@ -555,7 +555,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if input.content.is_empty() {
-            (input.placeholder.clone(), hsla(0., 0., 0., 0.2))
+            (input.placeholder.clone(), rgb(0x807894).into())
         } else {
             (input.display_text(), style.color)
         };
@@ -680,7 +680,13 @@ impl Element for TextElement {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let border = if self.focus_handle.is_focused(window) {
+            rgb(0x6d4aff)
+        } else {
+            rgb(0x332d46)
+        };
+
         div()
             .flex()
             .key_context("TextInput")
@@ -703,15 +709,21 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .bg(rgb(0xeeeeee))
-            .line_height(px(30.))
-            .text_size(px(24.))
+            .h(px(38.0))
+            .rounded_md()
+            .border_1()
+            .border_color(border)
+            .bg(rgb(0x15131f))
+            .px_3()
+            .py_2()
+            .overflow_hidden()
+            .line_height(px(20.0))
+            .text_size(px(16.0))
+            .text_color(rgb(0xf4f0ff))
             .child(
                 div()
-                    .h(px(30. + 4. * 2.))
+                    .h(px(20.0))
                     .w_full()
-                    .p(px(4.))
-                    .bg(white())
                     .child(TextElement { input: cx.entity() }),
             )
     }

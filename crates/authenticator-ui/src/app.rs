@@ -1181,7 +1181,7 @@ impl RootView {
 
     fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let directory = default_dialog_dir();
-        let receiver = cx.prompt_for_new_path(&directory, Some("Proton Authenticator_export.json"));
+        let receiver = cx.prompt_for_new_path(&directory, Some("baryon-export.json"));
         let view = cx.entity();
         window
             .spawn(cx, async move |cx| {
@@ -1924,6 +1924,7 @@ impl Render for RootView {
 
         div()
             .size_full()
+            .id("root-scroll")
             .key_context("Root")
             .on_action(cx.listener(Self::shortcut_new_entry))
             .on_action(cx.listener(Self::shortcut_focus_search))
@@ -1934,6 +1935,7 @@ impl Render for RootView {
             .text_color(theme.text)
             .flex()
             .flex_col()
+            .overflow_y_scroll()
             .p(px(28.0))
             .gap_4()
             .child(header(theme, self.status_label()))
@@ -1962,11 +1964,11 @@ fn header(theme: Theme, status: SharedString) -> impl IntoElement {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_xl().child("Proton Authenticator"))
+                .child(div().text_xl().child("Baryon"))
                 .child(
                     div()
                         .text_color(theme.muted_text)
-                        .child("Native Linux client powered by Rust + GPUI"),
+                        .child("Unofficial native Linux client for Proton Authenticator sync"),
                 ),
         )
         .child(
