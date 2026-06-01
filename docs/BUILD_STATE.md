@@ -6,8 +6,8 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 
 ## Current Stage
 
-- Stage: Phase 5 — Proton Sync
-- Status: in progress — Baryon rename and `proton-auth-native` transplant are complete; Cargo metadata, tests, and Flatpak validation are green, real-account sync validation remains
+- Stage: Phase 7 — GPUI UI parity with the original Tauri Authenticator app
+- Status: in progress — first GPUI UI parity pass is implemented and validated; next manual launch should compare visual details against the original Tauri app
 - Last updated: 2026-06-02
 
 ## Governing Constraints
@@ -218,8 +218,22 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - default manual export filename is now `baryon-export.json`.
 - Simplified the default manual-test surface:
   - startup now shows a compact codes toolbar and empty state instead of every sync/security/import/backup panel at once;
-  - advanced Proton Sync, security, import/export provider, and backup controls are hidden behind `Settings`;
-  - primary empty-state actions are `Add entry` and `Import`.
+- Started Phase 7 GPUI UI parity work after comparing the original React/Tauri app:
+  - target home screen is Add + Search + sync status + Settings, then a responsive codes grid or empty state;
+  - sync/security/import/export/backups belong in a Settings modal, not the default home surface;
+  - add/edit/delete flows should render as modal overlays;
+  - item cards should prioritize click-to-copy and hide management controls behind compact menus.
+- Implemented the first Phase 7 GPUI UI parity pass:
+  - default window size now matches the original Tauri Linux window baseline (800×600);
+  - home screen now uses an original-style navbar with Add, Search, sync status, and Settings;
+  - removed the separate Baryon header/status shell from the normal ready state;
+  - add/edit, settings, delete confirmation, and local reset now render as modal overlays;
+  - settings groups now contain Security, Device sync, Backups, Appearance, and Manage your data;
+  - item cards now render in a wrapping grid, copy the code on card click, support right-click/overflow item actions, show issuer badge, countdown indicator, next code, search highlighting, hide-code toggle, and plain/boxed digit style.
+- Validated the first Phase 7 GPUI UI parity pass with:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
 - Validated the transplant:
   - `cargo metadata --locked` contains no `proton-sdk-rs2` package or `../proton-sdk-rs2` path;
   - `cargo test --workspace --locked` passes;
@@ -235,8 +249,10 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 
 ## Next Actions
 
-1. Exercise native sync against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
-2. Improve sync progress reporting if real-account validation shows long-running phases need separate status messages.
+1. Manually launch `cargo run` and compare the GPUI home screen, empty state, cards, settings modal, and add/edit modal against the original Tauri app.
+2. Polish any remaining visual parity issues found during manual comparison.
+3. Exercise native sync against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
+4. Improve sync progress reporting if real-account validation shows long-running phases need separate status messages.
 
 ## Open Decisions / Blockers
 

@@ -15,8 +15,8 @@ use authenticator_sync::{
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
     AnyElement, App, Application, Bounds, ClipboardItem, Context, Entity, Focusable, IntoElement,
-    KeyBinding, PathPromptOptions, SharedString, Timer, Window, WindowBounds, WindowOptions,
-    actions, div, prelude::*, px, rgb, size,
+    KeyBinding, MouseButton, PathPromptOptions, SharedString, Timer, Window, WindowBounds,
+    WindowOptions, actions, div, prelude::*, px, rgb, rgba, size,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -45,7 +45,7 @@ pub fn run() {
     Application::new().run(move |cx: &mut App| {
         bind_text_input_keys(cx);
         bind_root_keys(cx);
-        let bounds = Bounds::centered(None, size(px(980.0), px(760.0)), cx);
+        let bounds = Bounds::centered(None, size(px(800.0), px(600.0)), cx);
         let mut runtime = Some(runtime);
         let mut service = Some(service);
         let window = cx
@@ -259,6 +259,21 @@ enum ProtonSecondFactorTaskResult {
     },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DigitStyle {
+    Plain,
+    Boxed,
+}
+
+impl DigitStyle {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Plain => "Plain",
+            Self::Boxed => "Boxed",
+        }
+    }
+}
+
 struct RootView {
     runtime: Runtime,
     service: UiService,
@@ -288,6 +303,9 @@ struct RootView {
     pending_delete: Option<String>,
     pending_reset: bool,
     settings_open: bool,
+    item_menu_open: Option<String>,
+    hide_codes: bool,
+    digit_style: DigitStyle,
 }
 
 impl RootView {
@@ -372,6 +390,9 @@ impl RootView {
             pending_delete: None,
             pending_reset: false,
             settings_open: false,
+            item_menu_open: None,
+            hide_codes: false,
+            digit_style: DigitStyle::Plain,
         };
         this.reload_current_items(startup_notification);
         this
@@ -551,11 +572,14 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.item_menu_open = None;
         self.settings_open = !self.settings_open;
         cx.notify();
     }
 
     fn show_add_form(&mut self, cx: &mut Context<Self>) {
+        self.item_menu_open = None;
+        self.settings_open = false;
         self.add_form = Some(AddForm {
             editing_id: None,
             entry_type: EntryType::Totp,
@@ -624,6 +648,10 @@ impl RootView {
             cx.notify();
             return;
         }
+        if self.item_menu_open.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.settings_open {
             self.settings_open = false;
             cx.notify();
@@ -636,6 +664,37 @@ impl RootView {
             self.reload_current_items("Search cleared".to_string());
             cx.notify();
         }
+    }
+
+    fn toggle_item_menu(&mut self, id: String, cx: &mut Context<Self>) {
+        self.item_menu_open = match self.item_menu_open.as_deref() {
+            Some(open_id) if open_id == id => None,
+            _ => Some(id),
+        };
+        cx.notify();
+    }
+
+    fn toggle_hide_codes(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hide_codes = !self.hide_codes;
+        cx.notify();
+    }
+
+    fn toggle_digit_style(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.digit_style = match self.digit_style {
+            DigitStyle::Plain => DigitStyle::Boxed,
+            DigitStyle::Boxed => DigitStyle::Plain,
+        };
+        cx.notify();
     }
 
     fn open_edit_form(&mut self, id: String, cx: &mut Context<Self>) {
@@ -767,6 +826,7 @@ impl RootView {
     }
 
     fn request_delete(&mut self, id: String, cx: &mut Context<Self>) {
+        self.item_menu_open = None;
         self.pending_delete = Some(id);
         cx.notify();
     }
@@ -1864,25 +1924,50 @@ impl RootView {
         self.state.notification = Some("Code copied to clipboard".to_string());
         cx.notify();
     }
-
-    fn status_label(&self) -> SharedString {
-        match &self.state.status {
-            AppStatus::Launching => "Launching".into(),
-            AppStatus::Locked => "Locked".into(),
-            AppStatus::Ready => "Ready".into(),
-            AppStatus::NeedsFallbackConsent { .. } => "Action required".into(),
-            AppStatus::Syncing => "Syncing".into(),
-            AppStatus::Error(_) => "Error".into(),
-        }
-    }
 }
 
 impl Render for RootView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let reset_panel = self
+        let settings_modal = self.settings_open.then(|| {
+            settings_modal(
+                theme,
+                SettingsModalProps {
+                    proton: ProtonSyncPanelProps {
+                        status: &self.proton_auth_status,
+                        sync_in_progress: self.proton_sync_in_progress,
+                        key_unlock_required: self.proton_key_unlock_required,
+                        username: self.proton_username.clone(),
+                        password: self.proton_password.clone(),
+                        second_factor_code: self.proton_second_factor_code.clone(),
+                        key_password: self.proton_key_password.clone(),
+                    },
+                    lock_password: self.lock_password.clone(),
+                    lock_password_confirmation: self.lock_password_confirmation.clone(),
+                    import_provider: self.import_provider,
+                    import_password: self.import_password.clone(),
+                    export_password: self.export_password.clone(),
+                    backup_password: self.backup_password.clone(),
+                    backup_directory: self.backup_directory.clone(),
+                    hide_codes: self.hide_codes,
+                    digit_style: self.digit_style,
+                },
+                cx,
+            )
+            .into_any_element()
+        });
+        let add_modal = self
+            .add_form
+            .as_ref()
+            .map(|form| add_form_modal(theme, form, cx).into_any_element());
+        let delete_modal = self
+            .pending_delete
+            .as_ref()
+            .map(|id| delete_confirmation_modal(theme, id.clone(), cx).into_any_element());
+        let reset_modal = self
             .pending_reset
-            .then(|| reset_confirmation(theme, cx).into_any_element());
+            .then(|| reset_confirmation_modal(theme, cx).into_any_element());
+
         let content: AnyElement = match &self.state.status {
             AppStatus::NeedsFallbackConsent { reason } => {
                 fallback_consent(theme, reason.clone(), cx).into_any_element()
@@ -1915,25 +2000,11 @@ impl Render for RootView {
                 MainContentProps {
                     state: &self.state,
                     search_input: self.search_input.clone(),
-                    proton: ProtonSyncPanelProps {
-                        status: &self.proton_auth_status,
-                        sync_in_progress: self.proton_sync_in_progress,
-                        key_unlock_required: self.proton_key_unlock_required,
-                        username: self.proton_username.clone(),
-                        password: self.proton_password.clone(),
-                        second_factor_code: self.proton_second_factor_code.clone(),
-                        key_password: self.proton_key_password.clone(),
-                    },
-                    lock_password: self.lock_password.clone(),
-                    lock_password_confirmation: self.lock_password_confirmation.clone(),
-                    import_provider: self.import_provider,
-                    import_password: self.import_password.clone(),
-                    export_password: self.export_password.clone(),
-                    backup_password: self.backup_password.clone(),
-                    backup_directory: self.backup_directory.clone(),
-                    add_form: self.add_form.as_ref(),
-                    pending_delete: self.pending_delete.as_ref(),
-                    settings_open: self.settings_open,
+                    proton_status: &self.proton_auth_status,
+                    sync_in_progress: self.proton_sync_in_progress,
+                    item_menu_open: self.item_menu_open.as_ref(),
+                    hide_codes: self.hide_codes,
+                    digit_style: self.digit_style,
                 },
                 cx,
             )
@@ -1942,7 +2013,8 @@ impl Render for RootView {
 
         div()
             .size_full()
-            .id("root-scroll")
+            .relative()
+            .id("root")
             .key_context("Root")
             .on_action(cx.listener(Self::shortcut_new_entry))
             .on_action(cx.listener(Self::shortcut_focus_search))
@@ -1954,56 +2026,38 @@ impl Render for RootView {
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            .p(px(28.0))
-            .gap_4()
-            .child(header(theme, self.status_label()))
+            .p(px(24.0))
+            .gap_3()
             .child(content)
-            .children(reset_panel)
             .children(self.state.notification.iter().map(|message| {
                 div()
                     .rounded_md()
                     .bg(rgb(0x251f3d))
                     .border_1()
                     .border_color(theme.accent)
-                    .p(px(12.0))
+                    .px_3()
+                    .py_2()
                     .text_color(theme.text)
                     .child(message.clone())
             }))
+            .children(settings_modal)
+            .children(add_modal)
+            .children(delete_modal)
+            .children(reset_modal)
     }
-}
-
-fn header(theme: Theme, status: SharedString) -> impl IntoElement {
-    div()
-        .flex()
-        .justify_between()
-        .items_center()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_xl().child("Baryon"))
-                .child(
-                    div()
-                        .text_color(theme.muted_text)
-                        .child("Unofficial native Linux client for Proton Authenticator sync"),
-                ),
-        )
-        .child(
-            div()
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .bg(theme.panel)
-                .border_1()
-                .border_color(theme.border)
-                .child(status),
-        )
 }
 
 struct MainContentProps<'a> {
     state: &'a AuthenticatorAppState,
     search_input: Entity<TextInput>,
+    proton_status: &'a ProtonAuthStatus,
+    sync_in_progress: bool,
+    item_menu_open: Option<&'a String>,
+    hide_codes: bool,
+    digit_style: DigitStyle,
+}
+
+struct SettingsModalProps<'a> {
     proton: ProtonSyncPanelProps<'a>,
     lock_password: Entity<TextInput>,
     lock_password_confirmation: Entity<TextInput>,
@@ -2012,9 +2066,8 @@ struct MainContentProps<'a> {
     export_password: Entity<TextInput>,
     backup_password: Entity<TextInput>,
     backup_directory: Option<PathBuf>,
-    add_form: Option<&'a AddForm>,
-    pending_delete: Option<&'a String>,
-    settings_open: bool,
+    hide_codes: bool,
+    digit_style: DigitStyle,
 }
 
 struct ProtonSyncPanelProps<'a> {
@@ -2033,166 +2086,391 @@ fn main_content(
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let has_items = !props.state.items.is_empty();
+    let search_active = !props.state.search_query.is_empty();
     let cards = props
         .state
         .items
         .iter()
-        .map(|item| item_card(item, theme, cx).into_any_element())
+        .map(|item| {
+            let menu_open = props.item_menu_open.is_some_and(|id| id == &item.id);
+            item_card(
+                item,
+                theme,
+                props.hide_codes,
+                props.digit_style,
+                menu_open,
+                &props.state.search_query,
+                cx,
+            )
+            .into_any_element()
+        })
         .collect::<Vec<_>>();
-    let add_panel = props
-        .add_form
-        .map(|form| add_form_panel(theme, form, cx).into_any_element());
-    let delete_panel = props
-        .pending_delete
-        .map(|id| delete_confirmation(theme, id.clone(), cx).into_any_element());
-    let search_summary = if props.state.search_query.is_empty() {
-        format!("{} entries", props.state.items.len())
-    } else {
-        format!("Filtered by: {}", props.state.search_query)
-    };
-    let search_row = (has_items || !props.state.search_query.is_empty()).then(|| {
-        div()
-            .flex()
-            .gap_2()
-            .items_center()
-            .child(div().w(px(360.0)).child(props.search_input.clone()))
-            .child(primary_button(
-                "Search",
-                cx.listener(RootView::apply_search),
-            ))
-            .child(secondary_button(
-                "Clear",
-                cx.listener(RootView::clear_search),
-            ))
-            .child(div().text_color(theme.muted_text).child(search_summary))
-    });
-    let settings_panel = props.settings_open.then(|| {
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(proton_sync_panel(
-                theme,
-                ProtonSyncPanelProps {
-                    status: props.proton.status,
-                    sync_in_progress: props.proton.sync_in_progress,
-                    key_unlock_required: props.proton.key_unlock_required,
-                    username: props.proton.username.clone(),
-                    password: props.proton.password.clone(),
-                    second_factor_code: props.proton.second_factor_code.clone(),
-                    key_password: props.proton.key_password.clone(),
-                },
-                cx,
-            ))
-            .child(security_panel(
-                theme,
-                props.lock_password.clone(),
-                props.lock_password_confirmation.clone(),
-                cx,
-            ))
-            .child(import_export_panel(
-                theme,
-                props.import_provider,
-                props.import_password.clone(),
-                props.export_password.clone(),
-                cx,
-            ))
-            .child(backup_panel(
-                theme,
-                props.backup_password.clone(),
-                props.backup_directory.clone(),
-                cx,
-            ))
-    });
+    let nav_status = nav_sync_status(props.proton_status, props.sync_in_progress);
 
     div()
+        .size_full()
         .flex()
         .flex_col()
-        .gap_4()
+        .gap_3()
         .child(
             div()
-                .rounded_md()
-                .bg(theme.panel)
-                .border_1()
-                .border_color(theme.border)
-                .p(px(12.0))
                 .flex()
-                .flex_col()
+                .items_center()
                 .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .items_center()
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .items_center()
-                                .child(div().text_xl().child("Codes"))
-                                .child(
-                                    div()
-                                        .text_color(theme.muted_text)
-                                        .child(format!("{} total", props.state.items.len())),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(primary_button("Add", cx.listener(RootView::open_add_form)))
-                                .child(secondary_button(
-                                    "Import",
-                                    cx.listener(RootView::choose_import_file),
-                                ))
-                                .child(secondary_button(
-                                    "Export",
-                                    cx.listener(RootView::choose_export_path),
-                                ))
-                                .child(secondary_button(
-                                    "Settings",
-                                    cx.listener(RootView::toggle_settings),
-                                )),
-                        ),
+                .h(px(48.0))
+                .child(primary_button("Add", cx.listener(RootView::open_add_form)))
+                .child(div().flex_1().child(props.search_input.clone()))
+                .child(secondary_button(
+                    "Search",
+                    cx.listener(RootView::apply_search),
+                ))
+                .children(
+                    search_active
+                        .then(|| secondary_button("Clear", cx.listener(RootView::clear_search))),
                 )
-                .children(search_row),
+                .children(nav_status.map(|status| {
+                    div()
+                        .text_color(theme.muted_text)
+                        .text_size(px(13.0))
+                        .child(status)
+                }))
+                .child(secondary_button(
+                    "⚙",
+                    cx.listener(RootView::toggle_settings),
+                )),
         )
-        .children(settings_panel)
-        .children(add_panel)
-        .children(delete_panel)
-        .when(!has_items, |this| this.child(empty_state_panel(theme, cx)))
-        .children(cards)
+        .when(!has_items, |this| {
+            this.child(empty_state_panel(theme, search_active, cx))
+        })
+        .when(has_items, |this| {
+            this.child(div().flex().flex_wrap().gap_3().children(cards))
+        })
 }
 
-fn empty_state_panel(theme: Theme, cx: &mut Context<RootView>) -> impl IntoElement {
+fn nav_sync_status(status: &ProtonAuthStatus, sync_in_progress: bool) -> Option<String> {
+    if sync_in_progress {
+        return Some("Syncing…".to_string());
+    }
+
+    match status {
+        ProtonAuthStatus::Authenticated { .. } => Some("Connected".to_string()),
+        ProtonAuthStatus::AwaitingSecondFactor { .. } => Some("2FA required".to_string()),
+        ProtonAuthStatus::Error { .. } => Some("Sync error".to_string()),
+        ProtonAuthStatus::Busy { message } => Some(message.clone()),
+        ProtonAuthStatus::SignedOut => None,
+    }
+}
+
+fn empty_state_panel(
+    theme: Theme,
+    search_active: bool,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let title = if search_active {
+        "No entries matching your search"
+    } else {
+        "No codes yet"
+    };
+    let message = if search_active {
+        "Try a different issuer or account name."
+    } else {
+        "Create a code or import an existing authenticator export."
+    };
+
+    div().flex_1().flex().items_center().justify_center().child(
+        div()
+            .w(px(360.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_3()
+            .text_color(theme.text)
+            .child(
+                div()
+                    .w(px(64.0))
+                    .h(px(64.0))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.panel)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(30.0))
+                    .child("＋"),
+            )
+            .child(div().text_xl().child(title))
+            .child(div().text_color(theme.muted_text).child(message))
+            .when(!search_active, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(primary_button(
+                            "Create new code",
+                            cx.listener(RootView::open_add_form),
+                        ))
+                        .child(secondary_button(
+                            "Import",
+                            cx.listener(RootView::choose_import_file),
+                        )),
+                )
+            }),
+    )
+}
+
+fn modal_overlay(theme: Theme, panel: AnyElement) -> impl IntoElement {
     div()
+        .id("modal-overlay")
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .bg(rgba(0x09070fcc))
+        .flex()
+        .items_start()
+        .justify_center()
+        .p(px(24.0))
+        .overflow_y_scroll()
+        .child(panel)
+        .text_color(theme.text)
+}
+
+fn modal_panel(
+    theme: Theme,
+    width: gpui::Pixels,
+    title: &'static str,
+    body: AnyElement,
+    close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .w(width)
         .rounded_md()
         .bg(theme.panel)
         .border_1()
         .border_color(theme.border)
-        .p(px(18.0))
         .flex()
         .flex_col()
-        .gap_3()
-        .child(div().text_xl().child("No codes"))
-        .child(
-            div()
-                .text_color(theme.muted_text)
-                .child("Add a TOTP/Steam entry or import an existing authenticator export."),
-        )
         .child(
             div()
                 .flex()
-                .gap_2()
-                .child(primary_button(
-                    "Add entry",
-                    cx.listener(RootView::open_add_form),
-                ))
-                .child(secondary_button(
-                    "Import",
-                    cx.listener(RootView::choose_import_file),
-                )),
+                .justify_between()
+                .items_center()
+                .border_b_1()
+                .border_color(theme.border)
+                .px_4()
+                .py_3()
+                .child(div().text_xl().child(title))
+                .child(secondary_button("×", close)),
         )
+        .child(body)
+        .into_any_element()
+}
+
+fn settings_modal(
+    theme: Theme,
+    props: SettingsModalProps<'_>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let hide_label = if props.hide_codes {
+        "Show codes"
+    } else {
+        "Hide codes"
+    };
+    let digit_detail = format!("Current: {}", props.digit_style.label());
+    let backup_directory = props
+        .backup_directory
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "No backup folder selected".to_string());
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap_5()
+        .p(px(18.0))
+        .child(settings_section(
+            theme,
+            "Security",
+            vec![
+                settings_row(
+                    theme,
+                    "Hide codes",
+                    "Mask current and next one-time codes on cards.".to_string(),
+                    secondary_button(hide_label, cx.listener(RootView::toggle_hide_codes))
+                        .into_any_element(),
+                )
+                .into_any_element(),
+                security_panel(
+                    theme,
+                    props.lock_password.clone(),
+                    props.lock_password_confirmation.clone(),
+                    cx,
+                )
+                .into_any_element(),
+            ],
+        ))
+        .child(settings_section(
+            theme,
+            "Device sync",
+            vec![proton_sync_panel(theme, props.proton, cx).into_any_element()],
+        ))
+        .child(settings_section(
+            theme,
+            "Backups",
+            vec![
+                settings_row(
+                    theme,
+                    "Backup folder",
+                    backup_directory,
+                    secondary_button(
+                        "Choose folder",
+                        cx.listener(RootView::choose_backup_directory),
+                    )
+                    .into_any_element(),
+                )
+                .into_any_element(),
+                backup_panel(
+                    theme,
+                    props.backup_password.clone(),
+                    props.backup_directory.clone(),
+                    cx,
+                )
+                .into_any_element(),
+            ],
+        ))
+        .child(settings_section(
+            theme,
+            "Appearance",
+            vec![
+                settings_row(
+                    theme,
+                    "Digit style",
+                    digit_detail,
+                    secondary_button("Toggle style", cx.listener(RootView::toggle_digit_style))
+                        .into_any_element(),
+                )
+                .into_any_element(),
+            ],
+        ))
+        .child(settings_section(
+            theme,
+            "Manage your data",
+            vec![
+                import_export_panel(
+                    theme,
+                    props.import_provider,
+                    props.import_password.clone(),
+                    props.export_password.clone(),
+                    cx,
+                )
+                .into_any_element(),
+            ],
+        ))
+        .into_any_element();
+
+    modal_overlay(
+        theme,
+        modal_panel(
+            theme,
+            px(680.0),
+            "Settings",
+            body,
+            cx.listener(RootView::toggle_settings),
+        ),
+    )
+}
+
+fn add_form_modal(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {
+    modal_overlay(
+        theme,
+        modal_panel(
+            theme,
+            px(520.0),
+            if form.editing_id.is_some() {
+                "Edit code"
+            } else {
+                "Add code"
+            },
+            add_form_panel(theme, form, cx).into_any_element(),
+            cx.listener(RootView::cancel_add_form),
+        ),
+    )
+}
+
+fn delete_confirmation_modal(
+    theme: Theme,
+    id: String,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    modal_overlay(
+        theme,
+        modal_panel(
+            theme,
+            px(460.0),
+            "Delete code",
+            delete_confirmation(theme, id, cx).into_any_element(),
+            cx.listener(RootView::cancel_delete),
+        ),
+    )
+}
+
+fn reset_confirmation_modal(theme: Theme, cx: &mut Context<RootView>) -> impl IntoElement {
+    modal_overlay(
+        theme,
+        modal_panel(
+            theme,
+            px(520.0),
+            "Reset local data",
+            reset_confirmation(theme, cx).into_any_element(),
+            cx.listener(RootView::cancel_local_reset),
+        ),
+    )
+}
+
+fn settings_section(theme: Theme, title: &'static str, rows: Vec<AnyElement>) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(div().text_size(px(15.0)).child(title))
+        .child(
+            div()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .flex()
+                .flex_col()
+                .children(rows),
+        )
+}
+
+fn settings_row(
+    theme: Theme,
+    label: &'static str,
+    detail: String,
+    control: AnyElement,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .justify_between()
+        .items_center()
+        .gap_4()
+        .px_3()
+        .py_3()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div().flex().flex_col().gap_1().child(label).child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(theme.muted_text)
+                    .child(detail),
+            ),
+        )
+        .child(control)
 }
 
 fn unlock_panel(
@@ -2305,7 +2583,7 @@ fn proton_sync_panel(
             .children(props.key_unlock_required.then(|| {
                 div()
                     .rounded_md()
-                    .bg(theme.background)
+                    .bg(theme.panel)
                     .border_1()
                     .border_color(theme.accent)
                     .p(px(12.0))
@@ -2320,7 +2598,7 @@ fn proton_sync_panel(
                             .flex()
                             .gap_2()
                             .items_center()
-                            .child(div().w(px(300.0)).child(labeled_input(
+                            .child(div().flex_1().child(labeled_input(
                                 theme,
                                 "Proton password",
                                 props.key_password.clone(),
@@ -2352,11 +2630,8 @@ fn proton_sync_panel(
     };
 
     div()
-        .rounded_md()
-        .bg(theme.panel)
-        .border_1()
-        .border_color(theme.border)
-        .p(px(14.0))
+        .px_3()
+        .py_3()
         .flex()
         .flex_col()
         .gap_3()
@@ -2365,22 +2640,20 @@ fn proton_sync_panel(
                 .flex()
                 .justify_between()
                 .items_center()
-                .child(div().text_xl().child("Proton Sync"))
+                .child("Sync between devices")
                 .child(
                     div()
-                        .px_3()
+                        .px_2()
                         .py_1()
                         .rounded_md()
-                        .bg(theme.background)
+                        .bg(theme.panel)
                         .border_1()
                         .border_color(theme.border)
+                        .text_size(px(12.0))
                         .text_color(theme.muted_text)
                         .child(props.status.badge_label()),
                 ),
         )
-        .child(div().text_color(theme.muted_text).child(
-            "Native SRP login through proton-auth-native; no browser, WebView, Tauri, or plaintext token fallback.",
-        ))
         .child(body)
 }
 
@@ -2431,19 +2704,28 @@ fn security_panel(
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
-        .rounded_md()
-        .bg(theme.panel)
-        .border_1()
-        .border_color(theme.border)
-        .p(px(14.0))
+        .px_3()
+        .py_3()
         .flex()
         .flex_col()
         .gap_3()
-        .child(div().text_xl().child("Security"))
         .child(
             div()
-                .text_color(theme.muted_text)
-                .child("Password lock rotates encrypted local storage to a password-derived key."),
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div().flex().flex_col().gap_1().child("App lock").child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(theme.muted_text)
+                            .child("Protect local encrypted storage with a password."),
+                    ),
+                )
+                .child(danger_button(
+                    "Reset local data",
+                    cx.listener(RootView::request_local_reset),
+                )),
         )
         .child(
             div()
@@ -2451,21 +2733,17 @@ fn security_panel(
                 .gap_2()
                 .child(
                     div()
-                        .w(px(300.0))
+                        .flex_1()
                         .child(labeled_input(theme, "New password", password)),
                 )
-                .child(div().w(px(300.0)).child(labeled_input(
-                    theme,
-                    "Confirm password",
-                    confirmation,
-                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(labeled_input(theme, "Confirm password", confirmation)),
+                )
                 .child(primary_button(
                     "Set password lock",
                     cx.listener(RootView::enable_password_lock),
-                ))
-                .child(danger_button(
-                    "Reset local data",
-                    cx.listener(RootView::request_local_reset),
                 )),
         )
 }
@@ -2478,28 +2756,35 @@ fn import_export_panel(
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
-        .rounded_md()
-        .bg(theme.panel)
-        .border_1()
-        .border_color(theme.border)
-        .p(px(14.0))
+        .px_3()
+        .py_3()
         .flex()
         .flex_col()
         .gap_3()
-        .child(div().text_xl().child("Import / export"))
-        .child(div().text_color(theme.muted_text).child(
-            "Uses native Linux file portals through GPUI and Proton-compatible Rust import/export.",
-        ))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div().flex().flex_col().gap_1().child("Import").child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(theme.muted_text)
+                            .child(import_provider_label(import_provider)),
+                    ),
+                )
+                .child(secondary_button(
+                    "Change type",
+                    cx.listener(RootView::cycle_import_provider),
+                )),
+        )
         .child(
             div()
                 .flex()
                 .gap_2()
                 .items_center()
-                .child(secondary_button(
-                    import_provider_label(import_provider),
-                    cx.listener(RootView::cycle_import_provider),
-                ))
-                .child(div().w(px(300.0)).child(labeled_input(
+                .child(div().flex_1().child(labeled_input(
                     theme,
                     "Import password if needed",
                     import_password,
@@ -2509,21 +2794,23 @@ fn import_export_panel(
                     cx.listener(RootView::choose_import_file),
                 )),
         )
+        .child(div().h(px(1.0)).bg(theme.border))
         .child(
             div()
                 .flex()
-                .gap_2()
+                .justify_between()
                 .items_center()
-                .child(div().w(px(300.0)).child(labeled_input(
-                    theme,
-                    "Optional export password",
-                    export_password,
-                )))
+                .child("Export")
                 .child(primary_button(
-                    "Export Proton JSON",
+                    "Export",
                     cx.listener(RootView::choose_export_path),
                 )),
         )
+        .child(labeled_input(
+            theme,
+            "Optional export password",
+            export_password,
+        ))
 }
 
 fn backup_panel(
@@ -2537,42 +2824,39 @@ fn backup_panel(
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "No backup directory selected".to_string());
     div()
-        .rounded_md()
-        .bg(theme.panel)
-        .border_1()
-        .border_color(theme.border)
-        .p(px(14.0))
+        .px_3()
+        .py_3()
         .flex()
         .flex_col()
         .gap_3()
-        .child(div().text_xl().child("Encrypted backups"))
-        .child(div().text_color(theme.muted_text).child(
-            "Configured backups are encrypted, stored only in a user-selected home directory folder, and pruned to the latest five daily files.",
-        ))
-        .child(div().text_color(theme.muted_text).child(directory_label))
         .child(
             div()
                 .flex()
-                .gap_2()
+                .justify_between()
                 .items_center()
-                .child(secondary_button(
-                    "Choose folder",
-                    cx.listener(RootView::choose_backup_directory),
-                ))
-                .child(div().w(px(300.0)).child(labeled_input(
-                    theme,
-                    "Backup password",
-                    backup_password,
-                )))
-                .child(primary_button(
-                    "Enable automatic backups",
-                    cx.listener(RootView::configure_automatic_backup),
-                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child("Automatic backups")
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(theme.muted_text)
+                                .child(directory_label),
+                        ),
+                )
                 .child(secondary_button(
                     "Back up now",
                     cx.listener(RootView::run_backup_now),
                 )),
         )
+        .child(labeled_input(theme, "Backup password", backup_password))
+        .child(div().flex().gap_2().child(primary_button(
+            "Enable automatic backups",
+            cx.listener(RootView::configure_automatic_backup),
+        )))
 }
 
 fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {
@@ -2580,26 +2864,16 @@ fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
         EntryType::Totp => "Type: TOTP",
         EntryType::Steam => "Type: Steam",
     };
-    let title = if form.editing_id.is_some() {
-        "Edit authenticator entry"
-    } else {
-        "Add authenticator entry"
-    };
     let save_label = if form.editing_id.is_some() {
         "Save changes"
     } else {
         "Save entry"
     };
     div()
-        .rounded_md()
-        .bg(theme.panel)
-        .border_1()
-        .border_color(theme.accent)
         .p(px(18.0))
         .flex()
         .flex_col()
         .gap_3()
-        .child(div().text_xl().child(title))
         .child(div().flex().gap_2().child(secondary_button(
             type_label,
             cx.listener(RootView::toggle_add_entry_type),
@@ -2616,14 +2890,15 @@ fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
         .child(
             div()
                 .flex()
+                .justify_end()
                 .gap_2()
-                .child(primary_button(
-                    save_label,
-                    cx.listener(RootView::submit_add_form),
-                ))
                 .child(secondary_button(
                     "Cancel",
                     cx.listener(RootView::cancel_add_form),
+                ))
+                .child(primary_button(
+                    save_label,
+                    cx.listener(RootView::submit_add_form),
                 )),
         )
 }
@@ -2637,44 +2912,36 @@ fn labeled_input(theme: Theme, label: &str, input: Entity<TextInput>) -> impl In
         .child(input)
 }
 
-fn delete_confirmation(theme: Theme, id: String, cx: &mut Context<RootView>) -> impl IntoElement {
+fn delete_confirmation(_theme: Theme, id: String, cx: &mut Context<RootView>) -> impl IntoElement {
     let confirm_id = id.clone();
     div()
-        .rounded_md()
-        .bg(theme.panel)
-        .border_1()
-        .border_color(theme.danger)
-        .p(px(16.0))
+        .p(px(18.0))
         .flex()
-        .justify_between()
-        .items_center()
-        .child("Delete this entry? This removes it from local encrypted storage.")
+        .flex_col()
+        .gap_4()
+        .child("Once deleted, this code cannot be recovered from local storage.")
         .child(
             div()
                 .flex()
+                .justify_end()
                 .gap_2()
-                .child(danger_button(
-                    "Confirm delete",
-                    cx.listener(move |this, _, _, cx| this.confirm_delete(confirm_id.clone(), cx)),
-                ))
                 .child(secondary_button(
                     "Cancel",
                     cx.listener(RootView::cancel_delete),
+                ))
+                .child(danger_button(
+                    "Confirm",
+                    cx.listener(move |this, _, _, cx| this.confirm_delete(confirm_id.clone(), cx)),
                 )),
         )
 }
 
 fn reset_confirmation(theme: Theme, cx: &mut Context<RootView>) -> impl IntoElement {
     div()
-        .rounded_md()
-        .bg(theme.panel)
-        .border_1()
-        .border_color(theme.danger)
-        .p(px(16.0))
+        .p(px(18.0))
         .flex()
         .flex_col()
-        .gap_3()
-        .child(div().text_xl().child("Reset local app data?"))
+        .gap_4()
         .child("This permanently removes local authenticator entries, storage keys, settings, and backup state from this device.")
         .child(
             div()
@@ -2684,14 +2951,15 @@ fn reset_confirmation(theme: Theme, cx: &mut Context<RootView>) -> impl IntoElem
         .child(
             div()
                 .flex()
+                .justify_end()
                 .gap_2()
-                .child(danger_button(
-                    "Confirm reset",
-                    cx.listener(RootView::confirm_local_reset),
-                ))
                 .child(secondary_button(
                     "Cancel",
                     cx.listener(RootView::cancel_local_reset),
+                ))
+                .child(danger_button(
+                    "Confirm reset",
+                    cx.listener(RootView::confirm_local_reset),
                 )),
         )
 }
@@ -2729,131 +2997,343 @@ fn status_panel(theme: Theme, title: &str, message: String) -> impl IntoElement 
 fn item_card(
     item: &AuthenticatorItemViewModel,
     theme: Theme,
+    hide_codes: bool,
+    digit_style: DigitStyle,
+    menu_open: bool,
+    search_query: &str,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
-    let code_to_copy = item.current_code.clone();
-    let edit_id = item.id.clone();
-    let move_up_id = item.id.clone();
-    let move_down_id = item.id.clone();
-    let delete_id = item.id.clone();
+    let copy_code = item.current_code.clone();
+    let menu_id = item.id.clone();
+    let right_click_id = item.id.clone();
     let countdown_ratio = if item.period == 0 {
         0.0
     } else {
         item.remaining_seconds as f32 / item.period as f32
     };
-    let countdown_width = px(96.0 * countdown_ratio.clamp(0.0, 1.0));
+    let countdown_height = px(42.0 * countdown_ratio.clamp(0.0, 1.0));
+
     div()
+        .id(SharedString::from(format!("item-{}", item.id)))
+        .relative()
+        .w(px(292.0))
+        .h(px(130.0))
         .rounded_md()
         .bg(theme.panel)
         .border_1()
         .border_color(theme.border)
-        .p(px(18.0))
+        .p(px(12.0))
         .flex()
         .flex_col()
-        .gap_3()
+        .gap_2()
+        .cursor_pointer()
         .hover(move |style| style.bg(theme.panel_hover))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(copy_code.clone()));
+            this.copied_code(cx);
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, _, cx| {
+                this.toggle_item_menu(right_click_id.clone(), cx);
+            }),
+        )
         .child(
             div()
                 .flex()
-                .justify_between()
                 .items_center()
+                .gap_2()
+                .child(issuer_badge(theme, &item.issuer))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
-                        .items_center()
-                        .gap_3()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_ellipsis().child(highlighted_text(
+                            &item.issuer,
+                            search_query,
+                            theme,
+                        )))
                         .child(
                             div()
-                                .w(px(44.0))
-                                .h(px(44.0))
-                                .rounded_full()
-                                .bg(theme.accent)
-                                .text_color(rgb(0xffffff))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(issuer_initials(&item.issuer)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(div().text_xl().child(item.issuer.clone()))
-                                .child(div().text_color(theme.muted_text).child(item.name.clone())),
+                                .text_size(px(13.0))
+                                .text_color(theme.muted_text)
+                                .text_ellipsis()
+                                .child(highlighted_text(&item.name, search_query, theme)),
                         ),
                 )
+                .child(countdown_donut(
+                    theme,
+                    item.remaining_seconds.into(),
+                    countdown_height,
+                ))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("menu-{}", item.id)))
+                        .w(px(26.0))
+                        .h(px(26.0))
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme.muted_text)
+                        .hover(move |style| style.bg(theme.background))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_item_menu(menu_id.clone(), cx);
+                        }))
+                        .child("⋯"),
+                ),
+        )
+        .child(div().h(px(1.0)).bg(theme.border))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(div().text_size(px(36.0)).child(code_display(
+                    &item.current_code,
+                    hide_codes,
+                    digit_style,
+                    theme,
+                    true,
+                )))
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap_1()
                         .items_end()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.accent)
-                        .px_3()
-                        .py_1()
-                        .child(format!("{}s", item.remaining_seconds))
+                        .gap_1()
                         .child(
                             div()
-                                .w(px(96.0))
-                                .h(px(5.0))
-                                .rounded_full()
-                                .bg(theme.border)
-                                .child(
-                                    div()
-                                        .w(countdown_width)
-                                        .h(px(5.0))
-                                        .rounded_full()
-                                        .bg(theme.accent),
-                                ),
-                        ),
+                                .text_size(px(12.0))
+                                .text_color(theme.muted_text)
+                                .child("Next"),
+                        )
+                        .child(div().text_size(px(16.0)).child(code_display(
+                            &item.next_code,
+                            hide_codes,
+                            DigitStyle::Plain,
+                            theme,
+                            false,
+                        ))),
                 ),
         )
+        .children(menu_open.then(|| item_action_menu(item, theme, cx)))
+}
+
+fn issuer_badge(theme: Theme, issuer: &str) -> impl IntoElement {
+    div()
+        .w(px(34.0))
+        .h(px(34.0))
+        .rounded_md()
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.border)
+        .text_color(theme.text)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(issuer_initials(issuer))
+}
+
+fn countdown_donut(
+    theme: Theme,
+    remaining_seconds: u64,
+    fill_height: gpui::Pixels,
+) -> impl IntoElement {
+    div()
+        .relative()
+        .w(px(18.0))
+        .h(px(42.0))
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .flex()
+        .items_end()
+        .child(div().w_full().h(fill_height).rounded_md().bg(theme.accent))
         .child(
             div()
-                .flex()
-                .items_end()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .id(SharedString::from(format!("copy-{}", item.id)))
-                        .text_size(px(42.0))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(code_to_copy.clone()));
-                            this.copied_code(cx);
-                        }))
-                        .child(item.current_code.clone()),
-                )
-                .child(
-                    div()
-                        .text_color(theme.muted_text)
-                        .child(format!("next {}", item.next_code)),
-                )
-                .child(secondary_button(
-                    "Edit",
-                    cx.listener(move |this, _, _, cx| this.open_edit_form(edit_id.clone(), cx)),
-                ))
-                .child(secondary_button(
-                    "Move up",
-                    cx.listener(move |this, _, window, cx| {
-                        this.move_item(move_up_id.clone(), MoveDirection::Up, window, cx)
-                    }),
-                ))
-                .child(secondary_button(
-                    "Move down",
-                    cx.listener(move |this, _, window, cx| {
-                        this.move_item(move_down_id.clone(), MoveDirection::Down, window, cx)
-                    }),
-                ))
-                .child(danger_button(
-                    "Delete",
-                    cx.listener(move |this, _, _, cx| this.request_delete(delete_id.clone(), cx)),
-                )),
+                .absolute()
+                .text_size(px(10.0))
+                .text_color(theme.text)
+                .child(format!("{remaining_seconds}")),
         )
+}
+
+fn item_action_menu(
+    item: &AuthenticatorItemViewModel,
+    theme: Theme,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let edit_id = item.id.clone();
+    let move_up_id = item.id.clone();
+    let move_down_id = item.id.clone();
+    let delete_id = item.id.clone();
+
+    div()
+        .absolute()
+        .right_0()
+        .top_0()
+        .mt(px(38.0))
+        .w(px(136.0))
+        .rounded_md()
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.border)
+        .p(px(4.0))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(menu_item(
+            "Edit",
+            theme,
+            cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.item_menu_open = None;
+                this.open_edit_form(edit_id.clone(), cx);
+            }),
+        ))
+        .child(menu_item(
+            "Move up",
+            theme,
+            cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.item_menu_open = None;
+                this.move_item(move_up_id.clone(), MoveDirection::Up, window, cx);
+            }),
+        ))
+        .child(menu_item(
+            "Move down",
+            theme,
+            cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.item_menu_open = None;
+                this.move_item(move_down_id.clone(), MoveDirection::Down, window, cx);
+            }),
+        ))
+        .child(menu_item(
+            "Delete",
+            theme,
+            cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.request_delete(delete_id.clone(), cx);
+            }),
+        ))
+}
+
+fn menu_item(
+    label: &'static str,
+    theme: Theme,
+    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("menu-item-{label}")))
+        .rounded_md()
+        .px_2()
+        .py_1()
+        .text_color(theme.text)
+        .hover(move |style| style.bg(theme.panel_hover))
+        .on_click(listener)
+        .child(label)
+}
+
+fn code_display(
+    code: &str,
+    hide_codes: bool,
+    digit_style: DigitStyle,
+    theme: Theme,
+    large: bool,
+) -> AnyElement {
+    match digit_style {
+        DigitStyle::Plain => div()
+            .text_color(theme.text)
+            .child(format_code(code, hide_codes))
+            .into_any_element(),
+        DigitStyle::Boxed => {
+            let compact = compact_code(code, hide_codes);
+            div()
+                .flex()
+                .gap_1()
+                .children(compact.chars().map(|ch| {
+                    div()
+                        .min_w(if large { px(28.0) } else { px(14.0) })
+                        .h(if large { px(38.0) } else { px(20.0) })
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme.text)
+                        .child(ch.to_string())
+                }))
+                .into_any_element()
+        }
+    }
+}
+
+fn compact_code(code: &str, hide_codes: bool) -> String {
+    code.chars()
+        .filter(|ch| !ch.is_whitespace())
+        .map(|ch| if hide_codes { '·' } else { ch })
+        .collect()
+}
+
+fn format_code(code: &str, hide_codes: bool) -> String {
+    let compact = compact_code(code, hide_codes);
+    let chars = compact.chars().collect::<Vec<_>>();
+    if chars.is_empty() {
+        return "-".to_string();
+    }
+    let group_size = if chars.len() > 4 && chars.len() % 4 == 0 {
+        4
+    } else if chars.len() % 3 == 0 {
+        3
+    } else {
+        chars.len()
+    };
+    chars
+        .chunks(group_size)
+        .map(|chunk| chunk.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn highlighted_text(text: &str, query: &str, theme: Theme) -> AnyElement {
+    let query = query.trim();
+    if query.is_empty() {
+        return div().child(text.to_string()).into_any_element();
+    }
+
+    let lower_text = text.to_lowercase();
+    let lower_query = query.to_lowercase();
+    let Some(start) = lower_text.find(&lower_query) else {
+        return div().child(text.to_string()).into_any_element();
+    };
+    if !text.is_char_boundary(start) {
+        return div().child(text.to_string()).into_any_element();
+    }
+    let end = start + lower_query.len();
+    if end > text.len() || !text.is_char_boundary(end) {
+        return div().child(text.to_string()).into_any_element();
+    }
+
+    div()
+        .flex()
+        .child(text[..start].to_string())
+        .child(
+            div()
+                .bg(theme.accent)
+                .text_color(rgb(0xffffff))
+                .child(text[start..end].to_string()),
+        )
+        .child(text[end..].to_string())
+        .into_any_element()
 }
 
 fn primary_button(
