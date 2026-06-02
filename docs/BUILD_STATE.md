@@ -241,6 +241,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - moved Proton sign-in/2FA controls out of Settings into a dedicated Device sync modal;
   - made Settings closer to the original compact row-based modal structure, with sync represented as a row/action instead of an always-visible login form;
   - added an internal scroll area to the Settings modal so lower sections are reachable without the modal spilling below the window.
+- Added `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` as the source-of-truth UI/UX specification for reproducing the original React/Tauri Authenticator app in native GPUI before making further Rust UI changes.
 - Validated the first Phase 7 GPUI UI parity pass with:
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
@@ -260,10 +261,11 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 
 ## Next Actions
 
-1. Manually launch `cargo run` and compare the GPUI home screen, empty state, cards, settings modal, and add/edit modal against the original Tauri app.
-2. Polish any remaining visual parity issues found during manual comparison.
-3. Exercise native sync against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
-4. Improve sync progress reporting if real-account validation shows long-running phases need separate status messages.
+1. Use `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` as the checklist before any further GPUI UI edits.
+2. Manually launch `cargo run` and compare the GPUI home screen, empty state, cards, settings modal, and add/edit modal against the original Tauri app.
+3. Polish any remaining visual parity issues found during manual comparison.
+4. Exercise native sync against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
+5. Improve sync progress reporting if real-account validation shows long-running phases need separate status messages.
 
 ## Open Decisions / Blockers
 
