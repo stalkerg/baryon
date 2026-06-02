@@ -112,3 +112,33 @@ muted warm amber, soft lavender, and the existing dark background.
 - It does not use Proton marks, Proton colors as a brand signal, or a generic authenticator lock/key metaphor.
 - Flatpak packaging installs both the scalable SVG and generated hicolor PNG sizes for desktop compatibility.
 - The same icon may appear as a small quiet identity mark in the no-code empty state and in Settings → About Baryon; it should not become a persistent Tokens-screen header.
+
+## DD-005 — Discover Proton Is Omitted From Settings
+
+- Status: accepted
+- Date: 2026-06-02
+
+### Context
+
+The original Proton Authenticator Settings screen includes a `Discover Proton` area with product
+links. Baryon is an unofficial client and must not look like a Proton-owned product or a marketing
+surface endorsed by Proton AG.
+
+### Decision
+
+Baryon does not implement a `Discover Proton` product-promotion section. Settings keeps operational
+support actions instead:
+
+- `How to use` opens the Baryon project page/documentation.
+- `Report an issue` opens the Baryon Radicle project page.
+- `View logs` opens Baryon's native log folder.
+
+The Device sync modal may offer a plain `Create account` action to Proton's account signup page,
+because that is directly required for the sync workflow and does not imply Baryon endorsement.
+
+### Consequences
+
+- The Settings information architecture remains close to the original app without adding official
+  Proton marketing blocks.
+- Baryon's unofficial status remains visible in `About Baryon`.
+- Support and logs are focused on this project and on local troubleshooting.

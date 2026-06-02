@@ -23,7 +23,7 @@ use gpui::{
 };
 use proton_authenticator::TOTPIssuerMapper;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::runtime::Runtime;
@@ -86,6 +86,9 @@ const TOTP_ALGORITHM_OPTIONS: [OtpAlgorithm; 3] = [
 ];
 const BARYON_APP_ICON_PNG: &[u8] =
     include_bytes!("../../../packaging/flatpak/icons/hicolor/256x256/apps/dev.stalkerg.Baryon.png");
+const BARYON_PROJECT_URL: &str =
+    "https://app.radicle.xyz/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt";
+const PROTON_SIGNUP_URL: &str = "https://account.proton.me/signup";
 static ISSUER_MAPPER: OnceLock<TOTPIssuerMapper> = OnceLock::new();
 static BARYON_APP_ICON: OnceLock<Arc<Image>> = OnceLock::new();
 
@@ -166,6 +169,20 @@ fn database_path() -> Result<PathBuf, String> {
     let data_dir = dirs.data_local_dir();
     fs::create_dir_all(data_dir).map_err(|e| format!("could not create data directory: {e}"))?;
     Ok(data_dir.join("authenticator.libsql"))
+}
+
+pub fn log_dir() -> Result<PathBuf, String> {
+    let dirs = ProjectDirs::from("dev", "stalkerg", "Baryon")
+        .ok_or_else(|| "could not determine application log directory".to_string())?;
+    let base = dirs.state_dir().unwrap_or_else(|| dirs.data_local_dir());
+    let logs = base.join("logs");
+    fs::create_dir_all(&logs).map_err(|e| format!("could not create log directory: {e}"))?;
+    Ok(logs)
+}
+
+fn file_url_from_path(path: &Path) -> String {
+    let escaped = path.to_string_lossy().replace(' ', "%20");
+    format!("file://{escaped}")
 }
 
 fn default_dialog_dir() -> PathBuf {
@@ -1378,6 +1395,59 @@ impl RootView {
     ) {
         self.state.notification = None;
         self.notification_lifetime = NotificationLifetime::default();
+        cx.notify();
+    }
+
+    fn open_how_to_use(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.open_url(BARYON_PROJECT_URL);
+        self.state.notification = Some("Opened the Baryon project page".to_string());
+        cx.notify();
+    }
+
+    fn open_report_issue(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.open_url(BARYON_PROJECT_URL);
+        self.state.notification =
+            Some("Opened the Baryon Radicle project page for feedback".to_string());
+        cx.notify();
+    }
+
+    fn open_proton_signup(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.open_url(PROTON_SIGNUP_URL);
+        self.state.notification = Some("Opened Proton account signup".to_string());
+        cx.notify();
+    }
+
+    fn open_logs_folder(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match log_dir() {
+            Ok(path) => {
+                let url = file_url_from_path(&path);
+                cx.open_url(&url);
+                self.state.notification = Some(format!("Opened log folder: {}", path.display()));
+            }
+            Err(err) => {
+                self.state.notification = Some(format!("Could not open log folder: {err}"));
+            }
+        }
         cx.notify();
     }
 
@@ -4063,6 +4133,36 @@ fn settings_page(
                         .into_any_element(),
                     ],
                 ))
+                .child(settings_section(
+                    theme,
+                    "Support",
+                    vec![
+                        settings_row(
+                            theme,
+                            "How to use",
+                            "Open the Baryon project page and documentation.".to_string(),
+                            secondary_button("Open", cx.listener(RootView::open_how_to_use))
+                                .into_any_element(),
+                        )
+                        .into_any_element(),
+                        settings_row(
+                            theme,
+                            "Report an issue",
+                            "Open the Baryon Radicle project page for feedback.".to_string(),
+                            secondary_button("Open", cx.listener(RootView::open_report_issue))
+                                .into_any_element(),
+                        )
+                        .into_any_element(),
+                        settings_row(
+                            theme,
+                            "View logs",
+                            "Open the native log folder containing baryon.log.".to_string(),
+                            secondary_button("Open", cx.listener(RootView::open_logs_folder))
+                                .into_any_element(),
+                        )
+                        .into_any_element(),
+                    ],
+                ))
                 .child(about_baryon_section(theme)),
         );
 
@@ -4601,6 +4701,35 @@ fn unlock_panel(
         )
 }
 
+fn device_sync_intro(theme: Theme) -> impl IntoElement {
+    div()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .p(px(12.0))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child("Device sync")
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.muted_text)
+                .child(
+                    "Sync codes between devices with Proton's end-to-end encrypted Authenticator sync.",
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.muted_text)
+                .child(
+                    "Baryon uses native SRP login. Proton passwords are used only for login/key unlock and are not stored.",
+                ),
+        )
+}
+
 fn proton_sync_panel(
     theme: Theme,
     props: ProtonSyncPanelProps<'_>,
@@ -4760,6 +4889,7 @@ fn proton_sync_panel(
                         .child(props.status.badge_label()),
                 ),
         )
+        .child(device_sync_intro(theme))
         .child(body)
 }
 
@@ -4783,10 +4913,20 @@ fn proton_sign_in_controls(
         )
         .child(labeled_input(theme, "Username or email", username))
         .child(labeled_input(theme, "Password", password))
-        .child(div().flex().justify_end().child(primary_button(
-            "Sign in",
-            cx.listener(RootView::sign_in_proton),
-        )))
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(secondary_button(
+                    "Create account",
+                    cx.listener(RootView::open_proton_signup),
+                ))
+                .child(primary_button(
+                    "Sign in",
+                    cx.listener(RootView::sign_in_proton),
+                )),
+        )
 }
 
 fn app_lock_panel(
@@ -6217,17 +6357,17 @@ fn base_button(
 #[cfg(test)]
 mod tests {
     use super::{
-        AddFormValues, BARYON_APP_ICON_PNG, DEFAULT_WINDOW_WIDTH, DigitStyle,
+        AddFormValues, BARYON_APP_ICON_PNG, BARYON_PROJECT_URL, DEFAULT_WINDOW_WIDTH, DigitStyle,
         ISSUER_FALLBACK_GRADIENT_SLICES, ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportRunReport,
-        NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, ProtonAuthStatus, READY_SIDEBAR_WIDTH,
-        ReadyTab, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP,
-        TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
-        about_baryon_unofficial_note, about_baryon_version_label, app_lock_detail,
-        backup_settings_detail, bool_from_setting, bool_setting_value, countdown_label,
-        dismiss_open_item_menu, entry_form_payload_from_values, import_failure_message,
-        import_provider_allows_multiple_files, import_provider_file_hint,
-        import_provider_instruction, import_provider_requires_password, import_run_detail,
-        interpolate_rgba, issuer_fallback_background, issuer_fallback_border,
+        NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, PROTON_SIGNUP_URL, ProtonAuthStatus,
+        READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP,
+        TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING,
+        TOKEN_GRID_SCROLLBAR_WIDTH, about_baryon_unofficial_note, about_baryon_version_label,
+        app_lock_detail, backup_settings_detail, bool_from_setting, bool_setting_value,
+        countdown_label, dismiss_open_item_menu, entry_form_payload_from_values,
+        file_url_from_path, import_failure_message, import_provider_allows_multiple_files,
+        import_provider_file_hint, import_provider_instruction, import_provider_requires_password,
+        import_run_detail, interpolate_rgba, issuer_fallback_background, issuer_fallback_border,
         issuer_fallback_gradient_color, issuer_fallback_warm_bottom, issuer_icon_url,
         issuer_initials, item_display_name, item_sync_indicator_enabled,
         last_backup_relative_label, looks_like_supported_authenticator_uri, next_focus_index,
@@ -6239,7 +6379,7 @@ mod tests {
     use authenticator_domain::{EntryType, OtpAlgorithm};
     use authenticator_security::StorageKeySource;
     use gpui::{Bounds, point, px, rgb, rgba};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn issuer_initials_match_original_otp_logo_fallback() {
@@ -6329,6 +6469,16 @@ mod tests {
         assert_eq!(
             about_baryon_unofficial_note(),
             "Unofficial native authenticator client for Proton Authenticator sync."
+        );
+    }
+
+    #[test]
+    fn support_links_and_log_file_url_are_stable() {
+        assert!(BARYON_PROJECT_URL.contains("rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt"));
+        assert_eq!(PROTON_SIGNUP_URL, "https://account.proton.me/signup");
+        assert_eq!(
+            file_url_from_path(Path::new("/home/alice/Baryon Logs")),
+            "file:///home/alice/Baryon%20Logs"
         );
     }
 

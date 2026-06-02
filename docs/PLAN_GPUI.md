@@ -58,7 +58,7 @@ Implemented baseline:
 - Remote key handling, entry encryption/decryption, sync operation calculation, create/update/delete/reorder, and local disconnect cleanup.
 - Flatpak development packaging, desktop metadata, AppStream metadata, icons, and local dev desktop-asset installer.
 - GPUI Wayland clipboard patch for mouse-triggered clipboard writes.
-- 117 Rust tests currently cover storage/security/import/sync/UI behavior and dependency guards.
+- 118 Rust tests currently cover storage/security/import/sync/UI behavior and dependency guards.
 
 The next phase should not rebuild the app from scratch. It should close the remaining differences with the original React/Tauri Proton Authenticator app and validate the real Proton sync path.
 
@@ -163,15 +163,17 @@ Missing or incomplete:
 
 #### 5. Settings support/footer/logs parity
 
-Baryon's Settings has `About Baryon`, but the original Settings footer has more operational links.
+Implemented in Baryon after this plan refresh:
+
+- `How to use` support action opens the Baryon project page/documentation;
+- `Report an issue` opens the Baryon Radicle project page;
+- `View logs` opens the native log folder;
+- app logs are written to the XDG state directory as `logs/baryon.log`;
+- `Discover Proton` is intentionally omitted and recorded in `docs/DESIGN_DECISIONS.md` DD-005 because Baryon is unofficial.
 
 Missing or incomplete:
 
-- `How to use` support action;
-- `Report an issue` support action;
-- `View logs` action;
-- app logs directory/open-log integration;
-- optional/reduced `Discover Proton` area decision. Because Baryon is unofficial, this should either be intentionally omitted in `docs/DESIGN_DECISIONS.md` or implemented in a way that does not imply endorsement.
+- exact Radicle issue URL can be refined once the preferred issue workflow is finalized.
 
 #### 6. Fallback storage warning parity
 
@@ -186,14 +188,15 @@ Baryon has explicit first-run fallback consent. Implemented after this plan refr
 
 #### 7. Device sync modal UX parity
 
-The native login flow is intentionally different, but the modal still needs original-style product polish.
+Implemented in Baryon after this plan refresh:
+
+- introductory `Device sync` copy explaining end-to-end encrypted sync;
+- create-account action opening Proton signup separately from native SRP sign-in;
+- copy explicitly states that Proton passwords are used only for login/key unlock and are not stored.
 
 Missing or incomplete:
 
-- introductory `Device sync` state explaining end-to-end encrypted sync before showing credentials;
-- create-account/open-Proton-account action or a documented omission due unofficial-client status;
-- clearer authenticated state and error recovery in the modal;
-- validation of all copy against the original security contract: no stored Proton password, no plaintext token fallback, password cleared after use.
+- clearer authenticated-state error recovery can still be polished after deeper real-account sync testing.
 
 #### 8. Keyboard and card accessibility parity
 

@@ -6,4 +6,4 @@ mod gpui_http;
 pub mod state;
 pub mod theme;
 
-pub use app::run;
+pub use app::{log_dir, run};

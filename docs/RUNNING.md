@@ -8,7 +8,7 @@ SPDX-License-Identifier: GPL-3.0-only
 cargo run
 ```
 
-The app stores its local libSQL database under the platform-specific user data directory for `dev/stalkerg/Baryon`.
+The app stores its local libSQL database under the platform-specific user data directory for `dev/stalkerg/Baryon`. It also writes native logs to the platform-specific state directory under `dev/stalkerg/Baryon/logs/baryon.log`; Settings → Support → View logs opens that folder.
 
 For KDE/other desktop shells to show Baryon's icon for `cargo run`, install the development
 desktop entry and hicolor icons into your user icon theme once:
@@ -40,6 +40,7 @@ cargo metadata --locked
 - `Ctrl+F` — focus search.
 - `Ctrl+I` — import from a file.
 - `Ctrl+E` — export to a file.
+- `Ctrl+,` — open Settings.
 - `Escape` — close the current panel or clear search.
 
 ## Flatpak development build
