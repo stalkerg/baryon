@@ -33,6 +33,13 @@ protocol.
 - Native Proton SRP login, 2FA, key unlock, token refresh, and Authenticator sync API client.
 - Flatpak packaging assets, desktop metadata, AppStream metadata, and hicolor icons.
 
+## Screenshots
+
+<div align="center">
+  <img src="docs/screenshots/screen1.png" alt="Baryon empty vault in light theme" width="48%" />
+  <img src="docs/screenshots/screen2.png" alt="Baryon token grid in dark theme" width="48%" />
+</div>
+
 ## Status
 
 Baryon is in active pre-release validation. The local vault, native UI flows, import/export,
