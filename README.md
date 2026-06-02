@@ -1,17 +1,122 @@
-# Baryon
+<div align="center">
+  <img src="packaging/flatpak/icons/hicolor/scalable/apps/dev.stalkerg.Baryon.svg" alt="Baryon logo" width="128" height="128" />
 
-Baryon is an unofficial native Linux authenticator client for Proton Authenticator sync, built with Rust + GPUI.
+  <h1>Baryon</h1>
 
-The app is intentionally native: GPUI UI, Rust application state, encrypted local libSQL storage, Linux Secret Service integration, native file dialogs/clipboard, and native Proton Sync through `proton-auth-native`. It is not a Tauri/WebView/browser wrapper.
+  <p><strong>A native Linux authenticator client for Proton Authenticator sync.</strong></p>
 
-Baryon is not affiliated with, endorsed by, or sponsored by Proton AG.
+  <p>
+    <a href="LICENSE"><img alt="License: GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-6d4aff.svg" /></a>
+    <img alt="Platform: Linux" src="https://img.shields.io/badge/platform-Linux-2f3136.svg" />
+    <img alt="UI: GPUI" src="https://img.shields.io/badge/UI-GPUI-8b5cf6.svg" />
+    <img alt="Runtime: Native Rust" src="https://img.shields.io/badge/runtime-native%20Rust-f97316.svg" />
+  </p>
+</div>
 
-This project is licensed under GPL-3.0-only.
+Baryon is an unofficial, fully native Linux authenticator application built with Rust and GPUI.
+It provides a local encrypted authenticator vault and native Proton Authenticator sync support
+without using a WebView, Tauri runtime, browser storage, or JavaScript application core.
 
-Current supported targets are local development with `cargo run` and packaged Linux distribution via Flatpak. AppImage, `.deb`, and `.rpm` are intentionally out of scope at this stage.
+Baryon is **not affiliated with, endorsed by, or sponsored by Proton AG**. Proton and Proton
+Authenticator are referenced only to describe compatibility with the Proton Authenticator sync
+protocol.
 
-The canonical source is intended to be published on Radicle.
+## Highlights
 
-See [`docs/PLAN_GPUI.md`](docs/PLAN_GPUI.md) for the build plan.
+- Native GPUI interface designed to closely follow the Proton Authenticator desktop workflow.
+- TOTP and Steam code support through the shared Proton Authenticator Rust core.
+- Encrypted local libSQL storage for authenticator entries.
+- Linux Secret Service integration for storage keys and Proton session credentials.
+- Password app-lock support with offline verification and destructive-reset protection.
+- Import/export support, including encrypted Proton Authenticator exports and Google QR imports.
+- Automatic encrypted backups with retention pruning.
+- Native Proton SRP login, 2FA, key unlock, token refresh, and Authenticator sync API client.
+- Flatpak packaging assets, desktop metadata, AppStream metadata, and hicolor icons.
 
-See [`docs/RUNNING.md`](docs/RUNNING.md) for local development, tests, and Flatpak build instructions.
+## Status
+
+Baryon is in active pre-release validation. The local vault, native UI flows, import/export,
+backups, app lock, issuer logos, clipboard handling, and Flatpak development packaging are
+implemented. The Proton sync path is implemented and is being validated against real accounts.
+
+Current supported targets:
+
+- local development via `cargo run`;
+- Linux packaging via the development Flatpak manifest.
+
+AppImage, `.deb`, and `.rpm` packages are intentionally out of scope for the current stage.
+
+## Quick start
+
+This checkout is expected to live next to `proton-pass-common`, because Baryon reuses the shared
+Proton Authenticator Rust core through a sibling path dependency:
+
+```text
+proton/
+  baryon/
+  proton-pass-common/
+```
+
+Run locally:
+
+```sh
+cargo run
+```
+
+Install the development desktop entry and icons for KDE/desktop-shell icon lookup during
+`cargo run`:
+
+```sh
+./scripts/install-dev-desktop-assets.sh
+```
+
+Run validation checks:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
+```
+
+See [`docs/RUNNING.md`](docs/RUNNING.md) for detailed local, test, and Flatpak instructions.
+
+## Flatpak development build
+
+```sh
+flatpak-builder --force-clean build-dir packaging/flatpak/dev.stalkerg.Baryon.yml
+```
+
+Run from the Flatpak build directory:
+
+```sh
+flatpak-builder --run build-dir packaging/flatpak/dev.stalkerg.Baryon.yml baryon
+```
+
+The Flatpak sandbox keeps filesystem access portal-driven and grants runtime network access for
+Proton Sync.
+
+## Security model
+
+- Authenticator entries are encrypted before being stored in the local libSQL database.
+- Linux Secret Service is used for storage keys when available.
+- Proton session credentials are stored only through Secret Service/keyring; there is no plaintext
+  session fallback.
+- Proton passwords are used only for native login or key unlock and are not persisted.
+- Import/export/backup operations avoid logging secrets and keep password prompts local to the
+  relevant flow.
+
+## Project links
+
+- Radicle project: <https://app.radicle.xyz/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt>
+- Issue tracker: <https://radicle.network/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt/issues>
+- Build plan: [`docs/PLAN_GPUI.md`](docs/PLAN_GPUI.md)
+- Running and packaging: [`docs/RUNNING.md`](docs/RUNNING.md)
+- Design decisions: [`docs/DESIGN_DECISIONS.md`](docs/DESIGN_DECISIONS.md)
+- Third-party notices: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
+
+## License
+
+Baryon is licensed under [`GPL-3.0-only`](LICENSE).
+
+Some code in `crates/proton-auth-native` is derived from MIT-licensed donor code with notices
+preserved. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`LICENSES/MIT.txt`](LICENSES/MIT.txt).
