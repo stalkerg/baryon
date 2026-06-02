@@ -10,6 +10,17 @@ cargo run
 
 The app stores its local libSQL database under the platform-specific user data directory for `dev/stalkerg/Baryon`.
 
+For KDE/other desktop shells to show Baryon's icon for `cargo run`, install the development
+desktop entry and hicolor icons into your user icon theme once:
+
+```sh
+./scripts/install-dev-desktop-assets.sh
+```
+
+Restart any already-running Baryon window after installing the assets. The script writes only under
+`${XDG_DATA_HOME:-$HOME/.local/share}` and keeps the desktop entry id, icon name, and GPUI app-id as
+`dev.stalkerg.Baryon`.
+
 Run tests with:
 
 ```sh

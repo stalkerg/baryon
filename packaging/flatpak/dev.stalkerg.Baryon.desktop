@@ -9,3 +9,4 @@ Terminal=false
 Categories=Utility;Security;
 Keywords=Baryon;Proton;Authenticator;TOTP;2FA;Security;
 StartupNotify=true
+StartupWMClass=dev.stalkerg.Baryon
