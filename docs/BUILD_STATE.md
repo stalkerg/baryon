@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 ## Current Stage
 
 - Stage: Phase 7 — GPUI UI parity with the original Tauri Authenticator app
-- Status: in progress — screenshot-driven Settings scroll polish is implemented and validated; next manual launch should verify the Settings modal no longer looks clipped and exposes a clear scroll affordance when its content overflows
+- Status: in progress — the left-sidebar ready shell and full Settings destination are implemented and validated; next manual launch should compare the Tokens and Settings destinations against the accepted Baryon shell and the original app details
 - Last updated: 2026-06-02
 
 ## Governing Constraints
@@ -271,6 +271,21 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`;
   - `flatpak-builder --force-clean build-dir packaging/flatpak/dev.stalkerg.Baryon.yml`.
+- Accepted and documented a Baryon-specific ready-shell design decision:
+  - `docs/DESIGN_DECISIONS.md` records DD-001: a permanent left sidebar with exactly `Tokens` and `Settings`;
+  - `docs/BARYON_GPUI_UI_PORT_GUIDE.md` now treats the sidebar as the accepted native deviation from the original, while preserving the original app details for Tokens, cards, settings rows, and modal flows.
+- Implemented the left-sidebar GPUI shell:
+  - ready-state navigation now has two destinations, `Tokens` and `Settings`;
+  - Settings is no longer a centered modal and instead fills the main content area to the right of the sidebar;
+  - the Tokens destination keeps the original-style Add/search/sync navbar, centered empty state, and internal grid scroll model;
+  - the settings cog was removed from the Tokens navbar because Settings is now a sidebar destination;
+  - Add/new-entry and `Ctrl+F` return to Tokens, while `Escape` returns from Settings to Tokens before clearing search;
+  - Settings still uses compact original-style sections and rows, with Device sync/import/export/app-lock/backup continuing as focused modal flows.
+- Validated the left-sidebar shell with:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`;
+  - `flatpak-builder --force-clean build-dir packaging/flatpak/dev.stalkerg.Baryon.yml`.
 - Validated the transplant:
   - `cargo metadata --locked` contains no `proton-sdk-rs2` package or `../proton-sdk-rs2` path;
   - `cargo test --workspace --locked` passes;
@@ -279,15 +294,15 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 
 ## Test Coverage Snapshot
 
-- 73 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
+- 75 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, Proton auth UI status mapping, Authenticator API payload/base64/response-code mapping, remote key PGP encryption/decryption, remote entry encrypt/decrypt mapping, synced-delete tombstones, sync summary UI messaging, and restored-session key-unlock detection.
-- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, and a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency.
+- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, stable ready-tab labels, and a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency.
 - Flatpak validation now covers a full development `flatpak-builder --force-clean` release build without `proton-sdk-rs2`, plus sandbox smoke checks for installed files and dynamic-library resolution.
 
 ## Next Actions
 
 1. Use `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` as the checklist before any further GPUI UI edits.
-2. Manually launch `cargo run` and compare the GPUI home screen, empty state, cards, settings modal, and add/edit modal against the original Tauri app.
+2. Manually launch `cargo run` and compare the GPUI Tokens destination, empty state, cards, Settings destination, and add/edit modal against the original Tauri app plus DD-001.
 3. Polish any remaining visual parity issues found during manual comparison.
 4. Exercise native sync against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
 5. Improve sync progress reporting if real-account validation shows long-running phases need separate status messages.

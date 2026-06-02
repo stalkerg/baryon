@@ -6,6 +6,8 @@ This document contains Baryon's derived native GPUI porting decisions based on t
 
 The original React/Tauri code is behavior and UX reference only. Baryon remains native Rust + GPUI: no WebView, Tauri compatibility layer, React, JS runtime, Dexie/IndexedDB, or browser login flow.
 
+Deliberate Baryon-specific deviations are recorded in `docs/DESIGN_DECISIONS.md`.
+
 ## Product Shape
 
 Baryon is an authenticator code viewer first.
@@ -15,12 +17,16 @@ The default ready screen must not look like a settings panel, debug surface, adm
 Primary screen hierarchy:
 
 1. Boot/auth guard decides between loader, unlock, error, or ready app.
-2. Ready app shows only:
+2. Ready app shows a narrow left sidebar with two primary destinations:
+   - `Tokens`;
+   - `Settings`.
+3. Tokens destination shows only:
    - top navbar;
    - item grid or empty state;
    - transient notifications/update affordance if needed.
-3. Add/edit/settings/import/export/delete/password prompts are modal flows.
-4. Item management actions are secondary interactions, not visible controls on every card.
+4. Settings destination shows compact row-based settings in the main content area.
+5. Add/edit/import/export/delete/password prompts are modal flows.
+6. Item management actions are secondary interactions, not visible controls on every card.
 
 ## Identity and Allowed Deviations
 
@@ -29,6 +35,7 @@ Baryon is unofficial and must not imply Proton endorsement.
 Accepted deviations from the original:
 
 - user-facing identity is Baryon, not the official Proton Authenticator app;
+- ready-state navigation uses a narrow left sidebar with `Tokens` and `Settings`, so Settings is a full content destination instead of a modal;
 - login uses native SRP/2FA through `proton-auth-native`, not Tauri WebView/SSO;
 - storage uses native libSQL and Linux Secret Service, not Dexie/IndexedDB;
 - support/discover-Proton links may be omitted or reduced to avoid branding/trademark ambiguity.
@@ -36,7 +43,7 @@ Accepted deviations from the original:
 Not accepted deviations:
 
 - debug/control-center home screen;
-- inline settings/sync/security/backup panels on the main screen;
+- inline settings/sync/security/backup panels on the Tokens screen;
 - always-visible per-card management buttons;
 - search requiring a separate Search button;
 - giant settings modal with a permanently embedded login form;
@@ -48,26 +55,53 @@ Target behavior:
 
 - initial window: 800x600;
 - minimum window: 420x480;
-- ready screen starts directly with the navbar;
+- ready screen starts with the two-button left sidebar and the selected content area;
 - no Baryon hero/header on the normal ready screen;
 - no permanent status badge/header;
 - transient notifications are overlays/toasts, not content rows.
 
+## Left Sidebar
+
+Target layout:
+
+```text
+┌──────────┬────────────────────────────────────────────┐
+│ Tokens   │ active Tokens or Settings content          │
+│ Settings │                                            │
+└──────────┴────────────────────────────────────────────┘
+```
+
+Requirements:
+
+- exactly two primary navigation buttons: `Tokens` and `Settings`;
+- sidebar is narrow, permanent in the ready state, and does not become a decorative rail;
+- selected destination is visually clear;
+- Tokens content keeps the original navbar/grid/empty-state details;
+- Settings content keeps the original compact section/row details but uses the main content area instead of a modal;
+- fatal error, locked, and fallback-consent screens remain separate guarded screens, not sidebar destinations.
+
 ## Scrolling Strategy
 
-Match the original scroll model rather than using a full-page settings/document scroll.
+Match the original scroll model rather than using a generic document scroll.
 
 Home screen:
 
 - The root ready screen should be viewport-bound.
-- The navbar should stay at the top.
+- The left sidebar should stay fixed.
+- On the Tokens destination, the navbar should stay at the top of the content area.
 - With entries, the item grid area is the primary scroll container.
 - With no entries, the empty state should center in the remaining space and normally not need scrolling.
 - A tiny window may scroll only as a safety fallback; it should not define the normal 800x600 layout.
 
+Settings screen:
+
+- The Settings destination uses the main content area, not a centered modal.
+- Settings content can scroll inside the active content area if the window is too small.
+- Content must never be silently clipped.
+
 Modals:
 
-- Long modals, especially Settings, need an internal scroll area.
+- Long modals need an internal scroll area.
 - The modal overlay may scroll as a last-resort fallback for very small windows.
 - Content must never be silently clipped.
 
@@ -86,7 +120,7 @@ Scrollbar visibility:
 Target layout:
 
 ```text
-[ Add ] [ Search input ] [sync loading/status affordance, if needed] [settings cog]
+[ Add ] [ Search input ] [sync loading/status affordance, if needed]
 ```
 
 Requirements:
@@ -97,7 +131,7 @@ Requirements:
 - search width is bounded and pill-like, not stretched across the full desktop window;
 - clear affordance appears only when search has text;
 - optional sync status remains compact;
-- settings is icon-only or compact-icon-like;
+- Settings navigation lives in the left sidebar, so the Tokens navbar has no separate settings cog;
 - `Ctrl+F` focuses search.
 
 ## Empty State
@@ -157,9 +191,9 @@ Requirements:
 - danger styling appears only on destructive confirm controls;
 - copy should be user-facing and not expose internal sync/tombstone details.
 
-## Settings Modal
+## Settings Destination
 
-Settings must be compact and row-based.
+Settings must be compact and row-based. It is a main ready-state destination selected from the left sidebar, not a centered modal.
 
 Section order:
 
@@ -185,11 +219,10 @@ Settings
 
 Requirements:
 
-- Settings is a modal, not the home screen.
 - Rows use label/detail on the left and control/action on the right.
 - Proton login form is not permanently embedded in Settings.
 - `Sync between devices` opens a dedicated Device Sync modal when needed.
-- Settings should fit well at 800x600 and internally scroll if content is longer.
+- Settings should use the available content area well at 800x600 and scroll inside that area if content is longer.
 - Unimplemented settings must not be faked as persistent.
 
 ## Device Sync Modal
@@ -238,8 +271,9 @@ Requirements:
 Home:
 
 - [ ] 800x600 launch matches original app shape.
-- [ ] Navbar is the first visible app element.
-- [ ] Navbar has Add, search, optional sync status, settings cog.
+- [ ] Left sidebar has exactly Tokens and Settings primary navigation.
+- [ ] Tokens navbar is the first visible element in the active Tokens content.
+- [ ] Navbar has Add, search, and optional sync status.
 - [ ] Search is live and bounded in width.
 - [ ] No title/header/debug notification on empty ready screen.
 - [ ] Empty state is centered and compact.
@@ -260,7 +294,7 @@ Modals:
 
 - [ ] Add/edit are modals with header/body/footer-like action placement.
 - [ ] Delete/reset confirmations are modals.
-- [ ] Settings is modal with internal scrolling when needed.
+- [ ] Settings is a full ready-state destination, not a modal.
 - [ ] Settings uses compact rows, not large explanatory panels.
 - [ ] Device sync login/2FA/key-unlock is a separate modal flow.
 - [ ] Scrollable modal content has an explicit visual affordance or cannot silently clip.
@@ -283,11 +317,11 @@ Notifications:
 
 A GPUI build is considered UI/UX-parity-ready when:
 
-1. First launch with no items visually matches the original structure: navbar plus centered empty state.
-2. Settings opens as a compact modal and does not expose a login form unless the user explicitly opens sync.
+1. First launch with no items visually matches the accepted Baryon shell: two-button left sidebar plus original-style Tokens navbar and centered empty state.
+2. Settings is a compact full content destination and does not expose a login form unless the user explicitly opens sync.
 3. Add/Edit/Delete are modal flows.
 4. Item cards copy on click and hide actions behind context/overflow menus.
 5. Search filters immediately as the user types.
 6. The main screen remains a code viewer after all features are implemented.
-7. Scroll behavior matches the original: item grid and modal content scroll, not a default full-page feature list.
+7. Scroll behavior matches the accepted shell: item grid, Settings destination, and long modal content scroll in their own containers, not as a default full-page feature list.
 8. No implementation-only details are visible to a normal user.

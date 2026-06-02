@@ -275,6 +275,21 @@ impl DigitStyle {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReadyTab {
+    Tokens,
+    Settings,
+}
+
+impl ReadyTab {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Tokens => "Tokens",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
 struct RootView {
     runtime: Runtime,
     service: UiService,
@@ -305,7 +320,7 @@ struct RootView {
     add_form: Option<AddForm>,
     pending_delete: Option<String>,
     pending_reset: bool,
-    settings_open: bool,
+    ready_tab: ReadyTab,
     sync_modal_open: bool,
     import_modal_open: bool,
     export_modal_open: bool,
@@ -403,7 +418,7 @@ impl RootView {
             add_form: None,
             pending_delete: None,
             pending_reset: false,
-            settings_open: false,
+            ready_tab: ReadyTab::Tokens,
             sync_modal_open: false,
             import_modal_open: false,
             export_modal_open: false,
@@ -566,14 +581,25 @@ impl RootView {
         self.show_add_form(cx);
     }
 
-    fn toggle_settings(
+    fn select_tokens(
         &mut self,
         _event: &gpui::ClickEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.item_menu_open = None;
-        self.settings_open = !self.settings_open;
+        self.ready_tab = ReadyTab::Tokens;
+        cx.notify();
+    }
+
+    fn select_settings(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.item_menu_open = None;
+        self.ready_tab = ReadyTab::Settings;
         cx.notify();
     }
 
@@ -684,7 +710,7 @@ impl RootView {
 
     fn show_add_form(&mut self, cx: &mut Context<Self>) {
         self.item_menu_open = None;
-        self.settings_open = false;
+        self.ready_tab = ReadyTab::Tokens;
         self.add_form = Some(AddForm {
             editing_id: None,
             entry_type: EntryType::Totp,
@@ -714,7 +740,9 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ready_tab = ReadyTab::Tokens;
         self.search_input.read(cx).focus_handle(cx).focus(window);
+        cx.notify();
     }
 
     fn shortcut_open_import(
@@ -784,8 +812,8 @@ impl RootView {
             cx.notify();
             return;
         }
-        if self.settings_open {
-            self.settings_open = false;
+        if self.ready_tab == ReadyTab::Settings {
+            self.ready_tab = ReadyTab::Tokens;
             cx.notify();
             return;
         }
@@ -2056,29 +2084,6 @@ impl RootView {
 impl Render for RootView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let settings_modal = self.settings_open.then(|| {
-            settings_modal(
-                theme,
-                SettingsModalProps {
-                    proton: ProtonSyncPanelProps {
-                        status: &self.proton_auth_status,
-                        sync_in_progress: self.proton_sync_in_progress,
-                        key_unlock_required: self.proton_key_unlock_required,
-                        username: self.proton_username.clone(),
-                        password: self.proton_password.clone(),
-                        second_factor_code: self.proton_second_factor_code.clone(),
-                        key_password: self.proton_key_password.clone(),
-                    },
-                    import_provider: self.import_provider,
-                    backup_directory: self.backup_directory.clone(),
-                    hide_codes: self.hide_codes,
-                    digit_style: self.digit_style,
-                    scroll_handle: self.settings_scroll_handle.clone(),
-                },
-                cx,
-            )
-            .into_any_element()
-        });
         let sync_modal = self.sync_modal_open.then(|| {
             sync_auth_modal(
                 theme,
@@ -2185,6 +2190,23 @@ impl Render for RootView {
                     item_menu_open: self.item_menu_open.as_ref(),
                     hide_codes: self.hide_codes,
                     digit_style: self.digit_style,
+                    active_tab: self.ready_tab,
+                    settings: SettingsPageProps {
+                        proton: ProtonSyncPanelProps {
+                            status: &self.proton_auth_status,
+                            sync_in_progress: self.proton_sync_in_progress,
+                            key_unlock_required: self.proton_key_unlock_required,
+                            username: self.proton_username.clone(),
+                            password: self.proton_password.clone(),
+                            second_factor_code: self.proton_second_factor_code.clone(),
+                            key_password: self.proton_key_password.clone(),
+                        },
+                        import_provider: self.import_provider,
+                        backup_directory: self.backup_directory.clone(),
+                        hide_codes: self.hide_codes,
+                        digit_style: self.digit_style,
+                        scroll_handle: self.settings_scroll_handle.clone(),
+                    },
                 },
                 cx,
             )
@@ -2223,7 +2245,6 @@ impl Render for RootView {
                     .text_color(theme.text)
                     .child(message.clone())
             }))
-            .children(settings_modal)
             .children(sync_modal)
             .children(import_modal)
             .children(export_modal)
@@ -2243,9 +2264,11 @@ struct MainContentProps<'a> {
     item_menu_open: Option<&'a String>,
     hide_codes: bool,
     digit_style: DigitStyle,
+    active_tab: ReadyTab,
+    settings: SettingsPageProps<'a>,
 }
 
-struct SettingsModalProps<'a> {
+struct SettingsPageProps<'a> {
     proton: ProtonSyncPanelProps<'a>,
     import_provider: ImportProvider,
     backup_directory: Option<PathBuf>,
@@ -2267,6 +2290,96 @@ struct ProtonSyncPanelProps<'a> {
 fn main_content(
     theme: Theme,
     props: MainContentProps<'_>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let active_content = match props.active_tab {
+        ReadyTab::Tokens => tokens_page(theme, &props, cx).into_any_element(),
+        ReadyTab::Settings => settings_page(theme, &props.settings, cx).into_any_element(),
+    };
+
+    div()
+        .size_full()
+        .flex()
+        .child(left_sidebar(theme, props.active_tab, cx))
+        .child(div().flex_1().min_w_0().size_full().child(active_content))
+}
+
+fn left_sidebar(
+    theme: Theme,
+    active_tab: ReadyTab,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    div()
+        .id("left-sidebar")
+        .w(px(88.0))
+        .h_full()
+        .flex_shrink_0()
+        .border_r_1()
+        .border_color(theme.border)
+        .bg(theme.panel)
+        .p(px(8.0))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(sidebar_button(
+            theme,
+            ReadyTab::Tokens,
+            "◫",
+            active_tab == ReadyTab::Tokens,
+            cx.listener(RootView::select_tokens),
+        ))
+        .child(sidebar_button(
+            theme,
+            ReadyTab::Settings,
+            "⚙",
+            active_tab == ReadyTab::Settings,
+            cx.listener(RootView::select_settings),
+        ))
+}
+
+fn sidebar_button(
+    theme: Theme,
+    tab: ReadyTab,
+    icon: &'static str,
+    selected: bool,
+    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let background = if selected {
+        theme.background
+    } else {
+        theme.panel
+    };
+    let border = if selected { theme.accent } else { theme.border };
+    let text = if selected {
+        theme.text
+    } else {
+        theme.muted_text
+    };
+
+    div()
+        .id(SharedString::from(format!("sidebar-{}", tab.label())))
+        .w_full()
+        .rounded_md()
+        .border_1()
+        .border_color(border)
+        .bg(background)
+        .text_color(text)
+        .cursor_pointer()
+        .px_2()
+        .py_2()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .active(|style| style.opacity(0.85))
+        .child(div().text_size(px(18.0)).child(icon))
+        .child(div().text_size(px(11.0)).child(tab.label()))
+        .on_click(listener)
+}
+
+fn tokens_page(
+    theme: Theme,
+    props: &MainContentProps<'_>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let has_items = !props.state.items.is_empty();
@@ -2322,12 +2435,7 @@ fn main_content(
                         .text_size(px(13.0))
                         .whitespace_nowrap()
                         .child(status)
-                }))
-                .child(icon_button(
-                    "⚙",
-                    "Settings",
-                    cx.listener(RootView::toggle_settings),
-                )),
+                })),
         )
         .when(!has_items, |this| {
             this.child(empty_state_panel(theme, search_active, cx))
@@ -2479,9 +2587,9 @@ fn modal_panel(
         .into_any_element()
 }
 
-fn settings_modal(
+fn settings_page(
     theme: Theme,
-    props: SettingsModalProps<'_>,
+    props: &SettingsPageProps<'_>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let hide_label = if props.hide_codes {
@@ -2502,150 +2610,153 @@ fn settings_modal(
         .unwrap_or_else(|| "Not configured".to_string());
 
     let scroll_content = div()
-        .id("settings-body")
+        .id("settings-page-scroll")
         .size_full()
         .overflow_y_scroll()
         .scrollbar_width(px(8.0))
         .track_scroll(&props.scroll_handle)
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p(px(14.0))
-        .child(settings_section(
-            theme,
-            "Security",
-            vec![
-                sync_settings_row(theme, &props.proton, cx).into_any_element(),
-                settings_row(
-                    theme,
-                    "App lock",
-                    "Protect local encrypted storage with a password.".to_string(),
-                    secondary_button("Set password", cx.listener(RootView::open_lock_modal))
-                        .into_any_element(),
-                )
-                .into_any_element(),
-                settings_row(
-                    theme,
-                    "Hide codes",
-                    "Mask current and next one-time codes on cards.".to_string(),
-                    secondary_button(hide_label, cx.listener(RootView::toggle_hide_codes))
-                        .into_any_element(),
-                )
-                .into_any_element(),
-            ],
-        ))
-        .child(settings_section(
-            theme,
-            "Backups",
-            vec![
-                settings_row(
-                    theme,
-                    "Automatic backups",
-                    backup_detail,
-                    secondary_button("Configure", cx.listener(RootView::open_backup_modal))
-                        .into_any_element(),
-                )
-                .into_any_element(),
-                props
-                    .backup_directory
-                    .as_ref()
-                    .map(|_| {
-                        settings_row(
-                            theme,
-                            "Backup folder",
-                            backup_directory,
-                            secondary_button("Change", cx.listener(RootView::open_backup_modal))
-                                .into_any_element(),
-                        )
-                        .into_any_element()
-                    })
-                    .unwrap_or_else(|| div().hidden().into_any_element()),
-            ],
-        ))
-        .child(settings_section(
-            theme,
-            "Appearance",
-            vec![
-                settings_row(
-                    theme,
-                    "Digit style",
-                    digit_detail,
-                    secondary_button("Toggle style", cx.listener(RootView::toggle_digit_style))
-                        .into_any_element(),
-                )
-                .into_any_element(),
-            ],
-        ))
-        .child(settings_section(
-            theme,
-            "Manage your data",
-            vec![
-                settings_row(
-                    theme,
-                    "Import",
-                    import_provider_label(props.import_provider).to_string(),
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(secondary_button(
-                            "Change type",
-                            cx.listener(RootView::cycle_import_provider),
-                        ))
-                        .child(primary_button(
-                            "Import",
-                            cx.listener(RootView::open_import_modal),
-                        ))
-                        .into_any_element(),
-                )
-                .into_any_element(),
-                settings_row(
-                    theme,
-                    "Export",
-                    "Save a Proton Authenticator JSON export.".to_string(),
-                    primary_button("Export", cx.listener(RootView::open_export_modal))
-                        .into_any_element(),
-                )
-                .into_any_element(),
-                settings_row(
-                    theme,
-                    "Reset local data",
-                    "Remove local entries, keys, settings, and backup state from this device."
-                        .to_string(),
-                    danger_button("Reset", cx.listener(RootView::request_local_reset))
-                        .into_any_element(),
-                )
-                .into_any_element(),
-            ],
-        ))
         .child(
             div()
+                .w_full()
+                .max_w(px(900.0))
+                .p(px(24.0))
+                .pr(px(32.0))
                 .flex()
-                .justify_between()
+                .flex_col()
                 .gap_3()
-                .text_size(px(12.0))
-                .text_color(theme.muted_text)
-                .child(format!("Baryon v{}", env!("CARGO_PKG_VERSION")))
-                .child("Unofficial native authenticator client"),
+                .child(div().text_xl().child("Settings"))
+                .child(settings_section(
+                    theme,
+                    "Security",
+                    vec![
+                        sync_settings_row(theme, &props.proton, cx).into_any_element(),
+                        settings_row(
+                            theme,
+                            "App lock",
+                            "Protect local encrypted storage with a password.".to_string(),
+                            secondary_button(
+                                "Set password",
+                                cx.listener(RootView::open_lock_modal),
+                            )
+                            .into_any_element(),
+                        )
+                        .into_any_element(),
+                        settings_row(
+                            theme,
+                            "Hide codes",
+                            "Mask current and next one-time codes on cards.".to_string(),
+                            secondary_button(hide_label, cx.listener(RootView::toggle_hide_codes))
+                                .into_any_element(),
+                        )
+                        .into_any_element(),
+                    ],
+                ))
+                .child(settings_section(
+                    theme,
+                    "Backups",
+                    vec![
+                        settings_row(
+                            theme,
+                            "Automatic backups",
+                            backup_detail,
+                            secondary_button("Configure", cx.listener(RootView::open_backup_modal))
+                                .into_any_element(),
+                        )
+                        .into_any_element(),
+                        props
+                            .backup_directory
+                            .as_ref()
+                            .map(|_| {
+                                settings_row(
+                                    theme,
+                                    "Backup folder",
+                                    backup_directory,
+                                    secondary_button(
+                                        "Change",
+                                        cx.listener(RootView::open_backup_modal),
+                                    )
+                                    .into_any_element(),
+                                )
+                                .into_any_element()
+                            })
+                            .unwrap_or_else(|| div().hidden().into_any_element()),
+                    ],
+                ))
+                .child(settings_section(
+                    theme,
+                    "Appearance",
+                    vec![
+                        settings_row(
+                            theme,
+                            "Digit style",
+                            digit_detail,
+                            secondary_button(
+                                "Toggle style",
+                                cx.listener(RootView::toggle_digit_style),
+                            )
+                            .into_any_element(),
+                        )
+                        .into_any_element(),
+                    ],
+                ))
+                .child(settings_section(
+                    theme,
+                    "Manage your data",
+                    vec![
+                        settings_row(
+                            theme,
+                            "Import",
+                            import_provider_label(props.import_provider).to_string(),
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(secondary_button(
+                                    "Change type",
+                                    cx.listener(RootView::cycle_import_provider),
+                                ))
+                                .child(primary_button(
+                                    "Import",
+                                    cx.listener(RootView::open_import_modal),
+                                ))
+                                .into_any_element(),
+                        )
+                        .into_any_element(),
+                        settings_row(
+                            theme,
+                            "Export",
+                            "Save a Proton Authenticator JSON export.".to_string(),
+                            primary_button("Export", cx.listener(RootView::open_export_modal))
+                                .into_any_element(),
+                        )
+                        .into_any_element(),
+                        settings_row(
+                            theme,
+                            "Reset local data",
+                            "Remove local entries, keys, settings, and backup state from this device."
+                                .to_string(),
+                            danger_button("Reset", cx.listener(RootView::request_local_reset))
+                                .into_any_element(),
+                        )
+                        .into_any_element(),
+                    ],
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .gap_3()
+                        .text_size(px(12.0))
+                        .text_color(theme.muted_text)
+                        .child(format!("Baryon v{}", env!("CARGO_PKG_VERSION")))
+                        .child("Unofficial native authenticator client"),
+                ),
         );
 
-    let body = div()
+    div()
+        .size_full()
         .relative()
-        .h(px(340.0))
         .child(scroll_content)
         .child(settings_scrollbar(theme, &props.scroll_handle).into_any_element())
-        .into_any_element();
-
-    modal_overlay(
-        "settings-modal-overlay",
-        theme,
-        modal_panel(
-            theme,
-            px(560.0),
-            "Settings",
-            body,
-            cx.listener(RootView::toggle_settings),
-        ),
-    )
 }
 
 fn sync_auth_modal(
@@ -3829,7 +3940,7 @@ fn base_button(
 #[cfg(test)]
 mod tests {
     use super::{
-        ProtonAuthStatus, issuer_initials, item_display_name, requires_proton_key_unlock,
+        ProtonAuthStatus, ReadyTab, issuer_initials, item_display_name, requires_proton_key_unlock,
         sync_summary_message,
     };
     use authenticator_app::SyncSummary;
@@ -3866,6 +3977,12 @@ mod tests {
             .badge_label(),
             "Connected"
         );
+    }
+
+    #[test]
+    fn ready_tab_labels_are_stable() {
+        assert_eq!(ReadyTab::Tokens.label(), "Tokens");
+        assert_eq!(ReadyTab::Settings.label(), "Settings");
     }
 
     #[test]
