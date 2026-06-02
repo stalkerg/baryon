@@ -130,7 +130,7 @@ Baryon does not implement a `Discover Proton` product-promotion section. Setting
 support actions instead:
 
 - `How to use` opens the Baryon project page/documentation.
-- `Report an issue` opens the Baryon Radicle project page.
+- `Report an issue` opens the Baryon Radicle issue tracker.
 - `View logs` opens Baryon's native log folder.
 
 The Device sync modal may offer a plain `Create account` action to Proton's account signup page,
@@ -142,3 +142,4 @@ because that is directly required for the sync workflow and does not imply Baryo
   Proton marketing blocks.
 - Baryon's unofficial status remains visible in `About Baryon`.
 - Support and logs are focused on this project and on local troubleshooting.
+- Issue reporting points directly to the Radicle issue tracker for this project.

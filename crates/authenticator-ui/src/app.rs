@@ -93,6 +93,8 @@ const BARYON_APP_ICON_PNG: &[u8] =
     include_bytes!("../../../packaging/flatpak/icons/hicolor/256x256/apps/dev.stalkerg.Baryon.png");
 const BARYON_PROJECT_URL: &str =
     "https://app.radicle.xyz/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt";
+const BARYON_ISSUES_URL: &str =
+    "https://radicle.network/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt/issues";
 const PROTON_SIGNUP_URL: &str = "https://account.proton.me/signup";
 static ISSUER_MAPPER: OnceLock<TOTPIssuerMapper> = OnceLock::new();
 static BARYON_APP_ICON: OnceLock<Arc<Image>> = OnceLock::new();
@@ -1428,9 +1430,8 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        cx.open_url(BARYON_PROJECT_URL);
-        self.state.notification =
-            Some("Opened the Baryon Radicle project page for feedback".to_string());
+        cx.open_url(BARYON_ISSUES_URL);
+        self.state.notification = Some("Opened the Baryon Radicle issue tracker".to_string());
         cx.notify();
     }
 
@@ -4235,7 +4236,7 @@ fn settings_page(
                         settings_row(
                             theme,
                             "Report an issue",
-                            "Open the Baryon Radicle project page for feedback.".to_string(),
+                            "Open the Baryon Radicle issue tracker.".to_string(),
                             secondary_button("Open", cx.listener(RootView::open_report_issue))
                                 .into_any_element(),
                         )
@@ -6468,17 +6469,18 @@ fn base_button(
 #[cfg(test)]
 mod tests {
     use super::{
-        AddFormValues, BARYON_APP_ICON_PNG, BARYON_PROJECT_URL, DEFAULT_WINDOW_WIDTH, DigitStyle,
-        ISSUER_FALLBACK_GRADIENT_SLICES, ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportRunReport,
-        NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, PROTON_SIGNUP_URL, ProtonAuthStatus,
-        READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP,
-        TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING,
-        TOKEN_GRID_SCROLLBAR_WIDTH, about_baryon_unofficial_note, about_baryon_version_label,
-        app_lock_detail, backup_settings_detail, bool_from_setting, bool_setting_value,
-        countdown_label, dismiss_open_item_menu, entry_form_payload_from_values,
-        file_url_from_path, import_failure_message, import_provider_allows_multiple_files,
-        import_provider_file_hint, import_provider_instruction, import_provider_requires_password,
-        import_run_detail, interpolate_rgba, issuer_fallback_background, issuer_fallback_border,
+        AddFormValues, BARYON_APP_ICON_PNG, BARYON_ISSUES_URL, BARYON_PROJECT_URL,
+        DEFAULT_WINDOW_WIDTH, DigitStyle, ISSUER_FALLBACK_GRADIENT_SLICES,
+        ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportRunReport, NOTIFICATION_VISIBLE_TICKS,
+        NotificationLifetime, PROTON_SIGNUP_URL, ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab,
+        TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING,
+        TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, about_baryon_unofficial_note,
+        about_baryon_version_label, app_lock_detail, backup_settings_detail, bool_from_setting,
+        bool_setting_value, countdown_label, dismiss_open_item_menu,
+        entry_form_payload_from_values, file_url_from_path, import_failure_message,
+        import_provider_allows_multiple_files, import_provider_file_hint,
+        import_provider_instruction, import_provider_requires_password, import_run_detail,
+        interpolate_rgba, issuer_fallback_background, issuer_fallback_border,
         issuer_fallback_gradient_color, issuer_fallback_warm_bottom, issuer_icon_url,
         issuer_initials, item_display_name, item_sync_indicator_enabled,
         last_backup_relative_label, looks_like_supported_authenticator_uri, next_focus_index,
@@ -6588,6 +6590,10 @@ mod tests {
     #[test]
     fn support_links_and_log_file_url_are_stable() {
         assert!(BARYON_PROJECT_URL.contains("rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt"));
+        assert_eq!(
+            BARYON_ISSUES_URL,
+            "https://radicle.network/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt/issues"
+        );
         assert_eq!(PROTON_SIGNUP_URL, "https://account.proton.me/signup");
         assert_eq!(
             file_url_from_path(Path::new("/home/alice/Baryon Logs")),

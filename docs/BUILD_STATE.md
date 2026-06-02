@@ -553,6 +553,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 
 - Added Settings support/logs and Device sync UX parity work:
   - Settings now has a `Support` section with `How to use`, `Report an issue`, and `View logs`;
+  - `Report an issue` now targets the Baryon Radicle issue tracker directly;
   - `Discover Proton` is intentionally omitted and recorded as DD-005 to keep Baryon clearly unofficial;
   - Baryon now writes native logs to the XDG state directory as `logs/baryon.log` while preserving terminal logging for `cargo run`;
   - `View logs` opens the native log folder through GPUI desktop URL handling;
@@ -585,26 +586,27 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 ## Next Actions
 
 1. Manually launch `cargo run`, close the window normally, and verify no close-time `window not found` error is emitted.
-2. Manually launch `cargo run` and verify native drag/drop reorder across token cards, including top/bottom autoscroll with enough entries.
-3. Verify the expanded add/edit modal against the original Tauri form behavior.
-4. Test adding a manual TOTP with non-default digits/period/algorithm, a Steam entry, and a pasted `otpauth://` URI.
-5. Verify issuer logos load for known issuers such as Proton/GitHub/Google and that unknown issuers show the single-character fallback.
-6. Verify Settings → Appearance persists Theme, Digit style, Hide codes, and Animate code change across `cargo run` restarts.
-7. Verify the search field and modal text inputs on the Light theme from `cargo run`.
-8. Verify the token countdown number is readable on both Dark and Light themes.
-9. Verify unknown-issuer fallback letters on the Light theme have enough badge contrast without looking heavy.
-10. Verify export password confirmation and explicit export-without-password flow.
-11. Verify backup enable/change/run-now/disable flows and last-backup detail.
-12. Verify app-lock None/Password selector, password change, and disable flow.
-13. Verify fallback-storage warning and Secure now flow on a machine/session where fallback mode is active.
-14. Verify import provider groups, unsupported Authy/Microsoft copy, encrypted-import password retry, Google QR multi-file import, and import result feedback.
-15. Verify Settings support links, View logs, and that `baryon.log` is written during `cargo run`.
-16. Verify selected token keyboard copy with Enter/Space and delete confirmation with Delete when search is not focused.
-17. Verify fatal error screen `View logs` if a boot/storage error is encountered.
-18. Use `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` as the checklist before any further GPUI UI edits.
-19. Compare the GPUI Tokens destination, empty state, cards, Settings destination, and add/edit modal against the original Tauri app plus DD-001/DD-002/DD-003.
-20. Re-test the real Proton login/2FA/key-unlock flow from `cargo run` and verify that sync fetches remote codes into the `Tokens` destination.
-21. Exercise deeper native sync scenarios against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
+2. Investigate clean GPUI/Linux support for release-only content protection, `accept_first_mouse` parity, and screenshot/privacy behavior.
+3. Manually launch `cargo run` and verify native drag/drop reorder across token cards, including top/bottom autoscroll with enough entries.
+4. Verify the expanded add/edit modal against the original Tauri form behavior.
+5. Test adding a manual TOTP with non-default digits/period/algorithm, a Steam entry, and a pasted `otpauth://` URI.
+6. Verify issuer logos load for known issuers such as Proton/GitHub/Google and that unknown issuers show the single-character fallback.
+7. Verify Settings → Appearance persists Theme, Digit style, Hide codes, and Animate code change across `cargo run` restarts.
+8. Verify the search field and modal text inputs on the Light theme from `cargo run`.
+9. Verify the token countdown number is readable on both Dark and Light themes.
+10. Verify unknown-issuer fallback letters on the Light theme have enough badge contrast without looking heavy.
+11. Verify export password confirmation and explicit export-without-password flow.
+12. Verify backup enable/change/run-now/disable flows and last-backup detail.
+13. Verify app-lock None/Password selector, password change, and disable flow.
+14. Verify fallback-storage warning and Secure now flow on a machine/session where fallback mode is active.
+15. Verify import provider groups, unsupported Authy/Microsoft copy, encrypted-import password retry, Google QR multi-file import, and import result feedback.
+16. Verify Settings support links, View logs, and that `baryon.log` is written during `cargo run`.
+17. Verify selected token keyboard copy with Enter/Space and delete confirmation with Delete when search is not focused.
+18. Verify fatal error screen `View logs` if a boot/storage error is encountered.
+19. Use `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` as the checklist before any further GPUI UI edits.
+20. Compare the GPUI Tokens destination, empty state, cards, Settings destination, and add/edit modal against the original Tauri app plus DD-001/DD-002/DD-003.
+21. Re-test the real Proton login/2FA/key-unlock flow from `cargo run` and verify that sync fetches remote codes into the `Tokens` destination.
+22. Exercise deeper native sync scenarios against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
 
 ## Open Decisions / Blockers
 

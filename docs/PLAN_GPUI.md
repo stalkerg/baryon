@@ -131,9 +131,9 @@ Implemented in Baryon after this plan refresh:
 - encrypted-provider password retry flow that stays inside the import modal;
 - detailed import result feedback for imported/skipped entries and per-file failures.
 
-Missing or incomplete:
+Remaining optional polish:
 
-- native file-picker extension filters per provider. Current GPUI `PathPromptOptions` exposes files/directories/multiple/prompt, but not provider-specific extension filters, so Baryon shows expected-file hints instead of pretending filters exist.
+- native file-picker extension filters per provider are desirable but not required for current parity. Current GPUI `PathPromptOptions` exposes files/directories/multiple/prompt, but not provider-specific extension filters, so Baryon shows expected-file hints instead of pretending filters exist.
 
 #### 3. Export and backup modal parity
 
@@ -171,9 +171,9 @@ Implemented in Baryon after this plan refresh:
 - app logs are written to the XDG state directory as `logs/baryon.log`;
 - `Discover Proton` is intentionally omitted and recorded in `docs/DESIGN_DECISIONS.md` DD-005 because Baryon is unofficial.
 
-Missing or incomplete:
+Resolved project decision:
 
-- exact Radicle issue URL can be refined once the preferred issue workflow is finalized.
+- `Report an issue` opens Baryon's Radicle issue tracker at `https://radicle.network/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt/issues`.
 
 #### 6. Fallback storage warning parity
 
@@ -208,10 +208,10 @@ Implemented in Baryon after this plan refresh:
 - `Delete` opens delete confirmation for the selected token when no modal/text field is active;
 - `Ctrl+,` opens Settings.
 
-Missing or incomplete:
+Accepted current state:
 
-- keyboard path to non-delete item context actions can still be refined;
-- initial search focus behavior should be checked against the original during manual testing.
+- keyboard copy/delete is enough for the current milestone; keyboard paths to Edit/Move actions are not needed right now.
+- initial search focus behavior should still be checked during manual testing.
 
 #### 9. Error and recovery screen polish
 
@@ -229,35 +229,28 @@ Missing or incomplete:
 
 Original Tauri window/runtime details not yet matched or reviewed:
 
-- content protection outside debug builds;
-- `accept_first_mouse(true)` equivalent, if GPUI exposes it;
-- update bar / Linux update instructions equivalent;
-- opening external support URLs through native desktop mechanisms;
-- screenshot/privacy behavior needs an explicit GPUI feasibility decision.
+- content protection outside debug builds is desirable if GPUI/Linux exposes a clean native path;
+- `accept_first_mouse(true)` equivalent is desirable if GPUI exposes it;
+- screenshot/privacy behavior needs an explicit GPUI feasibility decision;
+- opening external support URLs through native desktop mechanisms is implemented through GPUI `open_url`;
+- update bar / Linux update instructions are intentionally not needed for the current Radicle/Flatpak stage.
 
 ### P2 — Nice-to-have or explicitly defer
 
 #### 11. Import provider details
 
 - exact original copy for every provider instruction;
-- `Need more help?` link;
+- `Need more help?` link, desirable but not first priority;
 - multiple provider-specific file selection rules;
 - preserving unsupported providers in the UI as disabled/informational choices.
 
 #### 12. Native context menu fidelity
 
-The original uses a Tauri/native OS context menu for item actions. Baryon currently uses an in-app GPUI menu.
-
-This can remain an accepted GPUI-native deviation if documented, but should be checked for:
-
-- no click-through;
-- closes on outside click;
-- no copy leakage when menu is used;
-- keyboard/focus behavior.
+The original uses a Tauri/native OS context menu for item actions. Baryon currently uses an in-app GPUI menu. This is accepted for the current milestone because it now closes on outside click and no longer leaks copy events through the menu/modal surfaces.
 
 #### 13. Update/distribution UX
 
-The original has an update check/update bar. For Baryon's current Radicle/Flatpak development target, this may be deferred, but it needs an explicit release decision.
+The original has an update check/update bar. Baryon intentionally does not implement this for the current Radicle/Flatpak stage. Release/update UX can be revisited only when the distribution channel is defined.
 
 ## Validation Checklist
 
@@ -311,14 +304,14 @@ Expected result: no runtime/path dependency on `../proton-sdk-rs2`.
 - encrypted Ente import;
 - Proton Pass ZIP import;
 - Google QR image import;
-- Google multi-QR import once implemented;
+- Google multi-QR import;
 - skipped-entry summary;
 - manual export without password;
 - manual export with password;
 - backup enable/configure;
 - backup run now;
 - backup pruning keeps the latest 5 daily backups;
-- backup disable once implemented.
+- backup disable.
 
 ### Security
 
@@ -328,7 +321,7 @@ Expected result: no runtime/path dependency on `../proton-sdk-rs2`.
 - failed unlock attempts increment;
 - destructive reset after maximum failed unlock attempts;
 - reset local data clears entries/keys/settings/backup state;
-- fallback warning and secure-now rotation once implemented.
+- fallback warning and secure-now rotation.
 
 ### UI parity
 
