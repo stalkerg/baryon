@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 ## Current Stage
 
 - Stage: Phase 7 — GPUI UI parity with the original Tauri Authenticator app
-- Status: in progress — token-card clipboard works on KDE/Wayland; add/edit modal parity, native drag/drop reorder, context-menu outside-click dismissal, original-style sync toggle behavior, original issuer-logo lookup, and gradient fallback glyphs are implemented for cargo-run validation
+- Status: in progress — token-card clipboard works on KDE/Wayland; add/edit modal parity, native drag/drop reorder, context-menu outside-click dismissal, original-style sync toggle behavior, original issuer-logo lookup, gradient fallback glyphs, and Baryon app icons are implemented for cargo-run validation
 - Last updated: 2026-06-02
 
 ## Governing Constraints
@@ -493,12 +493,18 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo fmt --all`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`.
+- Generated Baryon app icons:
+  - replaced the old atom-style icon with a three-quark baryon motif using a Y-shaped strong-force flux tube;
+  - generated hicolor PNG icons at 16, 24, 32, 48, 64, 128, 256, and 512 pixels plus the scalable SVG;
+  - updated the Flatpak manifest to install the full hicolor icon set;
+  - set the GPUI Linux window app-id to `dev.stalkerg.Baryon` for desktop grouping/icon lookup.
+- Added icon asset regression tests covering the baryon motif, PNG dimensions, and Flatpak hicolor install command.
 
 ## Test Coverage Snapshot
 
-- 96 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
+- 99 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, Proton auth UI status mapping, Authenticator API payload/base64/response-code mapping, remote key PGP encryption/decryption, remote entry encrypt/decrypt mapping, synced-delete tombstones, sync summary UI messaging, and restored-session key-unlock detection.
-- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup including remote-key and pending-order cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, stable ready-tab labels, Settings row separator placement, Tab focus wrapping, toast auto-dismiss lifetime, lowercase Proton passphrase-unlock error detection, add/edit form URI parsing and advanced-option payload mapping, Steam option normalization, pure token drag/drop reorder mapping, token-grid drag autoscroll edge behavior, token action-menu dismissal state, original-style Proton sync toggle state, original issuer-logo catalog/fallback behavior, fallback native gradient glyph color interpolation, unsynced-item logo indicator state, GPUI HTTP client user-agent wiring, a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency, and a guard that keeps the local GPUI Wayland clipboard serial patch wired.
+- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup including remote-key and pending-order cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, stable ready-tab labels, Settings row separator placement, Tab focus wrapping, toast auto-dismiss lifetime, lowercase Proton passphrase-unlock error detection, add/edit form URI parsing and advanced-option payload mapping, Steam option normalization, pure token drag/drop reorder mapping, token-grid drag autoscroll edge behavior, token action-menu dismissal state, original-style Proton sync toggle state, original issuer-logo catalog/fallback behavior, fallback native gradient glyph color interpolation, unsynced-item logo indicator state, GPUI HTTP client user-agent wiring, app icon hicolor asset/manifest coverage, a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency, and a guard that keeps the local GPUI Wayland clipboard serial patch wired.
 - Flatpak validation now covers a full development `flatpak-builder --force-clean` release build without `proton-sdk-rs2`, plus sandbox smoke checks for installed files and dynamic-library resolution.
 
 ## Next Actions

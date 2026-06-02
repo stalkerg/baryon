@@ -57,11 +57,12 @@ modules:
         path: dev.stalkerg.Baryon.desktop
       - type: file
         path: dev.stalkerg.Baryon.metainfo.xml
-      - type: file
-        path: icons/hicolor/scalable/apps/dev.stalkerg.Baryon.svg
+      - type: dir
+        path: icons
+        dest: icons
     build-commands:
       - cd baryon && cargo build --release --locked
       - install -Dm755 baryon/target/release/baryon /app/bin/baryon
       - install -Dm644 dev.stalkerg.Baryon.desktop /app/share/applications/dev.stalkerg.Baryon.desktop
       - install -Dm644 dev.stalkerg.Baryon.metainfo.xml /app/share/metainfo/dev.stalkerg.Baryon.metainfo.xml
-      - install -Dm644 dev.stalkerg.Baryon.svg /app/share/icons/hicolor/scalable/apps/dev.stalkerg.Baryon.svg
+      - find icons/hicolor -type f -name 'dev.stalkerg.Baryon.*' -exec sh -c 'for icon; do install -Dm644 "$icon" "/app/share/$icon"; done' sh {} +

@@ -89,3 +89,25 @@ with each slice interpolating from the theme accent purple at the top to a muted
 - The logo request is limited to the fixed catalog URL for the matched issuer and does not include token secrets or account names.
 - The fallback gradient is limited to the glyph itself; it does not reintroduce per-card gradients or decorative card effects.
 - This keeps the GPUI port aligned with the original app without introducing a browser, WebView, Tauri, React, or JS image path.
+
+## DD-004 — App Icon Uses a Three-Quark Baryon Motif
+
+- Status: accepted
+- Date: 2026-06-02
+
+### Context
+
+Baryon is an unofficial app name derived from particle physics: a baryon is a hadron made from
+three quarks. The app icon should reflect Baryon's own name and identity, not Proton branding.
+
+### Decision
+
+The app icon uses a dark rounded-square native-app shape with three quark nodes connected by a
+Y-shaped strong-force flux tube. The colors reuse Baryon's UI palette direction: purple accent,
+muted warm amber, soft lavender, and the existing dark background.
+
+### Consequences
+
+- The icon signals "Baryon" through the three-quark structure.
+- It does not use Proton marks, Proton colors as a brand signal, or a generic authenticator lock/key metaphor.
+- Flatpak packaging installs both the scalable SVG and generated hicolor PNG sizes for desktop compatibility.
