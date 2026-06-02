@@ -63,6 +63,8 @@ const TOKEN_GRID_GAP: f32 = 12.0;
 const TOKEN_CARD_BASIS: f32 = 312.0;
 const TOKEN_CARD_MIN_WIDTH: f32 = 280.0;
 const TOKEN_CARD_MAX_WIDTH: f32 = 380.0;
+const TOKEN_DRAG_AUTOSCROLL_EDGE: f32 = 48.0;
+const TOKEN_DRAG_AUTOSCROLL_STEP: f32 = 18.0;
 const TOTP_DIGIT_OPTIONS: [u8; 3] = [6, 7, 8];
 const TOTP_PERIOD_OPTIONS: [u16; 2] = [30, 60];
 const TOTP_ALGORITHM_OPTIONS: [OtpAlgorithm; 3] = [
@@ -427,6 +429,101 @@ enum MoveDirection {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct TokenDragInfo {
+    id: String,
+    display_name: String,
+}
+
+struct TokenDragPreview {
+    display_name: String,
+    position: gpui::Point<gpui::Pixels>,
+    theme: Theme,
+}
+
+impl TokenDragPreview {
+    fn new(display_name: String, position: gpui::Point<gpui::Pixels>, theme: Theme) -> Self {
+        Self {
+            display_name,
+            position,
+            theme,
+        }
+    }
+}
+
+impl Render for TokenDragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .pl(self.position.x - px(150.0))
+            .pt(self.position.y - px(32.0))
+            .child(
+                div()
+                    .w(px(300.0))
+                    .min_h(px(64.0))
+                    .rounded_md()
+                    .bg(self.theme.panel)
+                    .border_1()
+                    .border_color(self.theme.accent)
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .text_color(self.theme.text)
+                    .child(self.display_name.clone()),
+            )
+    }
+}
+
+fn ordered_ids_after_move(
+    ordered_ids: &[String],
+    moved_id: &str,
+    direction: MoveDirection,
+) -> Option<Vec<String>> {
+    let from = ordered_ids.iter().position(|id| id == moved_id)?;
+    let to = match direction {
+        MoveDirection::Up if from > 0 => from - 1,
+        MoveDirection::Down if from + 1 < ordered_ids.len() => from + 1,
+        _ => return None,
+    };
+    Some(reordered_ids(ordered_ids, from, to))
+}
+
+fn ordered_ids_after_drag_drop(
+    ordered_ids: &[String],
+    dragged_id: &str,
+    target_id: &str,
+) -> Option<Vec<String>> {
+    if dragged_id == target_id {
+        return None;
+    }
+    let from = ordered_ids.iter().position(|id| id == dragged_id)?;
+    let to = ordered_ids.iter().position(|id| id == target_id)?;
+    Some(reordered_ids(ordered_ids, from, to))
+}
+
+fn reordered_ids(ordered_ids: &[String], from: usize, to: usize) -> Vec<String> {
+    let mut next = ordered_ids.to_vec();
+    let moved = next.remove(from);
+    next.insert(to, moved);
+    next
+}
+
+fn token_drag_autoscroll_delta(
+    pointer_y: gpui::Pixels,
+    bounds: Bounds<gpui::Pixels>,
+) -> gpui::Pixels {
+    let edge = px(TOKEN_DRAG_AUTOSCROLL_EDGE);
+    let step = px(TOKEN_DRAG_AUTOSCROLL_STEP);
+
+    if pointer_y < bounds.top() + edge {
+        step
+    } else if pointer_y > bounds.bottom() - edge {
+        -step
+    } else {
+        px(0.0)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum ProtonAuthStatus {
     SignedOut,
     Busy { message: String },
@@ -527,6 +624,7 @@ struct RootView {
     search_input: Entity<TextInput>,
     _search_subscription: Subscription,
     settings_scroll_handle: ScrollHandle,
+    token_grid_scroll_handle: ScrollHandle,
     proton_username: Entity<TextInput>,
     proton_password: Entity<TextInput>,
     proton_second_factor_code: Entity<TextInput>,
@@ -626,6 +724,7 @@ impl RootView {
             search_input,
             _search_subscription: search_subscription,
             settings_scroll_handle: ScrollHandle::new(),
+            token_grid_scroll_handle: ScrollHandle::new(),
             proton_username,
             proton_password,
             proton_second_factor_code,
@@ -1489,37 +1588,64 @@ impl RootView {
             return;
         }
 
+        let ordered_ids = self.current_loaded_item_ids();
+        if !ordered_ids.iter().any(|item_id| item_id == &id) {
+            self.state.notification = Some("Entry was not found".to_string());
+        } else if let Some(next_order) = ordered_ids_after_move(&ordered_ids, &id, direction) {
+            self.commit_token_reorder(next_order, id, window, cx);
+        } else {
+            self.state.notification = Some("Entry is already at that edge".to_string());
+        }
+        cx.notify();
+    }
+
+    fn drop_token_on_target(
+        &mut self,
+        dragged_id: String,
+        target_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.state.search_query.trim().is_empty() {
+            self.state.notification = Some("Clear search before reordering entries".to_string());
+            cx.notify();
+            return;
+        }
+
+        let ordered_ids = self.current_loaded_item_ids();
+        if !ordered_ids.iter().any(|item_id| item_id == &dragged_id)
+            || !ordered_ids.iter().any(|item_id| item_id == &target_id)
+        {
+            self.state.notification = Some("Entry was not found".to_string());
+        } else if let Some(next_order) =
+            ordered_ids_after_drag_drop(&ordered_ids, &dragged_id, &target_id)
+        {
+            self.commit_token_reorder(next_order, dragged_id, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn current_loaded_item_ids(&self) -> Vec<String> {
+        self.loaded_items
+            .iter()
+            .map(|item| item.id.clone())
+            .collect()
+    }
+
+    fn commit_token_reorder(
+        &mut self,
+        ordered_ids: Vec<String>,
+        moved_item_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
-                let moved_item_id = id.clone();
-                let result = self.runtime.block_on(async {
-                    let mut items = service.list_items().await?;
-                    let Some(index) = items.iter().position(|item| item.id == moved_item_id) else {
-                        return Err(authenticator_app::AppError::Storage(
-                            authenticator_storage::StorageError::ItemNotFound(moved_item_id),
-                        ));
-                    };
-                    let target_index = match direction {
-                        MoveDirection::Up if index > 0 => Some(index - 1),
-                        MoveDirection::Down if index + 1 < items.len() => Some(index + 1),
-                        _ => None,
-                    };
-                    if let Some(target_index) = target_index {
-                        items.swap(index, target_index);
-                        let ordered_ids =
-                            items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
-                        service.reorder_items(&ordered_ids).await?;
-                    }
-                    Ok::<_, authenticator_app::AppError>(target_index.is_some())
-                });
-
-                match result {
-                    Ok(true) => {
+                match self.runtime.block_on(service.reorder_items(&ordered_ids)) {
+                    Ok(()) => {
+                        self.item_menu_open = None;
                         self.reload_after_local_change("Entries reordered".to_string());
-                        self.sync_proton_reorder_after_local_move(id, window, cx);
-                    }
-                    Ok(false) => {
-                        self.state.notification = Some("Entry is already at that edge".to_string())
+                        self.sync_proton_reorder_after_local_move(moved_item_id, window, cx);
                     }
                     Err(err) => {
                         self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
@@ -1529,7 +1655,31 @@ impl RootView {
             Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
-        cx.notify();
+    }
+
+    fn autoscroll_token_grid(
+        &mut self,
+        event: &gpui::DragMoveEvent<TokenDragInfo>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let delta = token_drag_autoscroll_delta(event.event.position.y, event.bounds);
+        if delta == px(0.0) {
+            return;
+        }
+
+        let max_y = self.token_grid_scroll_handle.max_offset().height;
+        if max_y <= px(0.0) {
+            return;
+        }
+
+        let offset = self.token_grid_scroll_handle.offset();
+        let next_y = (offset.y + delta).clamp(-max_y, px(0.0));
+        if next_y != offset.y {
+            self.token_grid_scroll_handle
+                .set_offset(point(offset.x, next_y));
+            cx.notify();
+        }
     }
 
     fn sync_proton_reorder_after_local_move(
@@ -2597,6 +2747,7 @@ impl Render for RootView {
                 MainContentProps {
                     state: &self.state,
                     search_input: self.search_input.clone(),
+                    token_grid_scroll_handle: self.token_grid_scroll_handle.clone(),
                     proton_status: &self.proton_auth_status,
                     sync_in_progress: self.proton_sync_in_progress,
                     item_menu_open: self.item_menu_open.as_ref(),
@@ -2688,6 +2839,7 @@ impl Render for RootView {
 struct MainContentProps<'a> {
     state: &'a AuthenticatorAppState,
     search_input: Entity<TextInput>,
+    token_grid_scroll_handle: ScrollHandle,
     proton_status: &'a ProtonAuthStatus,
     sync_in_progress: bool,
     item_menu_open: Option<&'a String>,
@@ -2813,6 +2965,8 @@ fn tokens_page(
 ) -> impl IntoElement {
     let has_items = !props.state.items.is_empty();
     let search_active = !props.state.search_query.is_empty();
+    let drag_enabled =
+        has_items && props.state.items.len() > 1 && !search_active && !props.sync_in_progress;
     let cards = props
         .state
         .items
@@ -2820,12 +2974,15 @@ fn tokens_page(
         .map(|item| {
             let menu_open = props.item_menu_open.is_some_and(|id| id == &item.id);
             item_card(
-                item,
                 theme,
-                props.hide_codes,
-                props.digit_style,
-                menu_open,
-                &props.state.search_query,
+                TokenCardProps {
+                    item,
+                    hide_codes: props.hide_codes,
+                    digit_style: props.digit_style,
+                    menu_open,
+                    search_query: &props.state.search_query,
+                    drag_enabled,
+                },
                 cx,
             )
             .into_any_element()
@@ -2875,6 +3032,8 @@ fn tokens_page(
                     .id("items-grid")
                     .flex_1()
                     .overflow_y_scroll()
+                    .track_scroll(&props.token_grid_scroll_handle)
+                    .on_drag_move(cx.listener(RootView::autoscroll_token_grid))
                     .scrollbar_width(px(TOKEN_GRID_SCROLLBAR_WIDTH))
                     .pl(px(TOKEN_GRID_LEFT_PADDING))
                     .pr(px(TOKEN_GRID_RIGHT_PADDING))
@@ -4137,17 +4296,30 @@ fn status_panel(theme: Theme, title: &str, message: String) -> impl IntoElement 
         .child(div().text_color(theme.muted_text).child(message))
 }
 
-fn item_card(
-    item: &AuthenticatorItemViewModel,
-    theme: Theme,
+struct TokenCardProps<'a> {
+    item: &'a AuthenticatorItemViewModel,
     hide_codes: bool,
     digit_style: DigitStyle,
     menu_open: bool,
-    search_query: &str,
+    search_query: &'a str,
+    drag_enabled: bool,
+}
+
+fn item_card(
+    theme: Theme,
+    props: TokenCardProps<'_>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
+    let item = props.item;
     let copy_code = item.current_code.clone();
     let right_click_id = item.id.clone();
+    let drop_target_for_style = item.id.clone();
+    let drop_target_for_drop = item.id.clone();
+    let drag_info = TokenDragInfo {
+        id: item.id.clone(),
+        display_name: item_display_name(&item.issuer, &item.name),
+    };
+    let drag_preview_theme = theme;
     let countdown_ratio = if item.period == 0 {
         0.0
     } else {
@@ -4172,6 +4344,34 @@ fn item_card(
         .overflow_hidden()
         .cursor_pointer()
         .hover(move |style| style.bg(theme.panel_hover))
+        .when(props.drag_enabled, |this| {
+            this.cursor_move()
+                .on_drag(drag_info, move |info, position, _, cx| {
+                    cx.new(|_| {
+                        TokenDragPreview::new(
+                            info.display_name.clone(),
+                            position,
+                            drag_preview_theme,
+                        )
+                    })
+                })
+                .drag_over::<TokenDragInfo>(move |style, info, _, _| {
+                    if info.id == drop_target_for_style {
+                        style.opacity(0.72)
+                    } else {
+                        style.bg(theme.panel_hover).border_color(theme.accent)
+                    }
+                })
+                .on_drop(cx.listener(move |this, info: &TokenDragInfo, window, cx| {
+                    cx.stop_propagation();
+                    this.drop_token_on_target(
+                        info.id.clone(),
+                        drop_target_for_drop.clone(),
+                        window,
+                        cx,
+                    );
+                }))
+        })
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             this.copy_code_to_clipboard(copy_code.clone(), cx);
@@ -4197,7 +4397,7 @@ fn item_card(
                         .gap_1()
                         .child(div().truncate().child(highlighted_text(
                             &item.issuer,
-                            search_query,
+                            props.search_query,
                             theme,
                         )))
                         .child(
@@ -4205,7 +4405,7 @@ fn item_card(
                                 .text_size(px(13.0))
                                 .text_color(theme.muted_text)
                                 .truncate()
-                                .child(highlighted_text(&item.name, search_query, theme)),
+                                .child(highlighted_text(&item.name, props.search_query, theme)),
                         ),
                 )
                 .child(
@@ -4237,8 +4437,8 @@ fn item_card(
                         .truncate()
                         .child(code_display(
                             &item.current_code,
-                            hide_codes,
-                            digit_style,
+                            props.hide_codes,
+                            props.digit_style,
                             theme,
                             true,
                         )),
@@ -4264,7 +4464,7 @@ fn item_card(
                                 .whitespace_nowrap()
                                 .child(code_display(
                                     &item.next_code,
-                                    hide_codes,
+                                    props.hide_codes,
                                     DigitStyle::Plain,
                                     theme,
                                     false,
@@ -4272,7 +4472,7 @@ fn item_card(
                         ),
                 ),
         )
-        .children(menu_open.then(|| item_action_menu(item, theme, cx)))
+        .children(props.menu_open.then(|| item_action_menu(item, theme, cx)))
 }
 
 fn issuer_badge(theme: Theme, issuer: &str) -> impl IntoElement {
@@ -4680,14 +4880,17 @@ fn base_button(
 mod tests {
     use super::{
         AddFormValues, DEFAULT_WINDOW_WIDTH, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime,
-        ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS, TOKEN_GRID_GAP,
-        TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
-        entry_form_payload_from_values, issuer_initials, item_display_name,
-        looks_like_supported_authenticator_uri, next_focus_index, requires_proton_key_unlock,
-        settings_row_has_separator, sync_summary_message,
+        ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS,
+        TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING,
+        TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, entry_form_payload_from_values,
+        issuer_initials, item_display_name, looks_like_supported_authenticator_uri,
+        next_focus_index, ordered_ids_after_drag_drop, ordered_ids_after_move,
+        requires_proton_key_unlock, settings_row_has_separator, sync_summary_message,
+        token_drag_autoscroll_delta,
     };
     use authenticator_app::SyncSummary;
     use authenticator_domain::{EntryType, OtpAlgorithm};
+    use gpui::{Bounds, point, px};
 
     #[test]
     fn issuer_initials_use_words_or_first_graphemes() {
@@ -4833,6 +5036,51 @@ mod tests {
         assert_eq!(
             TOKEN_GRID_RIGHT_PADDING + TOKEN_GRID_SCROLLBAR_WIDTH,
             TOKEN_GRID_LEFT_PADDING
+        );
+    }
+
+    #[test]
+    fn reorder_helpers_move_items_by_action_or_drop_target() {
+        let ids = ["a", "b", "c", "d"]
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            ordered_ids_after_move(&ids, "c", super::MoveDirection::Up).unwrap(),
+            vec!["a", "c", "b", "d"]
+        );
+        assert_eq!(
+            ordered_ids_after_move(&ids, "b", super::MoveDirection::Down).unwrap(),
+            vec!["a", "c", "b", "d"]
+        );
+        assert!(ordered_ids_after_move(&ids, "a", super::MoveDirection::Up).is_none());
+        assert!(ordered_ids_after_move(&ids, "missing", super::MoveDirection::Down).is_none());
+
+        assert_eq!(
+            ordered_ids_after_drag_drop(&ids, "a", "c").unwrap(),
+            vec!["b", "c", "a", "d"]
+        );
+        assert_eq!(
+            ordered_ids_after_drag_drop(&ids, "d", "b").unwrap(),
+            vec!["a", "d", "b", "c"]
+        );
+        assert!(ordered_ids_after_drag_drop(&ids, "b", "b").is_none());
+        assert!(ordered_ids_after_drag_drop(&ids, "missing", "b").is_none());
+    }
+
+    #[test]
+    fn drag_autoscroll_delta_uses_top_and_bottom_edges() {
+        let bounds = Bounds::from_corners(point(px(0.0), px(100.0)), point(px(300.0), px(500.0)));
+
+        assert_eq!(
+            token_drag_autoscroll_delta(px(110.0), bounds),
+            px(TOKEN_DRAG_AUTOSCROLL_STEP)
+        );
+        assert_eq!(token_drag_autoscroll_delta(px(250.0), bounds), px(0.0));
+        assert_eq!(
+            token_drag_autoscroll_delta(px(490.0), bounds),
+            -px(TOKEN_DRAG_AUTOSCROLL_STEP)
         );
     }
 

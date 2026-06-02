@@ -158,7 +158,7 @@ Requirements:
 - pending-delete tombstones are hidden;
 - current search is preserved after add/edit/delete/reorder reloads.
 
-If true drag/drop is not implemented yet, provide compact secondary reorder actions and keep them out of the main card surface.
+Drag/drop reorder is implemented on token cards with the existing context-menu move actions retained as a compact fallback.
 
 ## Item Card
 
