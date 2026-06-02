@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::components::text_input::{TextInput, bind_keys as bind_text_input_keys};
+use crate::components::text_input::{TextInput, TextInputTheme, bind_keys as bind_text_input_keys};
 use crate::gpui_http::BaryonGpuiHttpClient;
 use crate::state::{AppStatus, AuthenticatorAppState, AuthenticatorItemViewModel, unix_now};
 use crate::theme::{Theme, ThemeMode};
@@ -296,6 +296,18 @@ fn baryon_app_icon_image() -> Arc<Image> {
             ))
         })
         .clone()
+}
+
+fn text_input_theme(theme: Theme) -> TextInputTheme {
+    TextInputTheme {
+        background: theme.background,
+        border: theme.border,
+        focused_border: theme.accent,
+        text: theme.text,
+        placeholder: theme.muted_text,
+        selection: theme.accent.opacity(0.18),
+        cursor: theme.accent,
+    }
 }
 
 fn requires_proton_key_unlock(message: &str) -> bool {
@@ -862,6 +874,23 @@ impl RootView {
                     .flatten()
             });
         let ui_settings = load_ui_settings(&runtime, &service);
+        let initial_theme = Theme::for_mode(ui_settings.theme_mode, system_appearance);
+        let initial_input_theme = text_input_theme(initial_theme);
+        for input in [
+            search_input.clone(),
+            proton_username.clone(),
+            proton_password.clone(),
+            proton_second_factor_code.clone(),
+            proton_key_password.clone(),
+            unlock_password.clone(),
+            lock_password.clone(),
+            lock_password_confirmation.clone(),
+            import_password.clone(),
+            export_password.clone(),
+            backup_password.clone(),
+        ] {
+            input.update(cx, |input, cx| input.set_theme(initial_input_theme, cx));
+        }
         let proton_session_service = ProtonSessionService::new(app_secret_store());
         let (proton_session, proton_auth_status, startup_notification) = match runtime
             .block_on(async { proton_session_service.restore_saved_session() })
@@ -897,7 +926,7 @@ impl RootView {
             loaded_items: Vec::new(),
             state: AuthenticatorAppState::new(AppStatus::Launching),
             notification_lifetime: NotificationLifetime::default(),
-            theme: Theme::for_mode(ui_settings.theme_mode, system_appearance),
+            theme: initial_theme,
             theme_mode: ui_settings.theme_mode,
             system_appearance,
             search_input,
@@ -944,8 +973,41 @@ impl RootView {
             Some(cx.observe_window_appearance(window, |this, window, cx| {
                 this.system_appearance = window.appearance();
                 this.theme = Theme::for_mode(this.theme_mode, this.system_appearance);
+                this.apply_text_input_theme(cx);
                 cx.notify();
             }));
+    }
+
+    fn apply_text_input_theme(&self, cx: &mut Context<Self>) {
+        let input_theme = text_input_theme(self.theme);
+        for input in self.all_text_fields() {
+            input.update(cx, |input, cx| input.set_theme(input_theme, cx));
+        }
+    }
+
+    fn all_text_fields(&self) -> Vec<Entity<TextInput>> {
+        let mut fields = vec![
+            self.search_input.clone(),
+            self.proton_username.clone(),
+            self.proton_password.clone(),
+            self.proton_second_factor_code.clone(),
+            self.proton_key_password.clone(),
+            self.unlock_password.clone(),
+            self.lock_password.clone(),
+            self.lock_password_confirmation.clone(),
+            self.import_password.clone(),
+            self.export_password.clone(),
+            self.backup_password.clone(),
+        ];
+        if let Some(form) = self.add_form.as_ref() {
+            fields.extend([
+                form.name.clone(),
+                form.secret.clone(),
+                form.issuer.clone(),
+                form.note.clone(),
+            ]);
+        }
+        fields
     }
 
     fn start_ticker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1263,6 +1325,7 @@ impl RootView {
             show_advanced: false,
             error: None,
         });
+        self.apply_text_input_theme(cx);
         cx.notify();
     }
 
@@ -1491,6 +1554,7 @@ impl RootView {
         self.theme_mode = mode;
         self.system_appearance = window.appearance();
         self.theme = Theme::for_mode(self.theme_mode, self.system_appearance);
+        self.apply_text_input_theme(cx);
         self.persist_ui_setting(SETTING_THEME, mode.as_setting());
         cx.notify();
     }
@@ -1576,6 +1640,7 @@ impl RootView {
             show_advanced: false,
             error: None,
         });
+        self.apply_text_input_theme(cx);
         cx.notify();
     }
 
@@ -4789,11 +4854,11 @@ fn item_card(
                                 .child(highlighted_text(&item.name, props.search_query, theme)),
                         ),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .child(countdown_donut(theme, countdown_ratio)),
-                ),
+                .child(div().flex_shrink_0().child(countdown_donut(
+                    theme,
+                    countdown_ratio,
+                    item.remaining_seconds,
+                ))),
         )
         .child(
             div()
@@ -4981,54 +5046,80 @@ fn sync_logo_indicator(theme: Theme) -> AnyElement {
         .into_any_element()
 }
 
-fn countdown_donut(theme: Theme, fill_ratio: f32) -> impl IntoElement {
+fn countdown_donut(theme: Theme, fill_ratio: f32, remaining_seconds: u16) -> impl IntoElement {
     let ratio = fill_ratio.clamp(0.0, 1.0);
     let filled = theme.accent;
     let empty = theme.border;
 
-    canvas(
-        move |bounds, _, _| bounds,
-        move |bounds, _, window, _| {
-            let center = point(
-                bounds.left() + bounds.size.width / 2.0,
-                bounds.top() + bounds.size.height / 2.0,
-            );
-            let radius = bounds.size.width.min(bounds.size.height) / 2.0 - px(3.0);
-            let stroke_width = px(3.0);
+    div()
+        .relative()
+        .w(px(32.0))
+        .h(px(32.0))
+        .child(
+            canvas(
+                move |bounds, _, _| bounds,
+                move |bounds, _, window, _| {
+                    let center = point(
+                        bounds.left() + bounds.size.width / 2.0,
+                        bounds.top() + bounds.size.height / 2.0,
+                    );
+                    let radius = bounds.size.width.min(bounds.size.height) / 2.0 - px(3.0);
+                    let stroke_width = px(3.0);
 
-            for (start, end, color) in [(-90.0_f32, 90.0_f32, empty), (90.0_f32, 270.0_f32, empty)]
-            {
-                let mut path = PathBuilder::stroke(stroke_width);
-                append_arc(&mut path, center, radius, start, end);
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            }
-
-            if ratio > 0.0 {
-                let start = -90.0_f32;
-                let end = start + 360.0 * ratio;
-                let split = if end - start > 180.0 {
-                    Some(start + 180.0)
-                } else {
-                    None
-                };
-                let mut path = PathBuilder::stroke(stroke_width);
-                match split {
-                    Some(mid) => {
-                        append_arc(&mut path, center, radius, start, mid);
-                        append_arc(&mut path, center, radius, mid, end);
+                    for (start, end, color) in
+                        [(-90.0_f32, 90.0_f32, empty), (90.0_f32, 270.0_f32, empty)]
+                    {
+                        let mut path = PathBuilder::stroke(stroke_width);
+                        append_arc(&mut path, center, radius, start, end);
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, color);
+                        }
                     }
-                    None => append_arc(&mut path, center, radius, start, end),
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, filled);
-                }
-            }
-        },
-    )
-    .w(px(32.0))
-    .h(px(32.0))
+
+                    if ratio > 0.0 {
+                        let start = -90.0_f32;
+                        let end = start + 360.0 * ratio;
+                        let split = if end - start > 180.0 {
+                            Some(start + 180.0)
+                        } else {
+                            None
+                        };
+                        let mut path = PathBuilder::stroke(stroke_width);
+                        match split {
+                            Some(mid) => {
+                                append_arc(&mut path, center, radius, start, mid);
+                                append_arc(&mut path, center, radius, mid, end);
+                            }
+                            None => append_arc(&mut path, center, radius, start, end),
+                        }
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, filled);
+                        }
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(10.0))
+                .line_height(px(12.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.text)
+                .child(countdown_label(remaining_seconds)),
+        )
+}
+
+fn countdown_label(remaining_seconds: u16) -> String {
+    remaining_seconds.to_string()
 }
 
 fn append_arc(
@@ -5440,13 +5531,13 @@ mod tests {
         ReadyTab, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP,
         TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
         about_baryon_unofficial_note, about_baryon_version_label, bool_from_setting,
-        bool_setting_value, dismiss_open_item_menu, entry_form_payload_from_values,
-        interpolate_rgba, issuer_fallback_gradient_color, issuer_fallback_warm_bottom,
-        issuer_icon_url, issuer_initials, item_display_name, item_sync_indicator_enabled,
-        looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
-        ordered_ids_after_move, proton_sync_toggle_checked, proton_sync_toggle_loading,
-        requires_proton_key_unlock, settings_row_has_separator, sync_summary_message,
-        token_drag_autoscroll_delta,
+        bool_setting_value, countdown_label, dismiss_open_item_menu,
+        entry_form_payload_from_values, interpolate_rgba, issuer_fallback_gradient_color,
+        issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
+        item_sync_indicator_enabled, looks_like_supported_authenticator_uri, next_focus_index,
+        ordered_ids_after_drag_drop, ordered_ids_after_move, proton_sync_toggle_checked,
+        proton_sync_toggle_loading, requires_proton_key_unlock, settings_row_has_separator,
+        sync_summary_message, text_input_theme, token_drag_autoscroll_delta,
     };
     use authenticator_app::SyncSummary;
     use authenticator_domain::{EntryType, OtpAlgorithm};
@@ -5524,6 +5615,24 @@ mod tests {
             about_baryon_unofficial_note(),
             "Unofficial native authenticator client for Proton Authenticator sync."
         );
+    }
+
+    #[test]
+    fn text_inputs_follow_current_theme_colors() {
+        let theme = crate::theme::Theme::light();
+        let input_theme = text_input_theme(theme);
+
+        assert_eq!(input_theme.background, theme.background);
+        assert_eq!(input_theme.border, theme.border);
+        assert_eq!(input_theme.focused_border, theme.accent);
+        assert_eq!(input_theme.text, theme.text);
+        assert_eq!(input_theme.placeholder, theme.muted_text);
+    }
+
+    #[test]
+    fn countdown_label_displays_remaining_seconds() {
+        assert_eq!(countdown_label(30), "30");
+        assert_eq!(countdown_label(7), "7");
     }
 
     #[test]

@@ -5,10 +5,10 @@ use std::ops::Range;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
-    point, prelude::*, px, relative, rgb, rgba, size,
+    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
+    fill, point, prelude::*, px, relative, rgb, rgba, size,
 };
 use unicode_segmentation::*;
 
@@ -54,6 +54,31 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TextInputTheme {
+    pub background: Hsla,
+    pub border: Hsla,
+    pub focused_border: Hsla,
+    pub text: Hsla,
+    pub placeholder: Hsla,
+    pub selection: Hsla,
+    pub cursor: Hsla,
+}
+
+impl TextInputTheme {
+    pub fn dark() -> Self {
+        Self {
+            background: rgb(0x15131f).into(),
+            border: rgb(0x332d46).into(),
+            focused_border: rgb(0x6d4aff).into(),
+            text: rgb(0xf4f0ff).into(),
+            placeholder: rgb(0x807894).into(),
+            selection: rgba(0x3311ff30).into(),
+            cursor: rgb(0x0069ff).into(),
+        }
+    }
+}
+
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
@@ -65,6 +90,7 @@ pub struct TextInput {
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     secure: bool,
+    theme: TextInputTheme,
 }
 
 impl TextInput {
@@ -80,6 +106,7 @@ impl TextInput {
             last_bounds: None,
             is_selecting: false,
             secure: false,
+            theme: TextInputTheme::dark(),
         }
     }
 
@@ -97,6 +124,11 @@ impl TextInput {
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.content = text.into();
         self.selected_range = self.content.len()..self.content.len();
+        cx.notify();
+    }
+
+    pub fn set_theme(&mut self, theme: TextInputTheme, cx: &mut Context<Self>) {
+        self.theme = theme;
         cx.notify();
     }
 
@@ -555,7 +587,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if input.content.is_empty() {
-            (input.placeholder.clone(), rgb(0x807894).into())
+            (input.placeholder.clone(), input.theme.placeholder)
         } else {
             (input.display_text(), style.color)
         };
@@ -609,7 +641,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    gpui::blue(),
+                    input.theme.cursor,
                 )),
             )
         } else {
@@ -631,7 +663,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0x3311ff30),
+                    input.theme.selection,
                 )),
                 None,
             )
@@ -682,9 +714,9 @@ impl Element for TextElement {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let border = if self.focus_handle.is_focused(window) {
-            rgb(0x6d4aff)
+            self.theme.focused_border
         } else {
-            rgb(0x332d46)
+            self.theme.border
         };
 
         div()
@@ -713,13 +745,13 @@ impl Render for TextInput {
             .rounded_md()
             .border_1()
             .border_color(border)
-            .bg(rgb(0x15131f))
+            .bg(self.theme.background)
             .px_3()
             .py_2()
             .overflow_hidden()
             .line_height(px(20.0))
             .text_size(px(16.0))
-            .text_color(rgb(0xf4f0ff))
+            .text_color(self.theme.text)
             .child(
                 div()
                     .h(px(20.0))
