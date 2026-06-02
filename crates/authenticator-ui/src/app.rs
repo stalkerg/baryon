@@ -139,7 +139,7 @@ pub fn run() {
                 .update(cx, |view, window, cx| {
                     window.set_window_title("Baryon");
                     view.observe_window_appearance(window, cx);
-                    view.start_ticker(window, cx);
+                    view.start_ticker(cx);
                 })
                 .expect("failed to start TOTP ticker");
             cx.activate(true);
@@ -1199,27 +1199,23 @@ impl RootView {
         fields
     }
 
-    fn start_ticker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.entity();
-        window
-            .spawn(cx, async move |cx| {
-                loop {
-                    Timer::after(Duration::from_secs(1)).await;
-                    if cx
-                        .update(|_, cx| {
-                            view.update(cx, |view, cx| {
-                                view.refresh_codes(None);
-                                view.advance_notification_lifetime();
-                                cx.notify();
-                            });
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
+    fn start_ticker(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |view: WeakEntity<RootView>, cx: &mut AsyncApp| {
+            loop {
+                Timer::after(Duration::from_secs(1)).await;
+                if view
+                    .update(cx, |view, cx| {
+                        view.refresh_codes(None);
+                        view.advance_notification_lifetime();
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
                 }
-            })
-            .detach();
+            }
+        })
+        .detach();
     }
 
     fn reload_current_items(&mut self, notification: String) {
