@@ -475,6 +475,15 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`.
+- Fixed GPUI issuer-image HTTP runtime dispatch after manual `cargo run` reported `there is no reactor running` panics:
+  - GPUI asset workers do not run inside a Tokio reactor, so polling `reqwest` directly inside the GPUI `HttpClient` future was invalid;
+  - Baryon's GPUI HTTP adapter now dispatches actual `reqwest` work onto the existing app Tokio runtime and returns completion through a oneshot channel;
+  - this keeps one shared runtime for auth/sync/storage/image loading and avoids adding a second runtime or blocking GPUI worker threads.
+- Validated the GPUI image HTTP runtime fix without rebuilding Flatpak:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`;
+  - `timeout 4s bash -lc 'RUST_LOG=info cargo run'` smoke check reached startup/rendering without the reported Tokio reactor panic.
 
 ## Test Coverage Snapshot
 

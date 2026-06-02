@@ -77,9 +77,10 @@ const TOTP_ALGORITHM_OPTIONS: [OtpAlgorithm; 3] = [
 static ISSUER_MAPPER: OnceLock<TOTPIssuerMapper> = OnceLock::new();
 
 pub fn run() {
-    let runtime = Runtime::new().expect("failed to create Tokio runtime");
+    let runtime = Arc::new(Runtime::new().expect("failed to create Tokio runtime"));
     let service = runtime.block_on(open_service(false));
-    let http_client = BaryonGpuiHttpClient::new().expect("failed to create GPUI HTTP client");
+    let http_client =
+        BaryonGpuiHttpClient::new(runtime.clone()).expect("failed to create GPUI HTTP client");
     Application::new()
         .with_http_client(Arc::new(http_client))
         .run(move |cx: &mut App| {
@@ -646,7 +647,7 @@ impl ReadyTab {
 }
 
 struct RootView {
-    runtime: Runtime,
+    runtime: Arc<Runtime>,
     service: UiService,
     proton_session_service: ProtonSessionService<KeyringSecretStore>,
     proton_session: Option<ProtonAPISession>,
@@ -689,7 +690,7 @@ struct RootView {
 }
 
 impl RootView {
-    fn new(runtime: Runtime, service: UiService, cx: &mut Context<Self>) -> Self {
+    fn new(runtime: Arc<Runtime>, service: UiService, cx: &mut Context<Self>) -> Self {
         let search_input = cx.new(|cx| TextInput::new("Search issuer or account", cx));
         let search_subscription = cx.observe(&search_input, |this, input, cx| {
             let query = input.read(cx).text();
