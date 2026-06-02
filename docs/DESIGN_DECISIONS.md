@@ -80,8 +80,9 @@ The original React/Tauri app did not store custom per-token icons. Its `OtpLogo`
 Baryon resolves token-card logos through the Rust `TOTPIssuerMapper` catalog reused from `proton-authenticator`. Catalog matches render the catalog-provided remote `icon_url` through GPUI's native image element and Baryon's GPUI HTTP client.
 
 Missing or failed icons fall back to the original single ASCII issuer initial, or `-`.
-Baryon renders that fallback glyph with a small native SVG text gradient using the existing
-theme text/accent colors, while keeping the logo background solid.
+Baryon renders that fallback glyph as native GPUI text clipped into small horizontal slices,
+with each slice using an interpolated theme text/accent color. This gives the glyph a gradient
+without relying on SVG text rendering and keeps the logo background solid.
 
 ### Consequences
 
