@@ -152,6 +152,41 @@ impl LibsqlItemRepository {
         Ok(())
     }
 
+    pub async fn put_setting(&self, key: &str, value: &str) -> Result<(), StorageError> {
+        self.conn
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key.to_string(), value.to_string()],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn get_setting(&self, key: &str) -> Result<Option<String>, StorageError> {
+        let mut rows = self
+            .conn
+            .query(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key.to_string()],
+            )
+            .await?;
+        Ok(match rows.next().await? {
+            Some(row) => Some(row.get(0)?),
+            None => None,
+        })
+    }
+
+    pub async fn delete_setting(&self, key: &str) -> Result<(), StorageError> {
+        self.conn
+            .execute(
+                "DELETE FROM settings WHERE key = ?1",
+                params![key.to_string()],
+            )
+            .await?;
+        Ok(())
+    }
+
     pub async fn put_pending_order(&self, ordered_ids: &[String]) -> Result<(), StorageError> {
         let ordered_ids = serde_json::to_string(ordered_ids)?;
         self.conn
@@ -601,6 +636,25 @@ mod tests {
         );
         repo.delete_backup_state("directory").await.unwrap();
         assert_eq!(repo.get_backup_state("directory").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn settings_round_trip() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+
+        assert_eq!(repo.get_setting("theme").await.unwrap(), None);
+        repo.put_setting("theme", "dark").await.unwrap();
+        assert_eq!(
+            repo.get_setting("theme").await.unwrap().as_deref(),
+            Some("dark")
+        );
+        repo.put_setting("theme", "light").await.unwrap();
+        assert_eq!(
+            repo.get_setting("theme").await.unwrap().as_deref(),
+            Some("light")
+        );
+        repo.delete_setting("theme").await.unwrap();
+        assert_eq!(repo.get_setting("theme").await.unwrap(), None);
     }
 
     #[tokio::test]

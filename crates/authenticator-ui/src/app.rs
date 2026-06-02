@@ -3,7 +3,7 @@
 use crate::components::text_input::{TextInput, bind_keys as bind_text_input_keys};
 use crate::gpui_http::BaryonGpuiHttpClient;
 use crate::state::{AppStatus, AuthenticatorAppState, AuthenticatorItemViewModel, unix_now};
-use crate::theme::Theme;
+use crate::theme::{Theme, ThemeMode};
 use authenticator_app::{
     ImportProvider, LocalAuthenticatorService, PendingOrderReplay, SyncSummary,
 };
@@ -15,10 +15,11 @@ use authenticator_sync::{
 };
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
-    AnyElement, App, Application, AsyncApp, Bounds, ClipboardItem, Context, Entity, Focusable,
-    Hsla, Image, ImageFormat, IntoElement, KeyBinding, MouseButton, ObjectFit, PathBuilder,
-    PathPromptOptions, Rgba, ScrollHandle, SharedString, Subscription, Timer, WeakEntity, Window,
-    WindowBounds, WindowOptions, actions, canvas, div, img, point, prelude::*, px, rgb, rgba, size,
+    Animation, AnimationExt as _, AnyElement, App, Application, AsyncApp, Bounds, ClipboardItem,
+    Context, Entity, Focusable, Hsla, Image, ImageFormat, IntoElement, KeyBinding, MouseButton,
+    ObjectFit, PathBuilder, PathPromptOptions, Rgba, ScrollHandle, SharedString, Subscription,
+    Timer, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, actions, canvas, div,
+    ease_out_quint, img, point, prelude::*, px, rgb, rgba, size,
 };
 use proton_authenticator::TOTPIssuerMapper;
 use std::fs;
@@ -70,6 +71,10 @@ const TOKEN_DRAG_AUTOSCROLL_STEP: f32 = 18.0;
 const ISSUER_FALLBACK_LOGO_SIZE: f32 = 36.0;
 const ISSUER_FALLBACK_GRADIENT_SLICES: usize = 9;
 const ISSUER_FALLBACK_WARM_BOTTOM_HEX: u32 = 0xf1c77a;
+const SETTING_THEME: &str = "theme";
+const SETTING_DIGIT_STYLE: &str = "digitStyle";
+const SETTING_HIDE_CODES: &str = "hideCodes";
+const SETTING_ANIMATE_CODES: &str = "animateCodes";
 const TOTP_DIGIT_OPTIONS: [u8; 3] = [6, 7, 8];
 const TOTP_PERIOD_OPTIONS: [u16; 2] = [30, 60];
 const TOTP_ALGORITHM_OPTIONS: [OtpAlgorithm; 3] = [
@@ -107,11 +112,13 @@ pub fn run() {
                         app_id: Some("dev.stalkerg.Baryon".to_string()),
                         ..Default::default()
                     },
-                    move |_, cx| {
+                    move |window, cx| {
+                        let system_appearance = window.appearance();
                         cx.new(|cx| {
                             RootView::new(
                                 runtime.take().expect("runtime consumed once"),
                                 service.take().expect("service consumed once"),
+                                system_appearance,
                                 cx,
                             )
                         })
@@ -121,6 +128,7 @@ pub fn run() {
             window
                 .update(cx, |view, window, cx| {
                     window.set_window_title("Baryon");
+                    view.observe_window_appearance(window, cx);
                     view.start_ticker(window, cx);
                 })
                 .expect("failed to start TOTP ticker");
@@ -342,6 +350,48 @@ impl NotificationLifetime {
 }
 
 type UiService = Result<LocalAuthenticatorService<KeyringSecretStore>, String>;
+
+fn load_ui_settings(runtime: &Runtime, service: &UiService) -> UiSettings {
+    let Ok(service) = service.as_ref() else {
+        return UiSettings::default();
+    };
+
+    let theme_mode = runtime
+        .block_on(service.get_setting(SETTING_THEME))
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(ThemeMode::from_setting)
+        .unwrap_or_default();
+    let hide_codes = runtime
+        .block_on(service.get_setting(SETTING_HIDE_CODES))
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(bool_from_setting)
+        .unwrap_or_default();
+    let digit_style = runtime
+        .block_on(service.get_setting(SETTING_DIGIT_STYLE))
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(DigitStyle::from_setting)
+        .unwrap_or_default();
+    let animate_codes = runtime
+        .block_on(service.get_setting(SETTING_ANIMATE_CODES))
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(bool_from_setting)
+        .unwrap_or_default();
+
+    UiSettings {
+        theme_mode,
+        hide_codes,
+        digit_style,
+        animate_codes,
+    }
+}
 
 struct AddForm {
     editing_id: Option<String>,
@@ -623,8 +673,9 @@ struct ProtonSyncDisableReport {
     remote_sign_out_completed: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum DigitStyle {
+    #[default]
     Plain,
     Boxed,
 }
@@ -635,6 +686,52 @@ impl DigitStyle {
             Self::Plain => "Plain",
             Self::Boxed => "Boxed",
         }
+    }
+
+    fn as_setting(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Boxed => "boxed",
+        }
+    }
+
+    fn from_setting(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "plain" => Some(Self::Plain),
+            "boxed" => Some(Self::Boxed),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct UiSettings {
+    theme_mode: ThemeMode,
+    hide_codes: bool,
+    digit_style: DigitStyle,
+    animate_codes: bool,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            theme_mode: ThemeMode::Automatic,
+            hide_codes: false,
+            digit_style: DigitStyle::Plain,
+            animate_codes: false,
+        }
+    }
+}
+
+fn bool_setting_value(value: bool) -> &'static str {
+    if value { "true" } else { "false" }
+}
+
+fn bool_from_setting(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Some(true),
+        "false" | "0" | "no" => Some(false),
+        _ => None,
     }
 }
 
@@ -691,8 +788,11 @@ struct RootView {
     state: AuthenticatorAppState,
     notification_lifetime: NotificationLifetime,
     theme: Theme,
+    theme_mode: ThemeMode,
+    system_appearance: WindowAppearance,
     search_input: Entity<TextInput>,
     _search_subscription: Subscription,
+    _appearance_subscription: Option<Subscription>,
     settings_scroll_handle: ScrollHandle,
     token_grid_scroll_handle: ScrollHandle,
     proton_username: Entity<TextInput>,
@@ -719,10 +819,16 @@ struct RootView {
     item_menu_open: Option<String>,
     hide_codes: bool,
     digit_style: DigitStyle,
+    animate_codes: bool,
 }
 
 impl RootView {
-    fn new(runtime: Arc<Runtime>, service: UiService, cx: &mut Context<Self>) -> Self {
+    fn new(
+        runtime: Arc<Runtime>,
+        service: UiService,
+        system_appearance: WindowAppearance,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search_input = cx.new(|cx| TextInput::new("Search issuer or account", cx));
         let search_subscription = cx.observe(&search_input, |this, input, cx| {
             let query = input.read(cx).text();
@@ -755,6 +861,7 @@ impl RootView {
                     .ok()
                     .flatten()
             });
+        let ui_settings = load_ui_settings(&runtime, &service);
         let proton_session_service = ProtonSessionService::new(app_secret_store());
         let (proton_session, proton_auth_status, startup_notification) = match runtime
             .block_on(async { proton_session_service.restore_saved_session() })
@@ -790,9 +897,12 @@ impl RootView {
             loaded_items: Vec::new(),
             state: AuthenticatorAppState::new(AppStatus::Launching),
             notification_lifetime: NotificationLifetime::default(),
-            theme: Theme::dark(),
+            theme: Theme::for_mode(ui_settings.theme_mode, system_appearance),
+            theme_mode: ui_settings.theme_mode,
+            system_appearance,
             search_input,
             _search_subscription: search_subscription,
+            _appearance_subscription: None,
             settings_scroll_handle: ScrollHandle::new(),
             token_grid_scroll_handle: ScrollHandle::new(),
             proton_username,
@@ -817,8 +927,9 @@ impl RootView {
             backup_modal_open: false,
             lock_modal_open: false,
             item_menu_open: None,
-            hide_codes: false,
-            digit_style: DigitStyle::Plain,
+            hide_codes: ui_settings.hide_codes,
+            digit_style: ui_settings.digit_style,
+            animate_codes: ui_settings.animate_codes,
         };
         if startup_notification.is_empty() {
             this.reload_current_items_with(None);
@@ -826,6 +937,15 @@ impl RootView {
             this.reload_current_items(startup_notification);
         }
         this
+    }
+
+    fn observe_window_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._appearance_subscription =
+            Some(cx.observe_window_appearance(window, |this, window, cx| {
+                this.system_appearance = window.appearance();
+                this.theme = Theme::for_mode(this.theme_mode, this.system_appearance);
+                cx.notify();
+            }));
     }
 
     fn start_ticker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -884,6 +1004,16 @@ impl RootView {
     fn advance_notification_lifetime(&mut self) {
         self.notification_lifetime
             .advance(&mut self.state.notification);
+    }
+
+    fn persist_ui_setting(&mut self, key: &'static str, value: &str) {
+        let Ok(service) = self.service.as_ref() else {
+            return;
+        };
+        if let Err(err) = self.runtime.block_on(service.put_setting(key, value)) {
+            self.state.notification = Some(format!("Failed to save setting: {err}"));
+            self.notification_lifetime = NotificationLifetime::default();
+        }
     }
 
     fn reload_after_local_change(&mut self, notification: String) {
@@ -1339,19 +1469,78 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.hide_codes = !self.hide_codes;
+        self.persist_ui_setting(SETTING_HIDE_CODES, bool_setting_value(self.hide_codes));
         cx.notify();
     }
 
-    fn toggle_digit_style(
+    fn toggle_animate_codes(
         &mut self,
         _event: &gpui::ClickEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.digit_style = match self.digit_style {
-            DigitStyle::Plain => DigitStyle::Boxed,
-            DigitStyle::Boxed => DigitStyle::Plain,
-        };
+        self.animate_codes = !self.animate_codes;
+        self.persist_ui_setting(
+            SETTING_ANIMATE_CODES,
+            bool_setting_value(self.animate_codes),
+        );
+        cx.notify();
+    }
+
+    fn set_theme_mode(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme_mode = mode;
+        self.system_appearance = window.appearance();
+        self.theme = Theme::for_mode(self.theme_mode, self.system_appearance);
+        self.persist_ui_setting(SETTING_THEME, mode.as_setting());
+        cx.notify();
+    }
+
+    fn set_theme_automatic(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_theme_mode(ThemeMode::Automatic, window, cx);
+    }
+
+    fn set_theme_dark(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_theme_mode(ThemeMode::Dark, window, cx);
+    }
+
+    fn set_theme_light(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_theme_mode(ThemeMode::Light, window, cx);
+    }
+
+    fn set_digit_style_plain(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.digit_style = DigitStyle::Plain;
+        self.persist_ui_setting(SETTING_DIGIT_STYLE, self.digit_style.as_setting());
+        cx.notify();
+    }
+
+    fn set_digit_style_boxed(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.digit_style = DigitStyle::Boxed;
+        self.persist_ui_setting(SETTING_DIGIT_STYLE, self.digit_style.as_setting());
         cx.notify();
     }
 
@@ -2852,6 +3041,7 @@ impl Render for RootView {
                     item_menu_open: self.item_menu_open.as_ref(),
                     hide_codes: self.hide_codes,
                     digit_style: self.digit_style,
+                    animate_codes: self.animate_codes,
                     active_tab: self.ready_tab,
                     settings: SettingsPageProps {
                         proton: ProtonSyncPanelProps {
@@ -2866,8 +3056,10 @@ impl Render for RootView {
                         },
                         import_provider: self.import_provider,
                         backup_directory: self.backup_directory.clone(),
+                        theme_mode: self.theme_mode,
                         hide_codes: self.hide_codes,
                         digit_style: self.digit_style,
+                        animate_codes: self.animate_codes,
                         scroll_handle: self.settings_scroll_handle.clone(),
                     },
                 },
@@ -2884,7 +3076,7 @@ impl Render for RootView {
                 .mb(px(24.0))
                 .w(px(360.0))
                 .rounded_md()
-                .bg(rgb(0x251f3d))
+                .bg(theme.panel)
                 .border_1()
                 .border_color(theme.accent)
                 .px_3()
@@ -2946,6 +3138,7 @@ struct MainContentProps<'a> {
     item_menu_open: Option<&'a String>,
     hide_codes: bool,
     digit_style: DigitStyle,
+    animate_codes: bool,
     active_tab: ReadyTab,
     settings: SettingsPageProps<'a>,
 }
@@ -2954,8 +3147,10 @@ struct SettingsPageProps<'a> {
     proton: ProtonSyncPanelProps<'a>,
     import_provider: ImportProvider,
     backup_directory: Option<PathBuf>,
+    theme_mode: ThemeMode,
     hide_codes: bool,
     digit_style: DigitStyle,
+    animate_codes: bool,
     scroll_handle: ScrollHandle,
 }
 
@@ -3081,6 +3276,7 @@ fn tokens_page(
                     item,
                     hide_codes: props.hide_codes,
                     digit_style: props.digit_style,
+                    animate_codes: props.animate_codes,
                     menu_open,
                     search_query: &props.state.search_query,
                     drag_enabled,
@@ -3296,6 +3492,12 @@ fn settings_page(
     } else {
         "Hide codes"
     };
+    let animate_label = if props.animate_codes {
+        "Disable"
+    } else {
+        "Enable"
+    };
+    let theme_detail = format!("Current: {}", props.theme_mode.label());
     let digit_detail = format!("Current: {}", props.digit_style.label());
     let backup_directory = props
         .backup_directory
@@ -3379,13 +3581,24 @@ fn settings_page(
                     vec![
                         settings_row(
                             theme,
+                            "Theme",
+                            theme_detail,
+                            theme_mode_selector(theme, props.theme_mode, cx).into_any_element(),
+                        )
+                        .into_any_element(),
+                        settings_row(
+                            theme,
                             "Digit style",
                             digit_detail,
-                            secondary_button(
-                                "Toggle style",
-                                cx.listener(RootView::toggle_digit_style),
-                            )
-                            .into_any_element(),
+                            digit_style_selector(theme, props.digit_style, cx).into_any_element(),
+                        )
+                        .into_any_element(),
+                        settings_row(
+                            theme,
+                            "Animate code change",
+                            "Fade the current code when a new period starts.".to_string(),
+                            secondary_button(animate_label, cx.listener(RootView::toggle_animate_codes))
+                                .into_any_element(),
                         )
                         .into_any_element(),
                     ],
@@ -3758,6 +3971,56 @@ fn settings_row(
                 ),
         )
         .child(div().flex_shrink_0().child(control))
+}
+
+fn theme_mode_selector(
+    theme: Theme,
+    selected: ThemeMode,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .gap_1()
+        .child(choice_button(
+            theme,
+            ThemeMode::Automatic.label(),
+            selected == ThemeMode::Automatic,
+            cx.listener(RootView::set_theme_automatic),
+        ))
+        .child(choice_button(
+            theme,
+            ThemeMode::Dark.label(),
+            selected == ThemeMode::Dark,
+            cx.listener(RootView::set_theme_dark),
+        ))
+        .child(choice_button(
+            theme,
+            ThemeMode::Light.label(),
+            selected == ThemeMode::Light,
+            cx.listener(RootView::set_theme_light),
+        ))
+}
+
+fn digit_style_selector(
+    theme: Theme,
+    selected: DigitStyle,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .gap_1()
+        .child(choice_button(
+            theme,
+            DigitStyle::Plain.label(),
+            selected == DigitStyle::Plain,
+            cx.listener(RootView::set_digit_style_plain),
+        ))
+        .child(choice_button(
+            theme,
+            DigitStyle::Boxed.label(),
+            selected == DigitStyle::Boxed,
+            cx.listener(RootView::set_digit_style_boxed),
+        ))
 }
 
 fn unlock_panel(
@@ -4415,6 +4678,7 @@ struct TokenCardProps<'a> {
     item: &'a AuthenticatorItemViewModel,
     hide_codes: bool,
     digit_style: DigitStyle,
+    animate_codes: bool,
     menu_open: bool,
     search_query: &'a str,
     drag_enabled: bool,
@@ -4453,7 +4717,7 @@ fn item_card(
         .rounded(px(18.0))
         .bg(theme.panel)
         .border_1()
-        .border_color(rgba(0xffffff26))
+        .border_color(theme.border)
         .p(px(16.0))
         .flex()
         .flex_col()
@@ -4558,6 +4822,7 @@ fn item_card(
                             props.digit_style,
                             theme,
                             true,
+                            props.animate_codes,
                         )),
                 )
                 .child(
@@ -4584,6 +4849,7 @@ fn item_card(
                                     props.hide_codes,
                                     DigitStyle::Plain,
                                     theme,
+                                    false,
                                     false,
                                 )),
                         ),
@@ -4616,7 +4882,7 @@ fn otp_logo(theme: Theme, issuer: &str, syncing: bool) -> impl IntoElement {
             div()
                 .size_full()
                 .rounded(px(8.0))
-                .bg(rgb(0x24212b))
+                .bg(theme.panel_hover)
                 .overflow_hidden()
                 .flex()
                 .items_center()
@@ -4891,8 +5157,9 @@ fn code_display(
     digit_style: DigitStyle,
     theme: Theme,
     large: bool,
+    animate: bool,
 ) -> AnyElement {
-    match digit_style {
+    let element = match digit_style {
         DigitStyle::Plain => div()
             .text_color(theme.text)
             .child(format_code(code, hide_codes))
@@ -4917,6 +5184,19 @@ fn code_display(
                 }))
                 .into_any_element()
         }
+    };
+
+    let wrapper = div().child(element);
+    if animate && !hide_codes {
+        wrapper
+            .with_animation(
+                SharedString::from(format!("code-fade-{code}")),
+                Animation::new(Duration::from_millis(500)).with_easing(ease_out_quint()),
+                |element, delta| element.opacity(delta),
+            )
+            .into_any_element()
+    } else {
+        wrapper.into_any_element()
     }
 }
 
@@ -5002,7 +5282,7 @@ fn choice_button(
         .border_1()
         .border_color(if selected { theme.accent } else { theme.border })
         .bg(if selected {
-            rgb(0x31254f).into()
+            theme.panel_hover
         } else {
             theme.background
         })
@@ -5154,12 +5434,13 @@ fn base_button(
 #[cfg(test)]
 mod tests {
     use super::{
-        AddFormValues, BARYON_APP_ICON_PNG, DEFAULT_WINDOW_WIDTH, ISSUER_FALLBACK_GRADIENT_SLICES,
-        ISSUER_FALLBACK_WARM_BOTTOM_HEX, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime,
-        ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS,
-        TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING,
-        TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, about_baryon_unofficial_note,
-        about_baryon_version_label, dismiss_open_item_menu, entry_form_payload_from_values,
+        AddFormValues, BARYON_APP_ICON_PNG, DEFAULT_WINDOW_WIDTH, DigitStyle,
+        ISSUER_FALLBACK_GRADIENT_SLICES, ISSUER_FALLBACK_WARM_BOTTOM_HEX,
+        NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, ProtonAuthStatus, READY_SIDEBAR_WIDTH,
+        ReadyTab, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP,
+        TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
+        about_baryon_unofficial_note, about_baryon_version_label, bool_from_setting,
+        bool_setting_value, dismiss_open_item_menu, entry_form_payload_from_values,
         interpolate_rgba, issuer_fallback_gradient_color, issuer_fallback_warm_bottom,
         issuer_icon_url, issuer_initials, item_display_name, item_sync_indicator_enabled,
         looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
@@ -5326,6 +5607,21 @@ mod tests {
     fn ready_tab_labels_are_stable() {
         assert_eq!(ReadyTab::Tokens.label(), "Tokens");
         assert_eq!(ReadyTab::Settings.label(), "Settings");
+    }
+
+    #[test]
+    fn persisted_ui_setting_values_match_original_keys() {
+        assert_eq!(DigitStyle::Plain.as_setting(), "plain");
+        assert_eq!(DigitStyle::Boxed.as_setting(), "boxed");
+        assert_eq!(DigitStyle::from_setting("plain"), Some(DigitStyle::Plain));
+        assert_eq!(DigitStyle::from_setting("boxed"), Some(DigitStyle::Boxed));
+        assert_eq!(DigitStyle::from_setting("cards"), None);
+
+        assert_eq!(bool_setting_value(true), "true");
+        assert_eq!(bool_setting_value(false), "false");
+        assert_eq!(bool_from_setting("true"), Some(true));
+        assert_eq!(bool_from_setting("0"), Some(false));
+        assert_eq!(bool_from_setting("maybe"), None);
     }
 
     #[test]

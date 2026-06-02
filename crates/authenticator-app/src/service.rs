@@ -26,8 +26,10 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use uuid::Uuid;
 
-const BACKUP_DIRECTORY_KEY: &str = "directory";
+const BACKUP_DIRECTORY_KEY: &str = "backupDirectory";
+const LEGACY_BACKUP_DIRECTORY_KEY: &str = "directory";
 const BACKUP_PASSWORD_KEY: &str = "password";
+const LAST_BACKUP_EPOCH_KEY: &str = "lastBackupEpoch";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StartupStatus {
@@ -202,6 +204,20 @@ where
 
     pub fn repository(&self) -> &LibsqlItemRepository {
         &self.repository
+    }
+
+    pub async fn put_setting(&self, key: &str, value: &str) -> Result<(), AppError> {
+        self.repository.put_setting(key, value).await?;
+        Ok(())
+    }
+
+    pub async fn get_setting(&self, key: &str) -> Result<Option<String>, AppError> {
+        Ok(self.repository.get_setting(key).await?)
+    }
+
+    pub async fn delete_setting(&self, key: &str) -> Result<(), AppError> {
+        self.repository.delete_setting(key).await?;
+        Ok(())
     }
 
     pub async fn accept_fallback_storage(&mut self) -> Result<(), AppError> {
@@ -431,17 +447,36 @@ where
             .put_backup_state(BACKUP_DIRECTORY_KEY, &directory.display().to_string())
             .await?;
         self.repository
+            .delete_backup_state(LEGACY_BACKUP_DIRECTORY_KEY)
+            .await?;
+        self.repository
             .put_backup_state(BACKUP_PASSWORD_KEY, &BASE64.encode(encrypted_password))
             .await?;
         Ok(())
     }
 
     pub async fn configured_backup_directory(&self) -> Result<Option<PathBuf>, AppError> {
-        Ok(self
+        let directory = self
             .repository
             .get_backup_state(BACKUP_DIRECTORY_KEY)
             .await?
-            .map(PathBuf::from))
+            .or(self
+                .repository
+                .get_backup_state(LEGACY_BACKUP_DIRECTORY_KEY)
+                .await?);
+        Ok(directory.map(PathBuf::from))
+    }
+
+    pub async fn last_backup_epoch(&self) -> Result<Option<i64>, AppError> {
+        self.repository
+            .get_backup_state(LAST_BACKUP_EPOCH_KEY)
+            .await?
+            .map(|value| {
+                value
+                    .parse::<i64>()
+                    .map_err(|err| AppError::CorruptBackupState(err.to_string()))
+            })
+            .transpose()
     }
 
     pub async fn run_configured_backup(&self) -> Result<Option<BackupWriteSummary>, AppError> {
@@ -462,9 +497,13 @@ where
         let password = decrypt(&encrypted_password, key, CipherTag::BackupPassword)?;
         let password = String::from_utf8(password)
             .map_err(|err| AppError::CorruptBackupState(err.to_string()))?;
-        self.write_encrypted_backup_for_date(&directory, &password, Local::now().date_naive())
-            .await
-            .map(Some)
+        let summary = self
+            .write_encrypted_backup_for_date(&directory, &password, Local::now().date_naive())
+            .await?;
+        self.repository
+            .put_backup_state(LAST_BACKUP_EPOCH_KEY, &Utc::now().timestamp().to_string())
+            .await?;
+        Ok(Some(summary))
     }
 
     pub async fn sync_with_proton(
@@ -1083,6 +1122,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ui_settings_are_persisted_without_unlocking_storage() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let service = LocalAuthenticatorService::open(repo, MemorySecretStore::default(), false)
+            .await
+            .unwrap();
+
+        assert_eq!(service.get_setting("theme").await.unwrap(), None);
+        service.put_setting("theme", "light").await.unwrap();
+        assert_eq!(
+            service.get_setting("theme").await.unwrap().as_deref(),
+            Some("light")
+        );
+        service.delete_setting("theme").await.unwrap();
+        assert_eq!(service.get_setting("theme").await.unwrap(), None);
+    }
+
+    #[tokio::test]
     async fn add_search_delete_local_item() {
         let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
         let store = MemorySecretStore::default();
@@ -1452,6 +1508,14 @@ mod tests {
             .configure_automatic_backup(&backup_dir, "backup-password", &home_dir)
             .await
             .unwrap();
+        assert_eq!(
+            service
+                .configured_backup_directory()
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(backup_dir.as_path())
+        );
 
         let stored_password = service
             .repository()
@@ -1482,6 +1546,30 @@ mod tests {
 
         let remaining_backup_count = std::fs::read_dir(&backup_dir).unwrap().count();
         assert_eq!(remaining_backup_count, 5);
+        std::fs::remove_dir_all(home_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn configured_backup_run_persists_last_backup_epoch() {
+        let home_dir = std::env::temp_dir().join(format!("baryon-{}", Uuid::new_v4()));
+        let backup_dir = home_dir.join("backups");
+        std::fs::create_dir_all(&backup_dir).unwrap();
+
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let service = LocalAuthenticatorService::open(repo, MemorySecretStore::default(), false)
+            .await
+            .unwrap();
+        service.add_item(new_item("alice")).await.unwrap();
+        service
+            .configure_automatic_backup(&backup_dir, "backup-password", &home_dir)
+            .await
+            .unwrap();
+
+        let before = Utc::now().timestamp() - 1;
+        let summary = service.run_configured_backup().await.unwrap().unwrap();
+        assert!(summary.path.exists());
+        assert!(service.last_backup_epoch().await.unwrap().unwrap() >= before);
+
         std::fs::remove_dir_all(home_dir).unwrap();
     }
 
