@@ -335,6 +335,15 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`.
+- Fixed token grid/card layout after the 2026-06-02 16:48 screenshot:
+  - token cards now use flexible `flex-basis`/min/max sizing instead of one fixed width, reducing unused right-side grid space while keeping cards bounded;
+  - grid gap was tightened to match the compact original-style layout;
+  - card internals now reserve a compact right-side controls block and prevent current/next codes from breaking the row;
+  - countdown text is centered over the vertical progress pill instead of being absolutely positioned without anchors.
+- Validated the token grid/card layout fix without rebuilding Flatpak:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
 
 ## Test Coverage Snapshot
 

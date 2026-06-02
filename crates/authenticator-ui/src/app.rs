@@ -2634,7 +2634,14 @@ fn tokens_page(
                     .scrollbar_width(px(8.0))
                     .px(px(24.0))
                     .pb(px(12.0))
-                    .child(div().flex().flex_wrap().gap_3().children(cards)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_start()
+                            .gap_2()
+                            .children(cards),
+                    ),
             )
         })
 }
@@ -3755,16 +3762,20 @@ fn item_card(
     div()
         .id(SharedString::from(format!("item-{}", item.id)))
         .relative()
-        .w(px(292.0))
-        .h(px(130.0))
+        .flex_grow()
+        .flex_basis(px(260.0))
+        .min_w(px(260.0))
+        .max_w(px(320.0))
+        .h(px(124.0))
         .rounded_md()
         .bg(theme.panel)
         .border_1()
         .border_color(theme.border)
-        .p(px(12.0))
+        .p(px(10.0))
         .flex()
         .flex_col()
         .gap_2()
+        .overflow_hidden()
         .cursor_pointer()
         .hover(move |style| style.bg(theme.panel_hover))
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3780,7 +3791,7 @@ fn item_card(
         .child(
             div()
                 .flex()
-                .items_center()
+                .items_start()
                 .gap_2()
                 .child(issuer_badge(theme, &item.issuer))
                 .child(
@@ -3790,7 +3801,7 @@ fn item_card(
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_ellipsis().child(highlighted_text(
+                        .child(div().truncate().child(highlighted_text(
                             &item.issuer,
                             search_query,
                             theme,
@@ -3799,49 +3810,64 @@ fn item_card(
                             div()
                                 .text_size(px(13.0))
                                 .text_color(theme.muted_text)
-                                .text_ellipsis()
+                                .truncate()
                                 .child(highlighted_text(&item.name, search_query, theme)),
                         ),
                 )
-                .child(countdown_donut(
-                    theme,
-                    item.remaining_seconds.into(),
-                    countdown_height,
-                ))
                 .child(
                     div()
-                        .id(SharedString::from(format!("menu-{}", item.id)))
-                        .w(px(26.0))
-                        .h(px(26.0))
-                        .rounded_md()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .text_color(theme.muted_text)
-                        .hover(move |style| style.bg(theme.background))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.toggle_item_menu(menu_id.clone(), cx);
-                        }))
-                        .child("⋯"),
+                        .gap_1()
+                        .child(countdown_donut(
+                            theme,
+                            item.remaining_seconds.into(),
+                            countdown_height,
+                        ))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("menu-{}", item.id)))
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(theme.muted_text)
+                                .hover(move |style| style.bg(theme.background))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_item_menu(menu_id.clone(), cx);
+                                }))
+                                .child("⋯"),
+                        ),
                 ),
         )
         .child(div().h(px(1.0)).bg(theme.border))
         .child(
             div()
                 .flex()
-                .items_center()
+                .items_end()
                 .justify_between()
-                .gap_3()
-                .child(div().text_size(px(36.0)).child(code_display(
-                    &item.current_code,
-                    hide_codes,
-                    digit_style,
-                    theme,
-                    true,
-                )))
+                .gap_2()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(34.0))
+                        .truncate()
+                        .child(code_display(
+                            &item.current_code,
+                            hide_codes,
+                            digit_style,
+                            theme,
+                            true,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
                         .flex()
                         .flex_col()
                         .items_end()
@@ -3852,13 +3878,18 @@ fn item_card(
                                 .text_color(theme.muted_text)
                                 .child("Next"),
                         )
-                        .child(div().text_size(px(16.0)).child(code_display(
-                            &item.next_code,
-                            hide_codes,
-                            DigitStyle::Plain,
-                            theme,
-                            false,
-                        ))),
+                        .child(
+                            div()
+                                .text_size(px(15.0))
+                                .whitespace_nowrap()
+                                .child(code_display(
+                                    &item.next_code,
+                                    hide_codes,
+                                    DigitStyle::Plain,
+                                    theme,
+                                    false,
+                                )),
+                        ),
                 ),
         )
         .children(menu_open.then(|| item_action_menu(item, theme, cx)))
@@ -3894,10 +3925,18 @@ fn countdown_donut(
         .bg(theme.background)
         .flex()
         .items_end()
+        .overflow_hidden()
         .child(div().w_full().h(fill_height).rounded_md().bg(theme.accent))
         .child(
             div()
                 .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .justify_center()
                 .text_size(px(10.0))
                 .text_color(theme.text)
                 .child(format!("{remaining_seconds}")),
