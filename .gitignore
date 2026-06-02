@@ -1,3 +1,10 @@
 /target
 **/*.rs.bk
 .DS_Store
+
+# Local-only notes and work state.
+/AGENTS.md
+/docs/BUILD_STATE.md
+/docs/DESIGN_DECISIONS.md
+/docs/ORIGINAL_AUTHENTICATOR_UI_UX.md
+/docs/BARYON_GPUI_UI_PORT_GUIDE.md
