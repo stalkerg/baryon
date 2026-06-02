@@ -2987,11 +2987,16 @@ fn modal_overlay(id: &'static str, theme: Theme, panel: AnyElement) -> impl Into
         .justify_center()
         .p(px(24.0))
         .overflow_y_scroll()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
         .child(panel)
         .text_color(theme.text)
 }
 
 fn modal_panel(
+    id: &'static str,
     theme: Theme,
     width: gpui::Pixels,
     title: impl Into<SharedString>,
@@ -3000,6 +3005,7 @@ fn modal_panel(
 ) -> AnyElement {
     let title = title.into();
     div()
+        .id(id)
         .w_full()
         .max_w(width)
         .rounded_md()
@@ -3008,6 +3014,10 @@ fn modal_panel(
         .border_color(theme.border)
         .flex()
         .flex_col()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .flex()
@@ -3197,6 +3207,7 @@ fn sync_auth_modal(
         "sync-modal-overlay",
         theme,
         modal_panel(
+            "sync-modal-panel",
             theme,
             px(560.0),
             "Device sync",
@@ -3249,6 +3260,7 @@ fn lock_modal(
         "lock-modal-overlay",
         theme,
         modal_panel(
+            "lock-modal-panel",
             theme,
             px(520.0),
             "App lock",
@@ -3268,6 +3280,7 @@ fn backup_modal(
         "backup-modal-overlay",
         theme,
         modal_panel(
+            "backup-modal-panel",
             theme,
             px(520.0),
             "Automatic backups",
@@ -3287,6 +3300,7 @@ fn import_modal(
         "import-modal-overlay",
         theme,
         modal_panel(
+            "import-modal-panel",
             theme,
             px(520.0),
             "Import",
@@ -3305,6 +3319,7 @@ fn export_modal(
         "export-modal-overlay",
         theme,
         modal_panel(
+            "export-modal-panel",
             theme,
             px(460.0),
             "Set export password",
@@ -3359,6 +3374,7 @@ fn add_form_modal(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
         "entry-form-modal-overlay",
         theme,
         modal_panel(
+            "entry-form-modal-panel",
             theme,
             px(560.0),
             if form.editing_id.is_some() {
@@ -3383,6 +3399,7 @@ fn delete_confirmation_modal(
         "delete-modal-overlay",
         theme,
         modal_panel(
+            "delete-modal-panel",
             theme,
             px(460.0),
             title,
@@ -3397,6 +3414,7 @@ fn reset_confirmation_modal(theme: Theme, cx: &mut Context<RootView>) -> impl In
         "reset-modal-overlay",
         theme,
         modal_panel(
+            "reset-modal-panel",
             theme,
             px(520.0),
             "Reset local data",
@@ -4560,7 +4578,11 @@ fn choice_button(
         .cursor_pointer()
         .active(|style| style.opacity(0.85))
         .child(label)
-        .on_click(listener)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            listener(event, window, cx);
+        })
 }
 
 fn ghost_button(
@@ -4578,7 +4600,11 @@ fn ghost_button(
         .hover(move |style| style.bg(theme.panel_hover).text_color(theme.text))
         .active(|style| style.opacity(0.85))
         .child(label)
-        .on_click(listener)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            listener(event, window, cx);
+        })
 }
 
 fn primary_button(
@@ -4620,7 +4646,11 @@ fn icon_button(
         .justify_center()
         .active(|style| style.opacity(0.85))
         .child(label)
-        .on_click(listener)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            listener(event, window, cx);
+        })
 }
 
 fn base_button(
@@ -4639,7 +4669,11 @@ fn base_button(
         .cursor_pointer()
         .active(|style| style.opacity(0.85))
         .child(label)
-        .on_click(listener)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            listener(event, window, cx);
+        })
 }
 
 #[cfg(test)]

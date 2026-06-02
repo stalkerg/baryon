@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 ## Current Stage
 
 - Stage: Phase 7 — GPUI UI parity with the original Tauri Authenticator app
-- Status: in progress — token-card clipboard works on KDE/Wayland; the add/edit modal is being brought closer to the original React/Tauri form
+- Status: in progress — token-card clipboard works on KDE/Wayland; the add/edit modal has original-style advanced options and now shields modal clicks from underlying token cards
 - Last updated: 2026-06-02
 
 ## Governing Constraints
@@ -427,6 +427,14 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - Steam entries normalize to Steam's fixed `30s`, `5` digits, `SHA1` settings;
   - direct Save also parses authenticator URIs if the secret field still contains a supported URI.
 - Validated the expanded add/edit form without rebuilding Flatpak:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
+- Fixed modal click-through after manual testing:
+  - modal overlays and panels now consume left/right/middle mouse-down events and click propagation;
+  - reusable native buttons now stop click propagation before dispatching their action;
+  - this prevents modal controls such as `Advanced options +` from also triggering the token-card copy handler underneath.
+- Validated the modal event shield without rebuilding Flatpak:
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`.
