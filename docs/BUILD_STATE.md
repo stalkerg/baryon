@@ -488,7 +488,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - matched issuer logos are unchanged and still use the original issuer catalog;
   - replaced the first SVG-text attempt because it rendered as an empty logo in manual `cargo run`;
   - missing or failed logos now render the fallback glyph as native GPUI text slices with a gradient fill on the glyph itself;
-  - the fallback gradient uses existing theme text/accent colors and keeps the logo/card backgrounds solid, preserving the DD-002 performance decision.
+  - the fallback gradient runs from theme accent purple to a muted warm amber and keeps the logo/card backgrounds solid, preserving the DD-002 performance decision.
 - Validated the fallback-glyph update without rebuilding Flatpak:
   - `cargo fmt --all`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;

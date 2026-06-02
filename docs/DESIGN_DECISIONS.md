@@ -81,8 +81,7 @@ Baryon resolves token-card logos through the Rust `TOTPIssuerMapper` catalog reu
 
 Missing or failed icons fall back to the original single ASCII issuer initial, or `-`.
 Baryon renders that fallback glyph as native GPUI text clipped into small horizontal slices,
-with each slice using an interpolated theme text/accent color. This gives the glyph a gradient
-without relying on SVG text rendering and keeps the logo background solid.
+with each slice interpolating from the theme accent purple at the top to a muted warm amber at the bottom. This gives the glyph a gradient without relying on SVG text rendering and keeps the logo background solid.
 
 ### Consequences
 

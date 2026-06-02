@@ -69,6 +69,7 @@ const TOKEN_DRAG_AUTOSCROLL_EDGE: f32 = 48.0;
 const TOKEN_DRAG_AUTOSCROLL_STEP: f32 = 18.0;
 const ISSUER_FALLBACK_LOGO_SIZE: f32 = 36.0;
 const ISSUER_FALLBACK_GRADIENT_SLICES: usize = 9;
+const ISSUER_FALLBACK_WARM_BOTTOM_HEX: u32 = 0xf1c77a;
 const TOTP_DIGIT_OPTIONS: [u8; 3] = [6, 7, 8];
 const TOTP_PERIOD_OPTIONS: [u16; 2] = [30, 60];
 const TOTP_ALGORITHM_OPTIONS: [OtpAlgorithm; 3] = [
@@ -4613,15 +4614,22 @@ fn issuer_fallback_logo(theme: Theme, fallback: String) -> AnyElement {
 }
 
 fn issuer_fallback_gradient_color(theme: Theme, index: usize) -> Hsla {
+    let top = theme.accent;
+    let bottom = issuer_fallback_warm_bottom();
+
     if index == 0 {
-        return theme.text;
+        return top;
     }
     if index + 1 >= ISSUER_FALLBACK_GRADIENT_SLICES {
-        return theme.accent;
+        return bottom;
     }
 
     let t = index as f32 / (ISSUER_FALLBACK_GRADIENT_SLICES - 1) as f32;
-    interpolate_rgba(theme.text.into(), theme.accent.into(), t).into()
+    interpolate_rgba(top.into(), bottom.into(), t).into()
+}
+
+fn issuer_fallback_warm_bottom() -> Hsla {
+    rgb(ISSUER_FALLBACK_WARM_BOTTOM_HEX).into()
 }
 
 fn interpolate_rgba(start: Rgba, end: Rgba, t: f32) -> Rgba {
@@ -5095,11 +5103,12 @@ fn base_button(
 mod tests {
     use super::{
         AddFormValues, DEFAULT_WINDOW_WIDTH, ISSUER_FALLBACK_GRADIENT_SLICES,
-        NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, ProtonAuthStatus, READY_SIDEBAR_WIDTH,
-        ReadyTab, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP,
-        TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
-        dismiss_open_item_menu, entry_form_payload_from_values, interpolate_rgba,
-        issuer_fallback_gradient_color, issuer_icon_url, issuer_initials, item_display_name,
+        ISSUER_FALLBACK_WARM_BOTTOM_HEX, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime,
+        ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS,
+        TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING,
+        TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, dismiss_open_item_menu,
+        entry_form_payload_from_values, interpolate_rgba, issuer_fallback_gradient_color,
+        issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
         item_sync_indicator_enabled, looks_like_supported_authenticator_uri, next_focus_index,
         ordered_ids_after_drag_drop, ordered_ids_after_move, proton_sync_toggle_checked,
         proton_sync_toggle_loading, requires_proton_key_unlock, settings_row_has_separator,
@@ -5107,7 +5116,7 @@ mod tests {
     };
     use authenticator_app::SyncSummary;
     use authenticator_domain::{EntryType, OtpAlgorithm};
-    use gpui::{Bounds, point, px, rgba};
+    use gpui::{Bounds, point, px, rgb, rgba};
 
     #[test]
     fn issuer_initials_match_original_otp_logo_fallback() {
@@ -5129,20 +5138,25 @@ mod tests {
     }
 
     #[test]
-    fn issuer_fallback_gradient_colors_start_and_end_with_theme_colors() {
+    fn issuer_fallback_gradient_uses_purple_top_and_warm_bottom() {
         let theme = crate::theme::Theme::dark();
         let middle =
             issuer_fallback_gradient_color(theme, ISSUER_FALLBACK_GRADIENT_SLICES / 2).to_rgb();
-        let start = theme.text.to_rgb();
-        let end = theme.accent.to_rgb();
+        let top = theme.accent.to_rgb();
+        let bottom = issuer_fallback_warm_bottom().to_rgb();
 
-        assert_eq!(issuer_fallback_gradient_color(theme, 0), theme.text);
+        assert_eq!(issuer_fallback_gradient_color(theme, 0), theme.accent);
         assert_eq!(
             issuer_fallback_gradient_color(theme, ISSUER_FALLBACK_GRADIENT_SLICES - 1),
-            theme.accent
+            issuer_fallback_warm_bottom()
         );
-        assert!(middle.r < start.r && middle.r > end.r);
-        assert!(middle.g < start.g && middle.g > end.g);
+        assert_eq!(
+            issuer_fallback_warm_bottom(),
+            rgb(ISSUER_FALLBACK_WARM_BOTTOM_HEX).into()
+        );
+        assert!(middle.r > top.r && middle.r < bottom.r);
+        assert!(middle.g > top.g && middle.g < bottom.g);
+        assert!(middle.b < top.b && middle.b > bottom.b);
     }
 
     #[test]
