@@ -309,19 +309,29 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`.
+- Fixed the first real sync key-unlock failure:
+  - missing Proton user-key passphrase detection is now case-insensitive and also recognizes `unable to locate passphrase` / `no passphrase found` messages;
+  - when sync needs a Proton/mailbox password to unlock account keys, Baryon now opens the Device sync modal instead of relying on a transient toast;
+  - the key-unlock prompt now explains that the password is used in memory and is not stored;
+  - successful key unlock still starts sync automatically, and successful sync closes the modal and returns to `Tokens`;
+  - toast auto-dismiss was shortened and the toast now has a native close button.
+- Validated the sync key-unlock UX fix without rebuilding Flatpak:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
 
 ## Test Coverage Snapshot
 
 - 78 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, Proton auth UI status mapping, Authenticator API payload/base64/response-code mapping, remote key PGP encryption/decryption, remote entry encrypt/decrypt mapping, synced-delete tombstones, sync summary UI messaging, and restored-session key-unlock detection.
-- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, stable ready-tab labels, Settings row separator placement, Tab focus wrapping, toast auto-dismiss lifetime, and a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency.
+- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, stable ready-tab labels, Settings row separator placement, Tab focus wrapping, toast auto-dismiss lifetime, lowercase Proton passphrase-unlock error detection, and a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency.
 - Flatpak validation now covers a full development `flatpak-builder --force-clean` release build without `proton-sdk-rs2`, plus sandbox smoke checks for installed files and dynamic-library resolution.
 
 ## Next Actions
 
 1. Use `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` as the checklist before any further GPUI UI edits.
 2. Manually launch `cargo run` and compare the GPUI Tokens destination, empty state, cards, Settings destination, and add/edit modal against the original Tauri app plus DD-001.
-3. Re-test the real Proton login/2FA flow from `cargo run` and verify that automatic sync fetches remote codes into the `Tokens` destination.
+3. Re-test the real Proton login/2FA flow from `cargo run`; if Baryon opens the key-unlock prompt, enter the Proton/mailbox password and verify that sync then fetches remote codes into the `Tokens` destination.
 4. Polish any remaining visual parity issues found during manual comparison.
 5. Exercise deeper native sync scenarios against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
 6. Improve sync progress reporting if real-account validation shows long-running phases need separate status messages.

@@ -52,7 +52,7 @@ fn bind_root_keys(cx: &mut App) {
     ]);
 }
 
-const NOTIFICATION_VISIBLE_TICKS: u8 = 10;
+const NOTIFICATION_VISIBLE_TICKS: u8 = 6;
 
 pub fn run() {
     let runtime = Runtime::new().expect("failed to create Tokio runtime");
@@ -222,9 +222,11 @@ fn sync_summary_message(summary: &SyncSummary) -> String {
 }
 
 fn requires_proton_key_unlock(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
     message.contains("no unlocked user keys")
         || message.contains("none could be unlocked")
-        || message.contains("Unable to locate passphrase")
+        || message.contains("unable to locate passphrase")
+        || message.contains("no passphrase found")
 }
 
 fn next_focus_index(len: usize, focused: Option<usize>, reverse: bool) -> Option<usize> {
@@ -683,6 +685,17 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.sync_modal_open = false;
+        cx.notify();
+    }
+
+    fn dismiss_notification(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.notification = None;
+        self.notification_lifetime = NotificationLifetime::default();
         cx.notify();
     }
 
@@ -2104,14 +2117,19 @@ impl RootView {
         match result {
             Ok(summary) => {
                 self.proton_key_unlock_required = false;
+                self.sync_modal_open = false;
+                self.ready_tab = ReadyTab::Tokens;
                 self.reload_current_items(sync_summary_message(&summary));
             }
             Err(message) => {
                 if requires_proton_key_unlock(&message) {
                     self.proton_key_unlock_required = true;
+                    self.sync_modal_open = true;
+                    self.ready_tab = ReadyTab::Settings;
+                    self.proton_key_password
+                        .update(cx, |input, cx| input.set_text("", cx));
                     self.refresh_codes(Some(
-                        "Proton sync needs your Proton password to unlock account keys."
-                            .to_string(),
+                        "Enter your Proton password to unlock account keys for sync.".to_string(),
                     ));
                 } else {
                     self.refresh_codes(Some(format!("Proton sync failed: {message}")));
@@ -2391,7 +2409,21 @@ impl Render for RootView {
                     .px_3()
                     .py_2()
                     .text_color(theme.text)
-                    .child(message.clone())
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(div().flex_1().child(message.clone()))
+                    .child(
+                        div()
+                            .id("dismiss-notification")
+                            .px_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(theme.panel_hover))
+                            .text_color(theme.muted_text)
+                            .child("×")
+                            .on_click(cx.listener(Self::dismiss_notification)),
+                    )
             }))
             .children(sync_modal)
             .children(import_modal)
@@ -3297,7 +3329,7 @@ fn proton_sync_panel(
                     .flex_col()
                     .gap_2()
                     .child(div().text_color(theme.muted_text).child(
-                        "This restored session needs your Proton password once to unlock account keys for sync.",
+                        "Baryon needs your Proton password to unlock account keys for sync. The password is used in memory and is not stored.",
                     ))
                     .child(
                         div()
@@ -3306,7 +3338,7 @@ fn proton_sync_panel(
                             .items_center()
                             .child(div().flex_1().child(labeled_input(
                                 theme,
-                                "Proton password",
+                                "Proton password / mailbox password",
                                 props.key_password.clone(),
                             )))
                             .child(primary_button(
@@ -4199,6 +4231,12 @@ mod tests {
         ));
         assert!(requires_proton_key_unlock(
             "At least one active user key exists, but none could be unlocked"
+        ));
+        assert!(requires_proton_key_unlock(
+            "unable to locate passphrase for user key EXconz8a"
+        ));
+        assert!(requires_proton_key_unlock(
+            "No passphrase found for address key EXconz8a"
         ));
         assert!(!requires_proton_key_unlock("network timeout"));
     }
