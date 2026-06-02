@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 ## Current Stage
 
 - Stage: Phase 7 — GPUI UI parity with the original Tauri Authenticator app
-- Status: in progress — first GPUI UI parity pass is implemented and validated; next manual launch should compare visual details against the original Tauri app
+- Status: in progress — first GPUI UI parity pass is implemented and validated; original UI facts are now separated from the derived GPUI port guide; next manual launch should compare visual details and scroll behavior against the original Tauri app
 - Last updated: 2026-06-02
 
 ## Governing Constraints
@@ -241,7 +241,9 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - moved Proton sign-in/2FA controls out of Settings into a dedicated Device sync modal;
   - made Settings closer to the original compact row-based modal structure, with sync represented as a row/action instead of an always-visible login form;
   - added an internal scroll area to the Settings modal so lower sections are reachable without the modal spilling below the window.
-- Added `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` as the source-of-truth UI/UX specification for reproducing the original React/Tauri Authenticator app in native GPUI before making further Rust UI changes.
+- Added UI/UX documentation for the original React/Tauri Authenticator app and the native GPUI port:
+  - `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` now records factual observations only, including original scroll-container and scrollbar visibility behavior;
+  - `docs/BARYON_GPUI_UI_PORT_GUIDE.md` contains Baryon's derived GPUI port requirements, checklist, accepted deviations, and scroll strategy.
 - Validated the first Phase 7 GPUI UI parity pass with:
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
