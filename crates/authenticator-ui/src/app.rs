@@ -15,9 +15,9 @@ use authenticator_sync::{
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
     AnyElement, App, Application, AsyncApp, Bounds, ClipboardItem, Context, Entity, Focusable,
-    IntoElement, KeyBinding, MouseButton, PathPromptOptions, ScrollHandle, SharedString,
-    Subscription, Timer, WeakEntity, Window, WindowBounds, WindowOptions, actions, div, prelude::*,
-    px, rgb, rgba, size,
+    IntoElement, KeyBinding, MouseButton, PathBuilder, PathPromptOptions, ScrollHandle,
+    SharedString, Subscription, Timer, WeakEntity, Window, WindowBounds, WindowOptions, actions,
+    canvas, div, point, prelude::*, px, rgb, rgba, size,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -53,6 +53,16 @@ fn bind_root_keys(cx: &mut App) {
 }
 
 const NOTIFICATION_VISIBLE_TICKS: u8 = 6;
+const DEFAULT_WINDOW_WIDTH: f32 = 800.0;
+const DEFAULT_WINDOW_HEIGHT: f32 = 600.0;
+const READY_SIDEBAR_WIDTH: f32 = 88.0;
+const TOKEN_GRID_LEFT_PADDING: f32 = 24.0;
+const TOKEN_GRID_SCROLLBAR_WIDTH: f32 = 8.0;
+const TOKEN_GRID_RIGHT_PADDING: f32 = TOKEN_GRID_LEFT_PADDING - TOKEN_GRID_SCROLLBAR_WIDTH;
+const TOKEN_GRID_GAP: f32 = 12.0;
+const TOKEN_CARD_BASIS: f32 = 312.0;
+const TOKEN_CARD_MIN_WIDTH: f32 = 280.0;
+const TOKEN_CARD_MAX_WIDTH: f32 = 380.0;
 
 pub fn run() {
     let runtime = Runtime::new().expect("failed to create Tokio runtime");
@@ -60,7 +70,11 @@ pub fn run() {
     Application::new().run(move |cx: &mut App| {
         bind_text_input_keys(cx);
         bind_root_keys(cx);
-        let bounds = Bounds::centered(None, size(px(800.0), px(600.0)), cx);
+        let bounds = Bounds::centered(
+            None,
+            size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+            cx,
+        );
         let mut runtime = Some(runtime);
         let mut service = Some(service);
         let window = cx
@@ -83,6 +97,7 @@ pub fn run() {
             .expect("failed to open GPUI window");
         window
             .update(cx, |view, window, cx| {
+                window.set_window_title("Baryon");
                 view.start_ticker(window, cx);
             })
             .expect("failed to start TOTP ticker");
@@ -503,7 +518,7 @@ impl RootView {
         window
             .spawn(cx, async move |cx| {
                 loop {
-                    Timer::after(Duration::from_millis(500)).await;
+                    Timer::after(Duration::from_secs(1)).await;
                     if cx
                         .update(|_, cx| {
                             view.update(cx, |view, cx| {
@@ -2243,7 +2258,14 @@ impl RootView {
         cx.notify();
     }
 
+    fn copy_code_to_clipboard(&mut self, code: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+        cx.write_to_primary(ClipboardItem::new_string(code));
+        self.copied_code(cx);
+    }
+
     fn copied_code(&mut self, cx: &mut Context<Self>) {
+        self.notification_lifetime = NotificationLifetime::default();
         self.state.notification = Some("Code copied to clipboard".to_string());
         cx.notify();
     }
@@ -2496,7 +2518,7 @@ fn left_sidebar(
 ) -> impl IntoElement {
     div()
         .id("left-sidebar")
-        .w(px(88.0))
+        .w(px(READY_SIDEBAR_WIDTH))
         .h_full()
         .flex_shrink_0()
         .border_r_1()
@@ -2631,15 +2653,16 @@ fn tokens_page(
                     .id("items-grid")
                     .flex_1()
                     .overflow_y_scroll()
-                    .scrollbar_width(px(8.0))
-                    .px(px(24.0))
+                    .scrollbar_width(px(TOKEN_GRID_SCROLLBAR_WIDTH))
+                    .pl(px(TOKEN_GRID_LEFT_PADDING))
+                    .pr(px(TOKEN_GRID_RIGHT_PADDING))
                     .pb(px(12.0))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .items_start()
-                            .gap_2()
+                            .gap(px(TOKEN_GRID_GAP))
                             .children(cards),
                     ),
             )
@@ -3750,38 +3773,37 @@ fn item_card(
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let copy_code = item.current_code.clone();
-    let menu_id = item.id.clone();
     let right_click_id = item.id.clone();
     let countdown_ratio = if item.period == 0 {
         0.0
     } else {
         item.remaining_seconds as f32 / item.period as f32
     };
-    let countdown_height = px(42.0 * countdown_ratio.clamp(0.0, 1.0));
 
     div()
         .id(SharedString::from(format!("item-{}", item.id)))
         .relative()
-        .flex_grow()
-        .flex_basis(px(260.0))
-        .min_w(px(260.0))
-        .max_w(px(320.0))
-        .h(px(124.0))
-        .rounded_md()
+        .flex_auto()
+        .flex_basis(px(TOKEN_CARD_BASIS))
+        .min_w(px(TOKEN_CARD_MIN_WIDTH))
+        .max_w(px(TOKEN_CARD_MAX_WIDTH))
+        .h(px(130.0))
+        .rounded(px(18.0))
         .bg(theme.panel)
         .border_1()
-        .border_color(theme.border)
-        .p(px(10.0))
+        .border_color(rgba(0xffffff26))
+        .p(px(16.0))
         .flex()
         .flex_col()
-        .gap_2()
         .overflow_hidden()
         .cursor_pointer()
         .hover(move |style| style.bg(theme.panel_hover))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(copy_code.clone()));
-            this.copied_code(cx);
-        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                this.copy_code_to_clipboard(copy_code.clone(), cx);
+            }),
+        )
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _, _, cx| {
@@ -3817,45 +3839,29 @@ fn item_card(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(countdown_donut(
-                            theme,
-                            item.remaining_seconds.into(),
-                            countdown_height,
-                        ))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("menu-{}", item.id)))
-                                .w(px(26.0))
-                                .h(px(26.0))
-                                .rounded_md()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(theme.muted_text)
-                                .hover(move |style| style.bg(theme.background))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.toggle_item_menu(menu_id.clone(), cx);
-                                }))
-                                .child("⋯"),
-                        ),
+                        .child(countdown_donut(theme, countdown_ratio)),
                 ),
         )
-        .child(div().h(px(1.0)).bg(theme.border))
+        .child(
+            div()
+                .h(px(1.0))
+                .bg(theme.border)
+                .mt(px(8.0))
+                .mb(px(8.0))
+                .mx(px(-16.0)),
+        )
         .child(
             div()
                 .flex()
-                .items_end()
+                .items_center()
                 .justify_between()
                 .gap_2()
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(34.0))
+                        .text_size(px(36.0))
+                        .line_height(px(40.0))
                         .truncate()
                         .child(code_display(
                             &item.current_code,
@@ -3875,12 +3881,14 @@ fn item_card(
                         .child(
                             div()
                                 .text_size(px(12.0))
+                                .line_height(px(16.0))
                                 .text_color(theme.muted_text)
                                 .child("Next"),
                         )
                         .child(
                             div()
                                 .text_size(px(15.0))
+                                .line_height(px(20.0))
                                 .whitespace_nowrap()
                                 .child(code_display(
                                     &item.next_code,
@@ -3897,10 +3905,10 @@ fn item_card(
 
 fn issuer_badge(theme: Theme, issuer: &str) -> impl IntoElement {
     div()
-        .w(px(34.0))
-        .h(px(34.0))
-        .rounded_md()
-        .bg(theme.background)
+        .w(px(36.0))
+        .h(px(36.0))
+        .rounded(px(8.0))
+        .bg(rgb(0x24212b))
         .border_1()
         .border_color(theme.border)
         .text_color(theme.text)
@@ -3910,37 +3918,85 @@ fn issuer_badge(theme: Theme, issuer: &str) -> impl IntoElement {
         .child(issuer_initials(issuer))
 }
 
-fn countdown_donut(
-    theme: Theme,
-    remaining_seconds: u64,
-    fill_height: gpui::Pixels,
-) -> impl IntoElement {
-    div()
-        .relative()
-        .w(px(18.0))
-        .h(px(42.0))
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .flex()
-        .items_end()
-        .overflow_hidden()
-        .child(div().w_full().h(fill_height).rounded_md().bg(theme.accent))
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(10.0))
-                .text_color(theme.text)
-                .child(format!("{remaining_seconds}")),
-        )
+fn countdown_donut(theme: Theme, fill_ratio: f32) -> impl IntoElement {
+    let ratio = fill_ratio.clamp(0.0, 1.0);
+    let filled = theme.accent;
+    let empty = theme.border;
+
+    canvas(
+        move |bounds, _, _| bounds,
+        move |bounds, _, window, _| {
+            let center = point(
+                bounds.left() + bounds.size.width / 2.0,
+                bounds.top() + bounds.size.height / 2.0,
+            );
+            let radius = bounds.size.width.min(bounds.size.height) / 2.0 - px(3.0);
+            let stroke_width = px(3.0);
+
+            for (start, end, color) in [(-90.0_f32, 90.0_f32, empty), (90.0_f32, 270.0_f32, empty)]
+            {
+                let mut path = PathBuilder::stroke(stroke_width);
+                append_arc(&mut path, center, radius, start, end);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+
+            if ratio > 0.0 {
+                let start = -90.0_f32;
+                let end = start + 360.0 * ratio;
+                let split = if end - start > 180.0 {
+                    Some(start + 180.0)
+                } else {
+                    None
+                };
+                let mut path = PathBuilder::stroke(stroke_width);
+                match split {
+                    Some(mid) => {
+                        append_arc(&mut path, center, radius, start, mid);
+                        append_arc(&mut path, center, radius, mid, end);
+                    }
+                    None => append_arc(&mut path, center, radius, start, end),
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, filled);
+                }
+            }
+        },
+    )
+    .w(px(32.0))
+    .h(px(32.0))
+}
+
+fn append_arc(
+    path: &mut PathBuilder,
+    center: gpui::Point<gpui::Pixels>,
+    radius: gpui::Pixels,
+    start_degrees: f32,
+    end_degrees: f32,
+) {
+    let start = point_on_circle(center, radius, start_degrees);
+    let end = point_on_circle(center, radius, end_degrees);
+    path.move_to(start);
+    path.arc_to(
+        point(radius, radius),
+        px(0.0),
+        (end_degrees - start_degrees).abs() > 180.0,
+        true,
+        end,
+    );
+}
+
+fn point_on_circle(
+    center: gpui::Point<gpui::Pixels>,
+    radius: gpui::Pixels,
+    degrees: f32,
+) -> gpui::Point<gpui::Pixels> {
+    let radians = degrees.to_radians();
+    point(
+        center.x + radius * radians.cos(),
+        center.y + radius * radians.sin(),
+    )
 }
 
 fn item_action_menu(
@@ -4016,6 +4072,7 @@ fn menu_item(
         .py_1()
         .text_color(theme.text)
         .hover(move |style| style.bg(theme.panel_hover))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(listener)
         .child(label)
 }
@@ -4187,9 +4244,11 @@ fn base_button(
 #[cfg(test)]
 mod tests {
     use super::{
-        NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, ProtonAuthStatus, ReadyTab,
-        issuer_initials, item_display_name, next_focus_index, requires_proton_key_unlock,
-        settings_row_has_separator, sync_summary_message,
+        DEFAULT_WINDOW_WIDTH, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, ProtonAuthStatus,
+        READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING,
+        TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, issuer_initials, item_display_name,
+        next_focus_index, requires_proton_key_unlock, settings_row_has_separator,
+        sync_summary_message,
     };
     use authenticator_app::SyncSummary;
 
@@ -4240,6 +4299,24 @@ mod tests {
         assert!(settings_row_has_separator(0, 3));
         assert!(settings_row_has_separator(1, 3));
         assert!(!settings_row_has_separator(2, 3));
+    }
+
+    #[test]
+    fn default_window_token_grid_fits_two_cards() {
+        let grid_width = DEFAULT_WINDOW_WIDTH
+            - READY_SIDEBAR_WIDTH
+            - TOKEN_GRID_LEFT_PADDING
+            - TOKEN_GRID_RIGHT_PADDING
+            - TOKEN_GRID_SCROLLBAR_WIDTH;
+        let two_columns = TOKEN_CARD_BASIS * 2.0 + TOKEN_GRID_GAP;
+        let three_columns = TOKEN_CARD_BASIS * 3.0 + TOKEN_GRID_GAP * 2.0;
+
+        assert!(two_columns <= grid_width);
+        assert!(three_columns > grid_width);
+        assert_eq!(
+            TOKEN_GRID_RIGHT_PADDING + TOKEN_GRID_SCROLLBAR_WIDTH,
+            TOKEN_GRID_LEFT_PADDING
+        );
     }
 
     #[test]

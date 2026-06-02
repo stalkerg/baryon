@@ -47,3 +47,21 @@ The Settings surface is no longer a modal. It occupies the main content area to 
   - no debug/dashboard panels on the default Tokens page;
   - no web, Tauri, WebView, React, or browser UI.
 
+## DD-002 — Token Cards Prefer Fast Native Surfaces Over Decorative Effects
+
+- Status: accepted
+- Date: 2026-06-02
+
+### Context
+
+The original React/Tauri token card uses a subtle gradient and shadow. In the GPUI port, the same visual treatment on every token card is not essential to the authenticator workflow and can add avoidable per-frame render work, especially because the code list also refreshes countdown indicators.
+
+### Decision
+
+Baryon token cards use a solid native surface with a thin border, compact radius, fixed content rhythm, and a lightweight local countdown indicator. Per-card gradients and shadows are intentionally avoided.
+
+### Consequences
+
+- The cards stay close to the original structure and behavior: issuer/name, countdown, divider, current code, next code, whole-card copy, and right-click item actions.
+- The card face is less decorative than the original, but more predictable for native GPUI rendering.
+- Countdown refresh should stay at one central once-per-second tick unless a future measured profile proves that a different cadence is needed.

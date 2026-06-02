@@ -344,6 +344,61 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`.
+- Re-checked the original React/Tauri token card implementation:
+  - original card is a `button.item` with `OtpLogo`, issuer/name title block, `OTPDonut` circular countdown from `@proton/pass/components/Otp/OTPDonut`, divider, large current code, and compact `Next` code;
+  - original grid uses `ItemsGrid` + `VirtualGrid` with item height `130`, gap `12`, horizontal padding `24`, and responsive columns `{ 0: 1, 600: 2, 1200: 3, 1800: 4, 2400: 5 }`;
+  - original Tauri config does not declare a fixed-size/non-resizable window, and the React grid uses `ResizeObserver`, so resize was expected.
+- Adjusted Baryon toward the original card/grid design after the 2026-06-02 16:52 screenshot:
+  - token cards now stretch to fill their row like original grid cells instead of keeping a hard max width;
+  - the visible ellipsis button was removed from the card face; right-click still opens the item menu like the original Tauri card context menu;
+  - the vertical countdown pill was replaced with a compact circular donut-style indicator;
+  - card height is back to the original `130px` baseline and current code size is closer to the original large display;
+  - the native GPUI window title is now set to `Baryon`.
+- Validated the original-style token card pass without rebuilding Flatpak:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
+- Refined the token card again against the original React/Tauri implementation:
+  - grid gap is back to the original `12px` spacing;
+  - card padding, radius, subtle dark gradient, border, and shadow now follow the original `.item` styling more closely;
+  - issuer badges use the original `36px` logo footprint;
+  - the divider now uses the original negative horizontal inset and vertical spacing model;
+  - the countdown widget is now a native GPUI canvas-drawn circular ring arc instead of a filled vertical/circular approximation.
+- Validated the refined original-card pass without rebuilding Flatpak:
+  - `cargo fmt --all`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
+- Fixed token-card clipping/performance after the 2026-06-02 17:06 screenshot:
+  - current code text now has an explicit line height and a slightly smaller size so digits are not clipped inside the `130px` card;
+  - the bottom code row uses the original-style centered vertical alignment;
+  - card width is bounded again instead of stretching a single item across the whole row;
+  - per-card gradient and shadow were removed in favor of a solid native surface, recorded as DD-002;
+  - the central UI ticker now updates once per second instead of twice per second, which is sufficient for TOTP countdown display and reduces render churn.
+- Validated the token-card clipping/performance pass without rebuilding Flatpak:
+  - `cargo fmt --all`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
+- Fixed the remaining token-grid/copy issues after manual testing:
+  - ready-shell sizing constants are centralized so the default `800x600` window with the left sidebar still fits two token cards in the first row;
+  - token cards now use growable `312px` basis sizing with `280px` minimum and `380px` maximum bounds, reducing the right-side gap without stretching cards excessively;
+  - the grid gap is now an explicit `12px` value tied to the layout test instead of an implicit utility class;
+  - card copy is handled on left mouse-down, making whole-card copy reliable in GPUI;
+  - copy writes to both the regular clipboard and the Linux primary selection, and resets toast lifetime for immediate feedback;
+  - menu rows stop left mouse-down propagation so using the context menu does not copy the code first.
+- Added `default_window_token_grid_fits_two_cards` regression coverage.
+- Validated the grid/copy fix without rebuilding Flatpak:
+  - `cargo fmt --all`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
+- Compensated the token-grid right padding for the reserved native scrollbar gutter:
+  - left grid padding remains `24px`;
+  - scrollbar width is centralized as `8px`;
+  - right grid padding is now `16px`, so right padding plus scrollbar gutter visually matches the left `24px` inset;
+  - `default_window_token_grid_fits_two_cards` now also asserts the right-padding compensation invariant.
+- Validated the scrollbar-gutter compensation without rebuilding Flatpak:
+  - `cargo fmt --all`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
 
 ## Test Coverage Snapshot
 
