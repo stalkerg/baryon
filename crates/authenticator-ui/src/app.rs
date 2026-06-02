@@ -36,6 +36,8 @@ actions!(
         OpenSettings,
         OpenImport,
         OpenExport,
+        CopySelectedToken,
+        DeleteSelectedToken,
         CancelUi,
         FocusNextField,
         FocusPreviousField
@@ -49,6 +51,9 @@ fn bind_root_keys(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, Some("Root")),
         KeyBinding::new("ctrl-i", OpenImport, Some("Root")),
         KeyBinding::new("ctrl-e", OpenExport, Some("Root")),
+        KeyBinding::new("enter", CopySelectedToken, Some("Root")),
+        KeyBinding::new("space", CopySelectedToken, Some("Root")),
+        KeyBinding::new("delete", DeleteSelectedToken, Some("Root")),
         KeyBinding::new("escape", CancelUi, Some("Root")),
         KeyBinding::new("tab", FocusNextField, Some("Root")),
         KeyBinding::new("shift-tab", FocusPreviousField, Some("Root")),
@@ -366,6 +371,15 @@ fn issuer_icon_url(issuer: &str) -> Option<String> {
 
 fn item_sync_indicator_enabled(sync_enabled: bool, has_sync_metadata: bool) -> bool {
     sync_enabled && !has_sync_metadata
+}
+
+fn selected_token_index(
+    items: &[AuthenticatorItemViewModel],
+    selected_id: Option<&str>,
+) -> Option<usize> {
+    selected_id
+        .and_then(|id| items.iter().position(|item| item.id == id))
+        .or_else(|| (!items.is_empty()).then_some(0))
 }
 
 fn sync_summary_message(summary: &SyncSummary) -> String {
@@ -962,6 +976,7 @@ struct RootView {
     pending_delete: Option<String>,
     pending_reset: bool,
     ready_tab: ReadyTab,
+    selected_item_id: Option<String>,
     sync_modal_open: bool,
     import_modal_open: bool,
     export_modal_open: bool,
@@ -1102,6 +1117,7 @@ impl RootView {
             pending_delete: None,
             pending_reset: false,
             ready_tab: ReadyTab::Tokens,
+            selected_item_id: None,
             sync_modal_open: false,
             import_modal_open: false,
             export_modal_open: false,
@@ -1291,6 +1307,7 @@ impl RootView {
                         );
                         state.search_query.clone_from(&self.state.search_query);
                         self.state = state;
+                        self.ensure_selected_token();
                     }
                     Err(err) => {
                         self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
@@ -1697,6 +1714,36 @@ impl RootView {
         Vec::new()
     }
 
+    fn any_text_field_focused(&self, window: &Window, cx: &App) -> bool {
+        self.all_text_fields()
+            .iter()
+            .any(|field| field.read(cx).is_focused(window))
+    }
+
+    fn ensure_selected_token(&mut self) {
+        let selected_exists = self
+            .selected_item_id
+            .as_ref()
+            .is_some_and(|id| self.state.items.iter().any(|item| &item.id == id));
+        if !selected_exists {
+            self.selected_item_id = self.state.items.first().map(|item| item.id.clone());
+        }
+    }
+
+    fn token_keyboard_shortcuts_allowed(&self, window: &Window, cx: &App) -> bool {
+        matches!(self.state.status, AppStatus::Ready)
+            && self.ready_tab == ReadyTab::Tokens
+            && self.pending_delete.is_none()
+            && !self.pending_reset
+            && !self.sync_modal_open
+            && !self.import_modal_open
+            && !self.export_modal_open
+            && !self.backup_modal_open
+            && !self.lock_modal_open
+            && self.add_form.is_none()
+            && !self.any_text_field_focused(window, cx)
+    }
+
     fn shortcut_open_import(
         &mut self,
         _event: &OpenImport,
@@ -1732,6 +1779,43 @@ impl RootView {
             self.export_modal_open = true;
             cx.notify();
         }
+    }
+
+    fn shortcut_copy_selected_token(
+        &mut self,
+        _event: &CopySelectedToken,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.token_keyboard_shortcuts_allowed(window, cx) {
+            return;
+        }
+        let Some(index) = selected_token_index(&self.state.items, self.selected_item_id.as_deref())
+        else {
+            return;
+        };
+        let item = &self.state.items[index];
+        self.selected_item_id = Some(item.id.clone());
+        self.copy_code_to_clipboard(item.current_code.clone(), cx);
+        cx.notify();
+    }
+
+    fn shortcut_delete_selected_token(
+        &mut self,
+        _event: &DeleteSelectedToken,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.token_keyboard_shortcuts_allowed(window, cx) {
+            return;
+        }
+        let Some(index) = selected_token_index(&self.state.items, self.selected_item_id.as_deref())
+        else {
+            return;
+        };
+        let id = self.state.items[index].id.clone();
+        self.selected_item_id = Some(id.clone());
+        self.request_delete(id, cx);
     }
 
     fn shortcut_cancel(&mut self, _event: &CancelUi, _window: &mut Window, cx: &mut Context<Self>) {
@@ -2149,6 +2233,7 @@ impl RootView {
                 Ok(()) => {
                     self.pending_reset = false;
                     self.loaded_items.clear();
+                    self.selected_item_id = None;
                     self.state.search_query.clear();
                     self.search_input
                         .update(cx, |input, cx| input.set_text("", cx));
@@ -3527,6 +3612,7 @@ impl Render for RootView {
                         self.proton_session.is_some(),
                     ),
                     item_menu_open: self.item_menu_open.as_ref(),
+                    selected_item_id: self.selected_item_id.as_deref(),
                     hide_codes: self.hide_codes,
                     digit_style: self.digit_style,
                     animate_codes: self.animate_codes,
@@ -3599,6 +3685,8 @@ impl Render for RootView {
             .on_action(cx.listener(Self::shortcut_open_settings))
             .on_action(cx.listener(Self::shortcut_open_import))
             .on_action(cx.listener(Self::shortcut_open_export))
+            .on_action(cx.listener(Self::shortcut_copy_selected_token))
+            .on_action(cx.listener(Self::shortcut_delete_selected_token))
             .on_action(cx.listener(Self::shortcut_cancel))
             .on_action(cx.listener(Self::shortcut_focus_next_field))
             .on_action(cx.listener(Self::shortcut_focus_previous_field))
@@ -3627,6 +3715,7 @@ struct MainContentProps<'a> {
     sync_in_progress: bool,
     sync_enabled: bool,
     item_menu_open: Option<&'a String>,
+    selected_item_id: Option<&'a str>,
     hide_codes: bool,
     digit_style: DigitStyle,
     animate_codes: bool,
@@ -3763,10 +3852,12 @@ fn tokens_page(
         .iter()
         .map(|item| {
             let menu_open = props.item_menu_open.is_some_and(|id| id == &item.id);
+            let selected = props.selected_item_id.is_some_and(|id| id == item.id);
             item_card(
                 theme,
                 TokenCardProps {
                     item,
+                    selected,
                     hide_codes: props.hide_codes,
                     digit_style: props.digit_style,
                     animate_codes: props.animate_codes,
@@ -5545,6 +5636,7 @@ fn status_panel(theme: Theme, title: &str, message: String) -> impl IntoElement 
 
 struct TokenCardProps<'a> {
     item: &'a AuthenticatorItemViewModel,
+    selected: bool,
     hide_codes: bool,
     digit_style: DigitStyle,
     animate_codes: bool,
@@ -5561,6 +5653,7 @@ fn item_card(
 ) -> impl IntoElement {
     let item = props.item;
     let copy_code = item.current_code.clone();
+    let click_select_id = item.id.clone();
     let right_click_id = item.id.clone();
     let drop_target_for_style = item.id.clone();
     let drop_target_for_drop = item.id.clone();
@@ -5586,7 +5679,11 @@ fn item_card(
         .rounded(px(18.0))
         .bg(theme.panel)
         .border_1()
-        .border_color(theme.border)
+        .border_color(if props.selected {
+            theme.accent
+        } else {
+            theme.border
+        })
         .p(px(16.0))
         .flex()
         .flex_col()
@@ -5623,12 +5720,14 @@ fn item_card(
         })
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
+            this.selected_item_id = Some(click_select_id.clone());
             this.copy_code_to_clipboard(copy_code.clone(), cx);
         }))
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
+                this.selected_item_id = Some(right_click_id.clone());
                 this.toggle_item_menu(right_click_id.clone(), cx);
             }),
         )
@@ -6372,9 +6471,11 @@ mod tests {
         issuer_initials, item_display_name, item_sync_indicator_enabled,
         last_backup_relative_label, looks_like_supported_authenticator_uri, next_focus_index,
         ordered_ids_after_drag_drop, ordered_ids_after_move, proton_sync_toggle_checked,
-        proton_sync_toggle_loading, requires_proton_key_unlock, settings_row_has_separator,
-        sync_summary_message, text_input_theme, theme_is_light, token_drag_autoscroll_delta,
+        proton_sync_toggle_loading, requires_proton_key_unlock, selected_token_index,
+        settings_row_has_separator, sync_summary_message, text_input_theme, theme_is_light,
+        token_drag_autoscroll_delta,
     };
+    use crate::state::AuthenticatorItemViewModel;
     use authenticator_app::{ImportProvider, SyncSummary};
     use authenticator_domain::{EntryType, OtpAlgorithm};
     use authenticator_security::StorageKeySource;
@@ -6570,6 +6671,37 @@ mod tests {
         assert_eq!(item_display_name("Proton", ""), "Proton");
         assert_eq!(item_display_name("", "alice"), "alice");
         assert_eq!(item_display_name("", ""), "code");
+    }
+
+    #[test]
+    fn selected_token_index_prefers_selected_or_first_visible_item() {
+        let items = vec![
+            AuthenticatorItemViewModel {
+                id: "a".to_string(),
+                issuer: "A".to_string(),
+                name: "alice".to_string(),
+                current_code: "111111".to_string(),
+                next_code: "222222".to_string(),
+                period: 30,
+                remaining_seconds: 12,
+                has_sync_metadata: false,
+            },
+            AuthenticatorItemViewModel {
+                id: "b".to_string(),
+                issuer: "B".to_string(),
+                name: "bob".to_string(),
+                current_code: "333333".to_string(),
+                next_code: "444444".to_string(),
+                period: 30,
+                remaining_seconds: 11,
+                has_sync_metadata: false,
+            },
+        ];
+
+        assert_eq!(selected_token_index(&items, Some("b")), Some(1));
+        assert_eq!(selected_token_index(&items, Some("missing")), Some(0));
+        assert_eq!(selected_token_index(&items, None), Some(0));
+        assert_eq!(selected_token_index(&[], Some("missing")), None);
     }
 
     #[test]

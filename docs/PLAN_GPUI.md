@@ -58,7 +58,7 @@ Implemented baseline:
 - Remote key handling, entry encryption/decryption, sync operation calculation, create/update/delete/reorder, and local disconnect cleanup.
 - Flatpak development packaging, desktop metadata, AppStream metadata, icons, and local dev desktop-asset installer.
 - GPUI Wayland clipboard patch for mouse-triggered clipboard writes.
-- 118 Rust tests currently cover storage/security/import/sync/UI behavior and dependency guards.
+- 119 Rust tests currently cover storage/security/import/sync/UI behavior and dependency guards.
 
 The next phase should not rebuild the app from scratch. It should close the remaining differences with the original React/Tauri Proton Authenticator app and validate the real Proton sync path.
 
@@ -200,16 +200,18 @@ Missing or incomplete:
 
 #### 8. Keyboard and card accessibility parity
 
-The original item card is a button-like surface. Baryon card interactions are mostly mouse-driven today.
+Implemented in Baryon after this plan refresh:
+
+- token-card selected-state model with visible accent border;
+- clicking/right-clicking a card updates selected token;
+- `Enter`/`Space` copies the selected token when no modal/text field is active;
+- `Delete` opens delete confirmation for the selected token when no modal/text field is active;
+- `Ctrl+,` opens Settings.
 
 Missing or incomplete:
 
-- token-card focus model;
-- `Enter`/`Space` copies the focused token;
-- keyboard path to item context actions;
-- `Delete` opens delete confirmation for a focused/selected token;
-- `Ctrl+,` opens Settings if we keep that shortcut;
-- initial search focus behavior should be checked against the original.
+- keyboard path to non-delete item context actions can still be refined;
+- initial search focus behavior should be checked against the original during manual testing.
 
 #### 9. Error and recovery screen polish
 
