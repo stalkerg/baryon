@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 ## Current Stage
 
 - Stage: Phase 7 — GPUI UI parity with the original Tauri Authenticator app
-- Status: in progress — the left-sidebar ready shell and full Settings destination are implemented and validated; next manual launch should compare the Tokens and Settings destinations against the accepted Baryon shell and the original app details
+- Status: in progress — Settings section separator polish is implemented and validated with Cargo checks; next manual launch should verify that section bottom borders no longer look doubled, including Backups
 - Last updated: 2026-06-02
 
 ## Governing Constraints
@@ -286,6 +286,14 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`;
   - `flatpak-builder --force-clean build-dir packaging/flatpak/dev.stalkerg.Baryon.yml`.
+- Fixed Settings section separator polish:
+  - row separators are now drawn by the section wrapper only between visible rows, not by every row itself;
+  - Backups no longer inserts a hidden second row when no backup folder is configured, avoiding a separator at the section bottom;
+  - this prevents section bottom borders from visually doubling.
+- Validated the Settings section separator polish with:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
 - Validated the transplant:
   - `cargo metadata --locked` contains no `proton-sdk-rs2` package or `../proton-sdk-rs2` path;
   - `cargo test --workspace --locked` passes;
@@ -294,9 +302,9 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 
 ## Test Coverage Snapshot
 
-- 75 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
+- 76 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, Proton auth UI status mapping, Authenticator API payload/base64/response-code mapping, remote key PGP encryption/decryption, remote entry encrypt/decrypt mapping, synced-delete tombstones, sync summary UI messaging, and restored-session key-unlock detection.
-- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, stable ready-tab labels, and a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency.
+- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, stable ready-tab labels, Settings row separator placement, and a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency.
 - Flatpak validation now covers a full development `flatpak-builder --force-clean` release build without `proton-sdk-rs2`, plus sandbox smoke checks for installed files and dynamic-library resolution.
 
 ## Next Actions

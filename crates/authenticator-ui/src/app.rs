@@ -2608,6 +2608,28 @@ fn settings_page(
         .as_ref()
         .map(|path| format!("Enabled: {}", path.display()))
         .unwrap_or_else(|| "Not configured".to_string());
+    let mut backup_rows = vec![
+        settings_row(
+            theme,
+            "Automatic backups",
+            backup_detail,
+            secondary_button("Configure", cx.listener(RootView::open_backup_modal))
+                .into_any_element(),
+        )
+        .into_any_element(),
+    ];
+    if props.backup_directory.is_some() {
+        backup_rows.push(
+            settings_row(
+                theme,
+                "Backup folder",
+                backup_directory,
+                secondary_button("Change", cx.listener(RootView::open_backup_modal))
+                    .into_any_element(),
+            )
+            .into_any_element(),
+        );
+    }
 
     let scroll_content = div()
         .id("settings-page-scroll")
@@ -2651,37 +2673,7 @@ fn settings_page(
                         .into_any_element(),
                     ],
                 ))
-                .child(settings_section(
-                    theme,
-                    "Backups",
-                    vec![
-                        settings_row(
-                            theme,
-                            "Automatic backups",
-                            backup_detail,
-                            secondary_button("Configure", cx.listener(RootView::open_backup_modal))
-                                .into_any_element(),
-                        )
-                        .into_any_element(),
-                        props
-                            .backup_directory
-                            .as_ref()
-                            .map(|_| {
-                                settings_row(
-                                    theme,
-                                    "Backup folder",
-                                    backup_directory,
-                                    secondary_button(
-                                        "Change",
-                                        cx.listener(RootView::open_backup_modal),
-                                    )
-                                    .into_any_element(),
-                                )
-                                .into_any_element()
-                            })
-                            .unwrap_or_else(|| div().hidden().into_any_element()),
-                    ],
-                ))
+                .child(settings_section(theme, "Backups", backup_rows))
                 .child(settings_section(
                     theme,
                     "Appearance",
@@ -2978,6 +2970,8 @@ fn reset_confirmation_modal(theme: Theme, cx: &mut Context<RootView>) -> impl In
 }
 
 fn settings_section(theme: Theme, title: &'static str, rows: Vec<AnyElement>) -> impl IntoElement {
+    let row_count = rows.len();
+
     div()
         .flex()
         .flex_col()
@@ -2991,8 +2985,18 @@ fn settings_section(theme: Theme, title: &'static str, rows: Vec<AnyElement>) ->
                 .bg(theme.background)
                 .flex()
                 .flex_col()
-                .children(rows),
+                .children(rows.into_iter().enumerate().map(|(index, row)| {
+                    div()
+                        .when(settings_row_has_separator(index, row_count), |this| {
+                            this.border_b_1().border_color(theme.border)
+                        })
+                        .child(row)
+                })),
         )
+}
+
+fn settings_row_has_separator(index: usize, row_count: usize) -> bool {
+    index + 1 < row_count
 }
 
 fn settings_row(
@@ -3008,8 +3012,6 @@ fn settings_row(
         .gap_4()
         .px_3()
         .py_3()
-        .border_b_1()
-        .border_color(theme.border)
         .child(
             div()
                 .flex_1()
@@ -3941,7 +3943,7 @@ fn base_button(
 mod tests {
     use super::{
         ProtonAuthStatus, ReadyTab, issuer_initials, item_display_name, requires_proton_key_unlock,
-        sync_summary_message,
+        settings_row_has_separator, sync_summary_message,
     };
     use authenticator_app::SyncSummary;
 
@@ -3983,6 +3985,15 @@ mod tests {
     fn ready_tab_labels_are_stable() {
         assert_eq!(ReadyTab::Tokens.label(), "Tokens");
         assert_eq!(ReadyTab::Settings.label(), "Settings");
+    }
+
+    #[test]
+    fn settings_rows_separate_only_between_rows() {
+        assert!(!settings_row_has_separator(0, 0));
+        assert!(!settings_row_has_separator(0, 1));
+        assert!(settings_row_has_separator(0, 3));
+        assert!(settings_row_has_separator(1, 3));
+        assert!(!settings_row_has_separator(2, 3));
     }
 
     #[test]
