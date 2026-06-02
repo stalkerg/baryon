@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 ## Current Stage
 
 - Stage: Phase 7 — GPUI UI parity with the original Tauri Authenticator app
-- Status: in progress — first GPUI UI parity pass is implemented and validated; original UI facts are now separated from the derived GPUI port guide; next manual launch should compare visual details and scroll behavior against the original Tauri app
+- Status: in progress — second GPUI UI parity pass is implemented and validated; next manual launch should compare the native ready screen, modal settings flow, and scroll behavior against the original Tauri app
 - Last updated: 2026-06-02
 
 ## Governing Constraints
@@ -244,10 +244,24 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 - Added UI/UX documentation for the original React/Tauri Authenticator app and the native GPUI port:
   - `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` now records factual observations only, including original scroll-container and scrollbar visibility behavior;
   - `docs/BARYON_GPUI_UI_PORT_GUIDE.md` contains Baryon's derived GPUI port requirements, checklist, accepted deviations, and scroll strategy.
+- Implemented a second native GPUI UI/UX parity pass based on the separated UI docs:
+  - root ready view is no longer a generic full-page scroll surface;
+  - navbar is fixed to the top of the ready view with Add, bounded live search, compact clear affordance, sync status, and settings action;
+  - item cards now live in an internal scrollable grid area below the navbar, matching the original grid-scroll model;
+  - the Settings modal is more compact and row-based, with Security, Backups, Appearance, and Manage your data sections;
+  - App lock, automatic backup configuration, import, and export now open dedicated modal flows instead of expanding Settings into a large inline form;
+  - delete confirmation titles include the selected code display name;
+  - modal overlays are centered and use separate GPUI element ids so nested settings/import/export/backup/lock flows do not share scroll state;
+  - the main window now declares the original minimum size baseline of 420×480.
 - Validated the first Phase 7 GPUI UI parity pass with:
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`.
+- Validated the second GPUI UI/UX parity pass with:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`;
+  - `flatpak-builder --force-clean build-dir packaging/flatpak/dev.stalkerg.Baryon.yml`.
 - Validated the transplant:
   - `cargo metadata --locked` contains no `proton-sdk-rs2` package or `../proton-sdk-rs2` path;
   - `cargo test --workspace --locked` passes;

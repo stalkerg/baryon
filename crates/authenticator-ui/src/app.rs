@@ -52,6 +52,7 @@ pub fn run() {
             .open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(420.0), px(480.0))),
                     ..Default::default()
                 },
                 move |_, cx| {
@@ -305,6 +306,10 @@ struct RootView {
     pending_reset: bool,
     settings_open: bool,
     sync_modal_open: bool,
+    import_modal_open: bool,
+    export_modal_open: bool,
+    backup_modal_open: bool,
+    lock_modal_open: bool,
     item_menu_open: Option<String>,
     hide_codes: bool,
     digit_style: DigitStyle,
@@ -398,6 +403,10 @@ impl RootView {
             pending_reset: false,
             settings_open: false,
             sync_modal_open: false,
+            import_modal_open: false,
+            export_modal_open: false,
+            backup_modal_open: false,
+            lock_modal_open: false,
             item_menu_open: None,
             hide_codes: false,
             digit_style: DigitStyle::Plain,
@@ -587,6 +596,90 @@ impl RootView {
         cx.notify();
     }
 
+    fn open_import_modal(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.item_menu_open = None;
+        self.import_modal_open = true;
+        cx.notify();
+    }
+
+    fn close_import_modal(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.import_modal_open = false;
+        cx.notify();
+    }
+
+    fn open_export_modal(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.item_menu_open = None;
+        self.export_modal_open = true;
+        cx.notify();
+    }
+
+    fn close_export_modal(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.export_modal_open = false;
+        cx.notify();
+    }
+
+    fn open_backup_modal(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.item_menu_open = None;
+        self.backup_modal_open = true;
+        cx.notify();
+    }
+
+    fn close_backup_modal(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.backup_modal_open = false;
+        cx.notify();
+    }
+
+    fn open_lock_modal(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.item_menu_open = None;
+        self.lock_modal_open = true;
+        cx.notify();
+    }
+
+    fn close_lock_modal(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lock_modal_open = false;
+        cx.notify();
+    }
+
     fn show_add_form(&mut self, cx: &mut Context<Self>) {
         self.item_menu_open = None;
         self.settings_open = false;
@@ -625,28 +718,50 @@ impl RootView {
     fn shortcut_open_import(
         &mut self,
         _event: &OpenImport,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if matches!(self.state.status, AppStatus::Ready) {
-            self.open_import_dialog(window, cx);
+            self.import_modal_open = true;
+            cx.notify();
         }
     }
 
     fn shortcut_open_export(
         &mut self,
         _event: &OpenExport,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if matches!(self.state.status, AppStatus::Ready) {
-            self.open_export_dialog(window, cx);
+            self.export_modal_open = true;
+            cx.notify();
         }
     }
 
     fn shortcut_cancel(&mut self, _event: &CancelUi, _window: &mut Window, cx: &mut Context<Self>) {
         if self.sync_modal_open {
             self.sync_modal_open = false;
+            cx.notify();
+            return;
+        }
+        if self.import_modal_open {
+            self.import_modal_open = false;
+            cx.notify();
+            return;
+        }
+        if self.export_modal_open {
+            self.export_modal_open = false;
+            cx.notify();
+            return;
+        }
+        if self.backup_modal_open {
+            self.backup_modal_open = false;
+            cx.notify();
+            return;
+        }
+        if self.lock_modal_open {
+            self.lock_modal_open = false;
             cx.notify();
             return;
         }
@@ -676,7 +791,7 @@ impl RootView {
             self.search_input
                 .update(cx, |input, cx| input.set_text("", cx));
             self.state.search_query.clear();
-            self.reload_current_items("Search cleared".to_string());
+            self.reload_current_items_with(None);
             cx.notify();
         }
     }
@@ -882,8 +997,6 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.pending_reset = true;
-        self.state.notification =
-            Some("Confirm the destructive local reset before data is removed.".to_string());
         cx.notify();
     }
 
@@ -1149,6 +1262,7 @@ impl RootView {
                     .update(cx, |input, cx| input.set_text("", cx));
                 self.lock_password_confirmation
                     .update(cx, |input, cx| input.set_text("", cx));
+                self.lock_modal_open = false;
                 self.state.notification = Some(
                     "Password lock enabled. Storage was re-encrypted with the password-derived key."
                         .to_string(),
@@ -1166,10 +1280,6 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.import_provider = next_import_provider(self.import_provider);
-        self.state.notification = Some(format!(
-            "Import provider set to {}",
-            import_provider_label(self.import_provider)
-        ));
         cx.notify();
     }
 
@@ -1201,7 +1311,6 @@ impl RootView {
                             }
                         }
                         Ok(Ok(None)) => {
-                            view.state.notification = Some("Import cancelled".to_string());
                             cx.notify();
                         }
                         Ok(Err(err)) => {
@@ -1237,6 +1346,7 @@ impl RootView {
                         Ok(summary) => {
                             let skipped = summary.skipped.len();
                             let imported = summary.imported.len();
+                            self.import_modal_open = false;
                             self.import_password
                                 .update(cx, |input, cx| input.set_text("", cx));
                             self.reload_after_local_change(format!(
@@ -1282,7 +1392,6 @@ impl RootView {
                     view.update(cx, |view, cx| match result {
                         Ok(Ok(Some(path))) => view.export_to_path(path, cx),
                         Ok(Ok(None)) => {
-                            view.state.notification = Some("Export cancelled".to_string());
                             cx.notify();
                         }
                         Ok(Err(err)) => {
@@ -1314,6 +1423,7 @@ impl RootView {
                 {
                     Ok(json) => match fs::write(&path, json.as_bytes()) {
                         Ok(()) => {
+                            self.export_modal_open = false;
                             self.export_password
                                 .update(cx, |input, cx| input.set_text("", cx));
                             self.state.notification =
@@ -1357,14 +1467,10 @@ impl RootView {
                         Ok(Ok(Some(paths))) => {
                             if let Some(path) = paths.into_iter().next() {
                                 view.backup_directory = Some(path);
-                                view.state.notification =
-                                    Some("Backup directory selected".to_string());
                                 cx.notify();
                             }
                         }
                         Ok(Ok(None)) => {
-                            view.state.notification =
-                                Some("Backup directory selection cancelled".to_string());
                             cx.notify();
                         }
                         Ok(Err(err)) => {
@@ -1418,6 +1524,7 @@ impl RootView {
                     .block_on(service.configure_automatic_backup(&directory, &password, &home_dir))
                 {
                     Ok(()) => {
+                        self.backup_modal_open = false;
                         self.backup_directory = self
                             .runtime
                             .block_on(service.configured_backup_directory())
@@ -1960,12 +2067,7 @@ impl Render for RootView {
                         second_factor_code: self.proton_second_factor_code.clone(),
                         key_password: self.proton_key_password.clone(),
                     },
-                    lock_password: self.lock_password.clone(),
-                    lock_password_confirmation: self.lock_password_confirmation.clone(),
                     import_provider: self.import_provider,
-                    import_password: self.import_password.clone(),
-                    export_password: self.export_password.clone(),
-                    backup_password: self.backup_password.clone(),
                     backup_directory: self.backup_directory.clone(),
                     hide_codes: self.hide_codes,
                     digit_style: self.digit_style,
@@ -1990,24 +2092,62 @@ impl Render for RootView {
             )
             .into_any_element()
         });
+        let import_modal = self.import_modal_open.then(|| {
+            import_modal(
+                theme,
+                self.import_provider,
+                self.import_password.clone(),
+                cx,
+            )
+            .into_any_element()
+        });
+        let export_modal = self
+            .export_modal_open
+            .then(|| export_modal(theme, self.export_password.clone(), cx).into_any_element());
+        let backup_modal = self.backup_modal_open.then(|| {
+            backup_modal(
+                theme,
+                self.backup_password.clone(),
+                self.backup_directory.clone(),
+                cx,
+            )
+            .into_any_element()
+        });
+        let lock_modal = self.lock_modal_open.then(|| {
+            lock_modal(
+                theme,
+                self.lock_password.clone(),
+                self.lock_password_confirmation.clone(),
+                cx,
+            )
+            .into_any_element()
+        });
         let add_modal = self
             .add_form
             .as_ref()
             .map(|form| add_form_modal(theme, form, cx).into_any_element());
-        let delete_modal = self
-            .pending_delete
-            .as_ref()
-            .map(|id| delete_confirmation_modal(theme, id.clone(), cx).into_any_element());
+        let delete_modal = self.pending_delete.as_ref().map(|id| {
+            let display_name = self
+                .state
+                .items
+                .iter()
+                .find(|item| item.id == *id)
+                .map(|item| item_display_name(&item.issuer, &item.name))
+                .unwrap_or_else(|| "code".to_string());
+            delete_confirmation_modal(theme, id.clone(), display_name, cx).into_any_element()
+        });
         let reset_modal = self
             .pending_reset
             .then(|| reset_confirmation_modal(theme, cx).into_any_element());
 
         let content: AnyElement = match &self.state.status {
             AppStatus::NeedsFallbackConsent { reason } => {
-                fallback_consent(theme, reason.clone(), cx).into_any_element()
+                centered_screen(fallback_consent(theme, reason.clone(), cx).into_any_element())
+                    .into_any_element()
             }
             AppStatus::Error(message) => {
-                status_panel(theme, "Error", message.clone()).into_any_element()
+                centered_screen(status_panel(theme, "Error", message.clone()).into_any_element())
+                    .into_any_element()
             }
             AppStatus::Locked => {
                 let (failed_attempts, max_attempts) = self
@@ -2020,12 +2160,15 @@ impl Render for RootView {
                         )
                     })
                     .unwrap_or((0, 0));
-                unlock_panel(
-                    theme,
-                    self.unlock_password.clone(),
-                    failed_attempts,
-                    max_attempts,
-                    cx,
+                centered_screen(
+                    unlock_panel(
+                        theme,
+                        self.unlock_password.clone(),
+                        failed_attempts,
+                        max_attempts,
+                        cx,
+                    )
+                    .into_any_element(),
                 )
                 .into_any_element()
             }
@@ -2059,9 +2202,6 @@ impl Render for RootView {
             .text_color(theme.text)
             .flex()
             .flex_col()
-            .overflow_y_scroll()
-            .p(px(24.0))
-            .gap_3()
             .child(content)
             .children(self.state.notification.iter().map(|message| {
                 div()
@@ -2082,6 +2222,10 @@ impl Render for RootView {
             }))
             .children(settings_modal)
             .children(sync_modal)
+            .children(import_modal)
+            .children(export_modal)
+            .children(backup_modal)
+            .children(lock_modal)
             .children(add_modal)
             .children(delete_modal)
             .children(reset_modal)
@@ -2100,12 +2244,7 @@ struct MainContentProps<'a> {
 
 struct SettingsModalProps<'a> {
     proton: ProtonSyncPanelProps<'a>,
-    lock_password: Entity<TextInput>,
-    lock_password_confirmation: Entity<TextInput>,
     import_provider: ImportProvider,
-    import_password: Entity<TextInput>,
-    export_password: Entity<TextInput>,
-    backup_password: Entity<TextInput>,
     backup_directory: Option<PathBuf>,
     hide_codes: bool,
     digit_style: DigitStyle,
@@ -2152,27 +2291,37 @@ fn main_content(
         .size_full()
         .flex()
         .flex_col()
-        .gap_3()
         .child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap_3()
-                .h(px(48.0))
+                .gap_2()
+                .px(px(24.0))
+                .py(px(16.0))
                 .child(primary_button("Add", cx.listener(RootView::open_add_form)))
-                .child(div().w(px(480.0)).child(props.search_input.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .max_w(px(420.0))
+                        .min_w_0()
+                        .child(props.search_input.clone()),
+                )
                 .children(
-                    search_active
-                        .then(|| secondary_button("Clear", cx.listener(RootView::clear_search))),
+                    search_active.then(|| {
+                        icon_button("×", "Clear search", cx.listener(RootView::clear_search))
+                    }),
                 )
                 .children(nav_status.map(|status| {
                     div()
                         .text_color(theme.muted_text)
                         .text_size(px(13.0))
+                        .whitespace_nowrap()
                         .child(status)
                 }))
-                .child(secondary_button(
+                .child(icon_button(
                     "⚙",
+                    "Settings",
                     cx.listener(RootView::toggle_settings),
                 )),
         )
@@ -2180,7 +2329,16 @@ fn main_content(
             this.child(empty_state_panel(theme, search_active, cx))
         })
         .when(has_items, |this| {
-            this.child(div().flex().flex_wrap().gap_3().children(cards))
+            this.child(
+                div()
+                    .id("items-grid")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .scrollbar_width(px(8.0))
+                    .px(px(24.0))
+                    .pb(px(12.0))
+                    .child(div().flex().flex_wrap().gap_3().children(cards)),
+            )
         })
 }
 
@@ -2249,16 +2407,26 @@ fn empty_state_panel(
                         ))
                         .child(secondary_button(
                             "Import",
-                            cx.listener(RootView::choose_import_file),
+                            cx.listener(RootView::open_import_modal),
                         )),
                 )
             }),
     )
 }
 
-fn modal_overlay(theme: Theme, panel: AnyElement) -> impl IntoElement {
+fn centered_screen(panel: AnyElement) -> impl IntoElement {
     div()
-        .id("modal-overlay")
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(24.0))
+        .child(panel)
+}
+
+fn modal_overlay(id: &'static str, theme: Theme, panel: AnyElement) -> impl IntoElement {
+    div()
+        .id(id)
         .absolute()
         .top_0()
         .left_0()
@@ -2266,7 +2434,7 @@ fn modal_overlay(theme: Theme, panel: AnyElement) -> impl IntoElement {
         .bottom_0()
         .bg(rgba(0x09070fcc))
         .flex()
-        .items_start()
+        .items_center()
         .justify_center()
         .p(px(24.0))
         .overflow_y_scroll()
@@ -2277,12 +2445,14 @@ fn modal_overlay(theme: Theme, panel: AnyElement) -> impl IntoElement {
 fn modal_panel(
     theme: Theme,
     width: gpui::Pixels,
-    title: &'static str,
+    title: impl Into<SharedString>,
     body: AnyElement,
     close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let title = title.into();
     div()
-        .w(width)
+        .w_full()
+        .max_w(width)
         .rounded_md()
         .bg(theme.panel)
         .border_1()
@@ -2321,25 +2491,32 @@ fn settings_modal(
         .as_ref()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "No backup folder selected".to_string());
+    let backup_detail = props
+        .backup_directory
+        .as_ref()
+        .map(|path| format!("Enabled: {}", path.display()))
+        .unwrap_or_else(|| "Not configured".to_string());
 
     let body = div()
         .id("settings-body")
-        .h(px(430.0))
+        .h(px(360.0))
         .overflow_y_scroll()
+        .scrollbar_width(px(8.0))
         .flex()
         .flex_col()
-        .gap_4()
+        .gap_3()
         .p(px(18.0))
         .child(settings_section(
             theme,
             "Security",
             vec![
                 sync_settings_row(theme, &props.proton, cx).into_any_element(),
-                security_panel(
+                settings_row(
                     theme,
-                    props.lock_password.clone(),
-                    props.lock_password_confirmation.clone(),
-                    cx,
+                    "App lock",
+                    "Protect local encrypted storage with a password.".to_string(),
+                    secondary_button("Set password", cx.listener(RootView::open_lock_modal))
+                        .into_any_element(),
                 )
                 .into_any_element(),
                 settings_row(
@@ -2358,22 +2535,26 @@ fn settings_modal(
             vec![
                 settings_row(
                     theme,
-                    "Backup folder",
-                    backup_directory,
-                    secondary_button(
-                        "Choose folder",
-                        cx.listener(RootView::choose_backup_directory),
-                    )
-                    .into_any_element(),
+                    "Automatic backups",
+                    backup_detail,
+                    secondary_button("Configure", cx.listener(RootView::open_backup_modal))
+                        .into_any_element(),
                 )
                 .into_any_element(),
-                backup_panel(
-                    theme,
-                    props.backup_password.clone(),
-                    props.backup_directory.clone(),
-                    cx,
-                )
-                .into_any_element(),
+                props
+                    .backup_directory
+                    .as_ref()
+                    .map(|_| {
+                        settings_row(
+                            theme,
+                            "Backup folder",
+                            backup_directory,
+                            secondary_button("Change", cx.listener(RootView::open_backup_modal))
+                                .into_any_element(),
+                        )
+                        .into_any_element()
+                    })
+                    .unwrap_or_else(|| div().hidden().into_any_element()),
             ],
         ))
         .child(settings_section(
@@ -2394,19 +2575,57 @@ fn settings_modal(
             theme,
             "Manage your data",
             vec![
-                import_export_panel(
+                settings_row(
                     theme,
-                    props.import_provider,
-                    props.import_password.clone(),
-                    props.export_password.clone(),
-                    cx,
+                    "Import",
+                    import_provider_label(props.import_provider).to_string(),
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(secondary_button(
+                            "Change type",
+                            cx.listener(RootView::cycle_import_provider),
+                        ))
+                        .child(primary_button(
+                            "Import",
+                            cx.listener(RootView::open_import_modal),
+                        ))
+                        .into_any_element(),
+                )
+                .into_any_element(),
+                settings_row(
+                    theme,
+                    "Export",
+                    "Save a Proton Authenticator JSON export.".to_string(),
+                    primary_button("Export", cx.listener(RootView::open_export_modal))
+                        .into_any_element(),
+                )
+                .into_any_element(),
+                settings_row(
+                    theme,
+                    "Reset local data",
+                    "Remove local entries, keys, settings, and backup state from this device."
+                        .to_string(),
+                    danger_button("Reset", cx.listener(RootView::request_local_reset))
+                        .into_any_element(),
                 )
                 .into_any_element(),
             ],
         ))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .gap_3()
+                .text_size(px(12.0))
+                .text_color(theme.muted_text)
+                .child(format!("Baryon v{}", env!("CARGO_PKG_VERSION")))
+                .child("Unofficial native authenticator client"),
+        )
         .into_any_element();
 
     modal_overlay(
+        "settings-modal-overlay",
         theme,
         modal_panel(
             theme,
@@ -2424,6 +2643,7 @@ fn sync_auth_modal(
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     modal_overlay(
+        "sync-modal-overlay",
         theme,
         modal_panel(
             theme,
@@ -2431,6 +2651,81 @@ fn sync_auth_modal(
             "Device sync",
             proton_sync_panel(theme, props, cx).into_any_element(),
             cx.listener(RootView::close_sync_modal),
+        ),
+    )
+}
+
+fn lock_modal(
+    theme: Theme,
+    password: Entity<TextInput>,
+    confirmation: Entity<TextInput>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    modal_overlay(
+        "lock-modal-overlay",
+        theme,
+        modal_panel(
+            theme,
+            px(520.0),
+            "App lock",
+            app_lock_panel(theme, password, confirmation, cx).into_any_element(),
+            cx.listener(RootView::close_lock_modal),
+        ),
+    )
+}
+
+fn backup_modal(
+    theme: Theme,
+    backup_password: Entity<TextInput>,
+    backup_directory: Option<PathBuf>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    modal_overlay(
+        "backup-modal-overlay",
+        theme,
+        modal_panel(
+            theme,
+            px(520.0),
+            "Automatic backups",
+            backup_panel(theme, backup_password, backup_directory, cx).into_any_element(),
+            cx.listener(RootView::close_backup_modal),
+        ),
+    )
+}
+
+fn import_modal(
+    theme: Theme,
+    import_provider: ImportProvider,
+    import_password: Entity<TextInput>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    modal_overlay(
+        "import-modal-overlay",
+        theme,
+        modal_panel(
+            theme,
+            px(520.0),
+            "Import",
+            import_panel(theme, import_provider, import_password, cx).into_any_element(),
+            cx.listener(RootView::close_import_modal),
+        ),
+    )
+}
+
+fn export_modal(
+    theme: Theme,
+    export_password: Entity<TextInput>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    modal_overlay(
+        "export-modal-overlay",
+        theme,
+        modal_panel(
+            theme,
+            px(460.0),
+            "Set export password",
+            export_panel(theme, export_password, cx).into_any_element(),
+            cx.listener(RootView::close_export_modal),
         ),
     )
 }
@@ -2477,6 +2772,7 @@ fn sync_settings_row(
 
 fn add_form_modal(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {
     modal_overlay(
+        "entry-form-modal-overlay",
         theme,
         modal_panel(
             theme,
@@ -2495,14 +2791,17 @@ fn add_form_modal(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
 fn delete_confirmation_modal(
     theme: Theme,
     id: String,
+    display_name: String,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
+    let title = format!("Delete \"{display_name}\"");
     modal_overlay(
+        "delete-modal-overlay",
         theme,
         modal_panel(
             theme,
             px(460.0),
-            "Delete code",
+            title,
             delete_confirmation(theme, id, cx).into_any_element(),
             cx.listener(RootView::cancel_delete),
         ),
@@ -2511,6 +2810,7 @@ fn delete_confirmation_modal(
 
 fn reset_confirmation_modal(theme: Theme, cx: &mut Context<RootView>) -> impl IntoElement {
     modal_overlay(
+        "reset-modal-overlay",
         theme,
         modal_panel(
             theme,
@@ -2556,14 +2856,22 @@ fn settings_row(
         .border_b_1()
         .border_color(theme.border)
         .child(
-            div().flex().flex_col().gap_1().child(label).child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(theme.muted_text)
-                    .child(detail),
-            ),
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(label)
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(theme.muted_text)
+                        .truncate()
+                        .child(detail),
+                ),
         )
-        .child(control)
+        .child(div().flex_shrink_0().child(control))
 }
 
 fn unlock_panel(
@@ -2776,50 +3084,33 @@ fn proton_sign_in_controls(
         )))
 }
 
-fn security_panel(
+fn app_lock_panel(
     theme: Theme,
     password: Entity<TextInput>,
     confirmation: Entity<TextInput>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
-        .px_3()
-        .py_3()
+        .p(px(18.0))
         .flex()
         .flex_col()
         .gap_3()
         .child(
             div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .child(
-                    div().flex().flex_col().gap_1().child("App lock").child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.muted_text)
-                            .child("Protect local encrypted storage with a password."),
-                    ),
-                )
-                .child(danger_button(
-                    "Reset local data",
-                    cx.listener(RootView::request_local_reset),
-                )),
+                .text_color(theme.muted_text)
+                .child("Set a password that unlocks local encrypted storage on this device."),
         )
+        .child(labeled_input(theme, "New password", password))
+        .child(labeled_input(theme, "Confirm password", confirmation))
         .child(
             div()
                 .flex()
+                .justify_end()
                 .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .child(labeled_input(theme, "New password", password)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .child(labeled_input(theme, "Confirm password", confirmation)),
-                )
+                .child(secondary_button(
+                    "Cancel",
+                    cx.listener(RootView::close_lock_modal),
+                ))
                 .child(primary_button(
                     "Set password lock",
                     cx.listener(RootView::enable_password_lock),
@@ -2827,69 +3118,79 @@ fn security_panel(
         )
 }
 
-fn import_export_panel(
+fn import_panel(
     theme: Theme,
     import_provider: ImportProvider,
     import_password: Entity<TextInput>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    div()
+        .p(px(18.0))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(settings_row(
+            theme,
+            "Import type",
+            import_provider_label(import_provider).to_string(),
+            secondary_button("Change type", cx.listener(RootView::cycle_import_provider))
+                .into_any_element(),
+        ))
+        .child(labeled_input(
+            theme,
+            "Import password, if the file is encrypted",
+            import_password,
+        ))
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(secondary_button(
+                    "Cancel",
+                    cx.listener(RootView::close_import_modal),
+                ))
+                .child(primary_button(
+                    "Choose file",
+                    cx.listener(RootView::choose_import_file),
+                )),
+        )
+}
+
+fn export_panel(
+    theme: Theme,
     export_password: Entity<TextInput>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
-        .px_3()
-        .py_3()
+        .p(px(18.0))
         .flex()
         .flex_col()
         .gap_3()
         .child(
             div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .child(
-                    div().flex().flex_col().gap_1().child("Import").child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.muted_text)
-                            .child(import_provider_label(import_provider)),
-                    ),
-                )
-                .child(secondary_button(
-                    "Change type",
-                    cx.listener(RootView::cycle_import_provider),
-                )),
-        )
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .items_center()
-                .child(div().flex_1().child(labeled_input(
-                    theme,
-                    "Import password if needed",
-                    import_password,
-                )))
-                .child(primary_button(
-                    "Import file",
-                    cx.listener(RootView::choose_import_file),
-                )),
-        )
-        .child(div().h(px(1.0)).bg(theme.border))
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .child("Export")
-                .child(primary_button(
-                    "Export",
-                    cx.listener(RootView::choose_export_path),
-                )),
+                .text_color(theme.muted_text)
+                .child("Exports use the Proton Authenticator JSON format. Leave the password empty to export without password protection."),
         )
         .child(labeled_input(
             theme,
             "Optional export password",
             export_password,
         ))
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(secondary_button(
+                    "Cancel",
+                    cx.listener(RootView::close_export_modal),
+                ))
+                .child(primary_button(
+                    "Export",
+                    cx.listener(RootView::choose_export_path),
+                )),
+        )
 }
 
 fn backup_panel(
@@ -2902,40 +3203,36 @@ fn backup_panel(
         .as_ref()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "No backup directory selected".to_string());
+
     div()
-        .px_3()
-        .py_3()
+        .p(px(18.0))
         .flex()
         .flex_col()
         .gap_3()
+        .child(settings_row(
+            theme,
+            "Backup folder",
+            directory_label,
+            secondary_button(
+                "Choose folder",
+                cx.listener(RootView::choose_backup_directory),
+            )
+            .into_any_element(),
+        ))
+        .child(labeled_input(theme, "Backup password", backup_password))
         .child(
             div()
                 .flex()
-                .justify_between()
-                .items_center()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child("Automatic backups")
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(theme.muted_text)
-                                .child(directory_label),
-                        ),
-                )
-                .child(secondary_button(
-                    "Back up now",
-                    cx.listener(RootView::run_backup_now),
+                .justify_end()
+                .gap_2()
+                .children(backup_directory.is_some().then(|| {
+                    secondary_button("Back up now", cx.listener(RootView::run_backup_now))
+                }))
+                .child(primary_button(
+                    "Enable automatic backups",
+                    cx.listener(RootView::configure_automatic_backup),
                 )),
         )
-        .child(labeled_input(theme, "Backup password", backup_password))
-        .child(div().flex().gap_2().child(primary_button(
-            "Enable automatic backups",
-            cx.listener(RootView::configure_automatic_backup),
-        )))
 }
 
 fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {
@@ -3363,6 +3660,15 @@ fn compact_code(code: &str, hide_codes: bool) -> String {
         .collect()
 }
 
+fn item_display_name(issuer: &str, name: &str) -> String {
+    match (issuer.trim(), name.trim()) {
+        ("", "") => "code".to_string(),
+        ("", name) => name.to_string(),
+        (issuer, "") => issuer.to_string(),
+        (issuer, name) => format!("{issuer} / {name}"),
+    }
+}
+
 fn format_code(code: &str, hide_codes: bool) -> String {
     let compact = compact_code(code, hide_codes);
     let chars = compact.chars().collect::<Vec<_>>();
@@ -3436,6 +3742,27 @@ fn danger_button(
     base_button(label, rgb(0x40202a), rgb(0xffb6c5), listener)
 }
 
+fn icon_button(
+    label: &'static str,
+    accessibility_label: &'static str,
+    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(accessibility_label))
+        .w(px(34.0))
+        .h(px(34.0))
+        .rounded_md()
+        .bg(rgb(0x2a2538))
+        .text_color(rgb(0xf4f0ff))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .active(|style| style.opacity(0.85))
+        .child(label)
+        .on_click(listener)
+}
+
 fn base_button(
     label: &'static str,
     background: gpui::Rgba,
@@ -3458,7 +3785,8 @@ fn base_button(
 #[cfg(test)]
 mod tests {
     use super::{
-        ProtonAuthStatus, issuer_initials, requires_proton_key_unlock, sync_summary_message,
+        ProtonAuthStatus, issuer_initials, item_display_name, requires_proton_key_unlock,
+        sync_summary_message,
     };
     use authenticator_app::SyncSummary;
 
@@ -3467,6 +3795,14 @@ mod tests {
         assert_eq!(issuer_initials("Proton Mail"), "PM");
         assert_eq!(issuer_initials("GitHub"), "GI");
         assert_eq!(issuer_initials("  "), "?");
+    }
+
+    #[test]
+    fn item_display_name_uses_available_fields() {
+        assert_eq!(item_display_name("Proton", "alice"), "Proton / alice");
+        assert_eq!(item_display_name("Proton", ""), "Proton");
+        assert_eq!(item_display_name("", "alice"), "alice");
+        assert_eq!(item_display_name("", ""), "code");
     }
 
     #[test]
