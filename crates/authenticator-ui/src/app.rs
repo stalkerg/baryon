@@ -16,9 +16,9 @@ use authenticator_sync::{
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
     AnyElement, App, Application, AsyncApp, Bounds, ClipboardItem, Context, Entity, Focusable,
-    Hsla, IntoElement, KeyBinding, MouseButton, ObjectFit, PathBuilder, PathPromptOptions, Rgba,
-    ScrollHandle, SharedString, Subscription, Timer, WeakEntity, Window, WindowBounds,
-    WindowOptions, actions, canvas, div, img, point, prelude::*, px, rgb, rgba, size,
+    Hsla, Image, ImageFormat, IntoElement, KeyBinding, MouseButton, ObjectFit, PathBuilder,
+    PathPromptOptions, Rgba, ScrollHandle, SharedString, Subscription, Timer, WeakEntity, Window,
+    WindowBounds, WindowOptions, actions, canvas, div, img, point, prelude::*, px, rgb, rgba, size,
 };
 use proton_authenticator::TOTPIssuerMapper;
 use std::fs;
@@ -77,7 +77,10 @@ const TOTP_ALGORITHM_OPTIONS: [OtpAlgorithm; 3] = [
     OtpAlgorithm::Sha256,
     OtpAlgorithm::Sha512,
 ];
+const BARYON_APP_ICON_PNG: &[u8] =
+    include_bytes!("../../../packaging/flatpak/icons/hicolor/256x256/apps/dev.stalkerg.Baryon.png");
 static ISSUER_MAPPER: OnceLock<TOTPIssuerMapper> = OnceLock::new();
+static BARYON_APP_ICON: OnceLock<Arc<Image>> = OnceLock::new();
 
 pub fn run() {
     let runtime = Arc::new(Runtime::new().expect("failed to create Tokio runtime"));
@@ -260,6 +263,31 @@ fn sync_summary_message(summary: &SyncSummary) -> String {
         message.push_str(" Local order is still queued for unsynced entries.");
     }
     message
+}
+
+fn baryon_app_icon(size: f32, opacity: f32) -> AnyElement {
+    div()
+        .w(px(size))
+        .h(px(size))
+        .flex_shrink_0()
+        .opacity(opacity)
+        .child(
+            img(baryon_app_icon_image())
+                .size_full()
+                .object_fit(ObjectFit::Contain),
+        )
+        .into_any_element()
+}
+
+fn baryon_app_icon_image() -> Arc<Image> {
+    BARYON_APP_ICON
+        .get_or_init(|| {
+            Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                BARYON_APP_ICON_PNG.to_vec(),
+            ))
+        })
+        .clone()
 }
 
 fn requires_proton_key_unlock(message: &str) -> bool {
@@ -3166,20 +3194,7 @@ fn empty_state_panel(
             .items_center()
             .gap_3()
             .text_color(theme.text)
-            .child(
-                div()
-                    .w(px(64.0))
-                    .h(px(64.0))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.panel)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(30.0))
-                    .child("＋"),
-            )
+            .children((!search_active).then(|| baryon_app_icon(64.0, 0.88)))
             .child(div().text_xl().child(title))
             .child(div().text_color(theme.muted_text).child(message))
             .when(!search_active, |this| {
@@ -3416,16 +3431,7 @@ fn settings_page(
                         .into_any_element(),
                     ],
                 ))
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .gap_3()
-                        .text_size(px(12.0))
-                        .text_color(theme.muted_text)
-                        .child(format!("Baryon v{}", env!("CARGO_PKG_VERSION")))
-                        .child("Unofficial native authenticator client"),
-                ),
+                .child(about_baryon_section(theme)),
         );
 
     div()
@@ -3433,6 +3439,51 @@ fn settings_page(
         .relative()
         .child(scroll_content)
         .child(settings_scrollbar(theme, &props.scroll_handle).into_any_element())
+}
+
+fn about_baryon_section(theme: Theme) -> impl IntoElement {
+    settings_section(
+        theme,
+        "About Baryon",
+        vec![
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .py_3()
+                .child(baryon_app_icon(44.0, 1.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child("Baryon")
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(theme.muted_text)
+                                .child(about_baryon_version_label()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(theme.muted_text)
+                                .child(about_baryon_unofficial_note()),
+                        ),
+                )
+                .into_any_element(),
+        ],
+    )
+}
+
+fn about_baryon_version_label() -> String {
+    format!("Version {}", env!("CARGO_PKG_VERSION"))
+}
+
+fn about_baryon_unofficial_note() -> &'static str {
+    "Unofficial native authenticator client for Proton Authenticator sync."
 }
 
 fn sync_auth_modal(
@@ -5103,17 +5154,18 @@ fn base_button(
 #[cfg(test)]
 mod tests {
     use super::{
-        AddFormValues, DEFAULT_WINDOW_WIDTH, ISSUER_FALLBACK_GRADIENT_SLICES,
+        AddFormValues, BARYON_APP_ICON_PNG, DEFAULT_WINDOW_WIDTH, ISSUER_FALLBACK_GRADIENT_SLICES,
         ISSUER_FALLBACK_WARM_BOTTOM_HEX, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime,
         ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS,
         TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING,
-        TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, dismiss_open_item_menu,
-        entry_form_payload_from_values, interpolate_rgba, issuer_fallback_gradient_color,
-        issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
-        item_sync_indicator_enabled, looks_like_supported_authenticator_uri, next_focus_index,
-        ordered_ids_after_drag_drop, ordered_ids_after_move, proton_sync_toggle_checked,
-        proton_sync_toggle_loading, requires_proton_key_unlock, settings_row_has_separator,
-        sync_summary_message, token_drag_autoscroll_delta,
+        TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, about_baryon_unofficial_note,
+        about_baryon_version_label, dismiss_open_item_menu, entry_form_payload_from_values,
+        interpolate_rgba, issuer_fallback_gradient_color, issuer_fallback_warm_bottom,
+        issuer_icon_url, issuer_initials, item_display_name, item_sync_indicator_enabled,
+        looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
+        ordered_ids_after_move, proton_sync_toggle_checked, proton_sync_toggle_loading,
+        requires_proton_key_unlock, settings_row_has_separator, sync_summary_message,
+        token_drag_autoscroll_delta,
     };
     use authenticator_app::SyncSummary;
     use authenticator_domain::{EntryType, OtpAlgorithm};
@@ -5174,6 +5226,23 @@ mod tests {
         assert!(item_sync_indicator_enabled(true, false));
         assert!(!item_sync_indicator_enabled(true, true));
         assert!(!item_sync_indicator_enabled(false, false));
+    }
+
+    #[test]
+    fn embedded_baryon_icon_is_png_for_ui_surfaces() {
+        assert_eq!(&BARYON_APP_ICON_PNG[0..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn about_baryon_copy_is_stable() {
+        assert_eq!(
+            about_baryon_version_label(),
+            format!("Version {}", env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            about_baryon_unofficial_note(),
+            "Unofficial native authenticator client for Proton Authenticator sync."
+        );
     }
 
     #[test]

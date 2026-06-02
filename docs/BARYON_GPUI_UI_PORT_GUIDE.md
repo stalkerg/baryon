@@ -142,9 +142,10 @@ Requirements:
 - no storage/debug messages;
 - no feature showcase panels;
 - no scrollbars in a normal 800x600 empty state;
+- no-code empty state may show the small Baryon app icon as a quiet identity mark;
 - primary action: create/add code;
 - secondary action: import;
-- search-empty mode says no entries matched the query.
+- search-empty mode says no entries matched the query and should not become a brand/hero panel.
 
 ## Items Grid
 
@@ -216,8 +217,8 @@ Settings
 ├── Manage your data
 │   ├── Import
 │   └── Export
-├── Support, optional/reduced for Baryon
-└── Footer/status, optional/reduced for Baryon
+├── About Baryon
+└── Support/footer status, optional/reduced for Baryon
 ```
 
 Requirements:

@@ -111,3 +111,4 @@ muted warm amber, soft lavender, and the existing dark background.
 - The icon signals "Baryon" through the three-quark structure.
 - It does not use Proton marks, Proton colors as a brand signal, or a generic authenticator lock/key metaphor.
 - Flatpak packaging installs both the scalable SVG and generated hicolor PNG sizes for desktop compatibility.
+- The same icon may appear as a small quiet identity mark in the no-code empty state and in Settings → About Baryon; it should not become a persistent Tokens-screen header.
