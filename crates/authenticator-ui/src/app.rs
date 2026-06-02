@@ -63,6 +63,13 @@ const TOKEN_GRID_GAP: f32 = 12.0;
 const TOKEN_CARD_BASIS: f32 = 312.0;
 const TOKEN_CARD_MIN_WIDTH: f32 = 280.0;
 const TOKEN_CARD_MAX_WIDTH: f32 = 380.0;
+const TOTP_DIGIT_OPTIONS: [u8; 3] = [6, 7, 8];
+const TOTP_PERIOD_OPTIONS: [u16; 2] = [30, 60];
+const TOTP_ALGORITHM_OPTIONS: [OtpAlgorithm; 3] = [
+    OtpAlgorithm::Sha1,
+    OtpAlgorithm::Sha256,
+    OtpAlgorithm::Sha512,
+];
 
 pub fn run() {
     let runtime = Runtime::new().expect("failed to create Tokio runtime");
@@ -296,7 +303,121 @@ struct AddForm {
     name: Entity<TextInput>,
     secret: Entity<TextInput>,
     note: Entity<TextInput>,
+    period: u16,
+    digits: u8,
+    algorithm: OtpAlgorithm,
+    show_advanced: bool,
     error: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AddFormValues {
+    entry_type: EntryType,
+    issuer: String,
+    name: String,
+    secret: String,
+    note: String,
+    period: u16,
+    digits: u8,
+    algorithm: OtpAlgorithm,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EntryFormPayload {
+    entry_type: EntryType,
+    issuer: String,
+    name: String,
+    secret: String,
+    note: String,
+    period: u16,
+    digits: u8,
+    algorithm: OtpAlgorithm,
+}
+
+impl EntryFormPayload {
+    fn into_new_item(self) -> NewItem {
+        NewItem {
+            entry_type: self.entry_type,
+            issuer: self.issuer,
+            name: self.name,
+            note: self.note,
+            period: self.period,
+            digits: self.digits,
+            algorithm: self.algorithm,
+            secret: self.secret,
+        }
+    }
+
+    fn into_item_update(self) -> ItemUpdate {
+        ItemUpdate {
+            entry_type: self.entry_type,
+            issuer: self.issuer,
+            name: self.name,
+            note: self.note,
+            period: self.period,
+            digits: self.digits,
+            algorithm: self.algorithm,
+            secret: self.secret,
+        }
+    }
+}
+
+impl From<NewItem> for EntryFormPayload {
+    fn from(item: NewItem) -> Self {
+        Self {
+            entry_type: item.entry_type,
+            issuer: item.issuer,
+            name: item.name,
+            secret: item.secret,
+            note: item.note,
+            period: item.period,
+            digits: item.digits,
+            algorithm: item.algorithm,
+        }
+    }
+}
+
+fn entry_form_payload_from_values(values: AddFormValues) -> Result<EntryFormPayload, String> {
+    if looks_like_supported_authenticator_uri(&values.secret) {
+        return NewItem::from_uri(&values.secret, values.note)
+            .map(EntryFormPayload::from)
+            .map_err(|error| error.to_string());
+    }
+
+    let entry_type = values.entry_type;
+    let issuer = if entry_type == EntryType::Steam {
+        "Steam".to_string()
+    } else {
+        values.issuer.trim().to_string()
+    };
+
+    Ok(EntryFormPayload {
+        entry_type,
+        issuer,
+        name: values.name.trim().to_string(),
+        secret: values.secret.trim().to_string(),
+        note: values.note,
+        period: if entry_type == EntryType::Steam {
+            30
+        } else {
+            values.period
+        },
+        digits: if entry_type == EntryType::Steam {
+            5
+        } else {
+            values.digits
+        },
+        algorithm: if entry_type == EntryType::Steam {
+            OtpAlgorithm::Sha1
+        } else {
+            values.algorithm
+        },
+    })
+}
+
+fn looks_like_supported_authenticator_uri(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    lower.starts_with("otpauth://") || lower.starts_with("steam://")
 }
 
 #[derive(Clone, Copy)]
@@ -347,6 +468,31 @@ impl DigitStyle {
             Self::Plain => "Plain",
             Self::Boxed => "Boxed",
         }
+    }
+}
+
+fn algorithm_label(algorithm: OtpAlgorithm) -> &'static str {
+    match algorithm {
+        OtpAlgorithm::Sha1 => "SHA1",
+        OtpAlgorithm::Sha256 => "SHA256",
+        OtpAlgorithm::Sha512 => "SHA512",
+    }
+}
+
+fn digit_label(digits: u8) -> &'static str {
+    match digits {
+        6 => "6",
+        7 => "7",
+        8 => "8",
+        _ => "Custom",
+    }
+}
+
+fn period_label(period: u16) -> &'static str {
+    match period {
+        30 => "30 seconds",
+        60 => "60 seconds",
+        _ => "Custom",
     }
 }
 
@@ -809,9 +955,13 @@ impl RootView {
             editing_id: None,
             entry_type: EntryType::Totp,
             issuer: cx.new(|cx| TextInput::new("Issuer", cx)),
-            name: cx.new(|cx| TextInput::new("Account / name", cx)),
-            secret: cx.new(|cx| TextInput::new("Secret", cx)),
+            name: cx.new(|cx| TextInput::new("Title, account, or label", cx)),
+            secret: cx.new(|cx| TextInput::new("Secret key or otpauth:// URI", cx)),
             note: cx.new(|cx| TextInput::new("Note", cx)),
+            period: 30,
+            digits: 6,
+            algorithm: OtpAlgorithm::Sha1,
+            show_advanced: false,
             error: None,
         });
         cx.notify();
@@ -877,9 +1027,9 @@ impl RootView {
 
         if let Some(form) = self.add_form.as_ref() {
             return vec![
-                form.issuer.clone(),
                 form.name.clone(),
                 form.secret.clone(),
+                form.issuer.clone(),
                 form.note.clone(),
             ];
         }
@@ -1046,10 +1196,10 @@ impl RootView {
         let issuer = cx.new(|cx| TextInput::new("Issuer", cx));
         issuer.update(cx, |input, cx| input.set_text(item.issuer.clone(), cx));
 
-        let name = cx.new(|cx| TextInput::new("Account / name", cx));
+        let name = cx.new(|cx| TextInput::new("Title, account, or label", cx));
         name.update(cx, |input, cx| input.set_text(item.name.clone(), cx));
 
-        let secret = cx.new(|cx| TextInput::new("Secret", cx));
+        let secret = cx.new(|cx| TextInput::new("Secret key or otpauth:// URI", cx));
         secret.update(cx, |input, cx| input.set_text(item.secret.clone(), cx));
 
         let note = cx.new(|cx| TextInput::new("Note", cx));
@@ -1062,6 +1212,10 @@ impl RootView {
             name,
             secret,
             note,
+            period: item.period,
+            digits: item.digits,
+            algorithm: item.algorithm,
+            show_advanced: false,
             error: None,
         });
         cx.notify();
@@ -1077,18 +1231,92 @@ impl RootView {
         cx.notify();
     }
 
-    fn toggle_add_entry_type(
+    fn show_add_advanced_options(
         &mut self,
         _event: &gpui::ClickEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(form) = self.add_form.as_mut() {
-            form.entry_type = match form.entry_type {
-                EntryType::Totp => EntryType::Steam,
-                EntryType::Steam => EntryType::Totp,
-            };
+            form.show_advanced = true;
             form.error = None;
+        }
+        cx.notify();
+    }
+
+    fn set_add_form_entry_type(&mut self, entry_type: EntryType, cx: &mut Context<Self>) {
+        if let Some(form) = self.add_form.as_mut() {
+            form.entry_type = entry_type;
+            if entry_type == EntryType::Steam {
+                form.issuer
+                    .update(cx, |input, cx| input.set_text("Steam".to_string(), cx));
+                form.period = 30;
+                form.digits = 5;
+                form.algorithm = OtpAlgorithm::Sha1;
+            } else if form.digits == 5 {
+                form.digits = 6;
+            }
+            form.error = None;
+        }
+        cx.notify();
+    }
+
+    fn set_add_form_digits(&mut self, digits: u8, cx: &mut Context<Self>) {
+        if let Some(form) = self.add_form.as_mut() {
+            form.digits = digits;
+            form.error = None;
+        }
+        cx.notify();
+    }
+
+    fn set_add_form_period(&mut self, period: u16, cx: &mut Context<Self>) {
+        if let Some(form) = self.add_form.as_mut() {
+            form.period = period;
+            form.error = None;
+        }
+        cx.notify();
+    }
+
+    fn set_add_form_algorithm(&mut self, algorithm: OtpAlgorithm, cx: &mut Context<Self>) {
+        if let Some(form) = self.add_form.as_mut() {
+            form.algorithm = algorithm;
+            form.error = None;
+        }
+        cx.notify();
+    }
+
+    fn apply_secret_uri_to_add_form(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.add_form.as_mut() else {
+            return;
+        };
+
+        let secret = form.secret.read(cx).text();
+        let note = form.note.read(cx).text();
+        match NewItem::from_uri(&secret, note) {
+            Ok(item) => {
+                form.entry_type = item.entry_type;
+                form.period = item.period;
+                form.digits = item.digits;
+                form.algorithm = item.algorithm;
+                form.show_advanced = true;
+                form.error = None;
+                form.issuer
+                    .update(cx, |input, cx| input.set_text(item.issuer.clone(), cx));
+                form.name
+                    .update(cx, |input, cx| input.set_text(item.name.clone(), cx));
+                form.secret
+                    .update(cx, |input, cx| input.set_text(item.secret.clone(), cx));
+                form.note
+                    .update(cx, |input, cx| input.set_text(item.note.clone(), cx));
+            }
+            Err(error) => {
+                form.error = Some(format!("Could not read authenticator URI: {error}"));
+            }
         }
         cx.notify();
     }
@@ -1099,48 +1327,42 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(form) = self.add_form.as_ref() else {
-            return;
-        };
-        let entry_type = form.entry_type;
-        let issuer = form.issuer.read(cx).text();
-        let name = form.name.read(cx).text();
-        let secret = form.secret.read(cx).text();
-        let note = form.note.read(cx).text();
-        let editing_id = form.editing_id.clone();
-        let normalized_issuer = if entry_type == EntryType::Steam {
-            "Steam".to_string()
-        } else {
-            issuer
+        let (editing_id, payload) = {
+            let Some(form) = self.add_form.as_ref() else {
+                return;
+            };
+            let editing_id = form.editing_id.clone();
+            let values = AddFormValues {
+                entry_type: form.entry_type,
+                issuer: form.issuer.read(cx).text(),
+                name: form.name.read(cx).text(),
+                secret: form.secret.read(cx).text(),
+                note: form.note.read(cx).text(),
+                period: form.period,
+                digits: form.digits,
+                algorithm: form.algorithm,
+            };
+            let payload = match entry_form_payload_from_values(values) {
+                Ok(payload) => payload,
+                Err(error) => {
+                    if let Some(form) = self.add_form.as_mut() {
+                        form.error = Some(error);
+                    }
+                    cx.notify();
+                    return;
+                }
+            };
+            (editing_id, payload)
         };
 
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
                 let result = if let Some(id) = editing_id {
-                    self.runtime.block_on(service.update_item(
-                        &id,
-                        ItemUpdate {
-                            entry_type,
-                            issuer: normalized_issuer,
-                            name,
-                            note,
-                            period: 30,
-                            digits: if entry_type == EntryType::Steam { 5 } else { 6 },
-                            algorithm: OtpAlgorithm::Sha1,
-                            secret,
-                        },
-                    ))
+                    self.runtime
+                        .block_on(service.update_item(&id, payload.into_item_update()))
                 } else {
-                    self.runtime.block_on(service.add_item(NewItem {
-                        entry_type,
-                        issuer: normalized_issuer,
-                        name,
-                        note,
-                        period: 30,
-                        digits: if entry_type == EntryType::Steam { 5 } else { 6 },
-                        algorithm: OtpAlgorithm::Sha1,
-                        secret,
-                    }))
+                    self.runtime
+                        .block_on(service.add_item(payload.into_new_item()))
                 };
 
                 match result {
@@ -3138,11 +3360,11 @@ fn add_form_modal(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
         theme,
         modal_panel(
             theme,
-            px(520.0),
+            px(560.0),
             if form.editing_id.is_some() {
                 "Edit code"
             } else {
-                "Add code"
+                "New code"
             },
             add_form_panel(theme, form, cx).into_any_element(),
             cx.listener(RootView::cancel_add_form),
@@ -3629,28 +3851,124 @@ fn backup_panel(
 }
 
 fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {
-    let type_label = match form.entry_type {
-        EntryType::Totp => "Type: TOTP",
-        EntryType::Steam => "Type: Steam",
-    };
-    let save_label = if form.editing_id.is_some() {
-        "Save changes"
-    } else {
-        "Save entry"
-    };
+    let advanced_options = form.show_advanced.then(|| {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children((form.entry_type != EntryType::Steam).then(|| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(advanced_option_row(
+                        theme,
+                        "Digits",
+                        div()
+                            .flex()
+                            .gap_1()
+                            .children(TOTP_DIGIT_OPTIONS.into_iter().map(|digits| {
+                                choice_button(
+                                    theme,
+                                    digit_label(digits),
+                                    form.digits == digits,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.set_add_form_digits(digits, cx)
+                                    }),
+                                )
+                            }))
+                            .into_any_element(),
+                    ))
+                    .child(advanced_option_row(
+                        theme,
+                        "Time interval",
+                        div()
+                            .flex()
+                            .gap_1()
+                            .children(TOTP_PERIOD_OPTIONS.into_iter().map(|period| {
+                                choice_button(
+                                    theme,
+                                    period_label(period),
+                                    form.period == period,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.set_add_form_period(period, cx)
+                                    }),
+                                )
+                            }))
+                            .into_any_element(),
+                    ))
+                    .child(advanced_option_row(
+                        theme,
+                        "Algorithm",
+                        div()
+                            .flex()
+                            .gap_1()
+                            .children(TOTP_ALGORITHM_OPTIONS.into_iter().map(|algorithm| {
+                                choice_button(
+                                    theme,
+                                    algorithm_label(algorithm),
+                                    form.algorithm == algorithm,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.set_add_form_algorithm(algorithm, cx)
+                                    }),
+                                )
+                            }))
+                            .into_any_element(),
+                    ))
+            }))
+            .child(advanced_option_row(
+                theme,
+                "Type",
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(choice_button(
+                        theme,
+                        "TOTP",
+                        form.entry_type == EntryType::Totp,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_add_form_entry_type(EntryType::Totp, cx)
+                        }),
+                    ))
+                    .child(choice_button(
+                        theme,
+                        "STEAM",
+                        form.entry_type == EntryType::Steam,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_add_form_entry_type(EntryType::Steam, cx)
+                        }),
+                    ))
+                    .into_any_element(),
+            ))
+    });
+
     div()
         .p(px(18.0))
         .flex()
         .flex_col()
         .gap_3()
-        .child(div().flex().gap_2().child(secondary_button(
-            type_label,
-            cx.listener(RootView::toggle_add_entry_type),
-        )))
+        .child(labeled_input(theme, "Title", form.name.clone()))
+        .child(labeled_input_with_action(
+            theme,
+            "Secret",
+            form.secret.clone(),
+            ghost_button(
+                theme,
+                "Use URI",
+                cx.listener(RootView::apply_secret_uri_to_add_form),
+            )
+            .into_any_element(),
+        ))
         .child(labeled_input(theme, "Issuer", form.issuer.clone()))
-        .child(labeled_input(theme, "Account / name", form.name.clone()))
-        .child(labeled_input(theme, "Secret", form.secret.clone()))
         .child(labeled_input(theme, "Note", form.note.clone()))
+        .children((!form.show_advanced).then(|| {
+            div().flex().child(ghost_button(
+                theme,
+                "Advanced options +",
+                cx.listener(RootView::show_add_advanced_options),
+            ))
+        }))
+        .children(advanced_options)
         .children(
             form.error
                 .iter()
@@ -3666,10 +3984,26 @@ fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
                     cx.listener(RootView::cancel_add_form),
                 ))
                 .child(primary_button(
-                    save_label,
+                    "Save code",
                     cx.listener(RootView::submit_add_form),
                 )),
         )
+}
+
+fn advanced_option_row(theme: Theme, label: &'static str, control: AnyElement) -> impl IntoElement {
+    div()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .px_3()
+        .py_2()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(div().text_color(theme.muted_text).child(label))
+        .child(control)
 }
 
 fn labeled_input(theme: Theme, label: &str, input: Entity<TextInput>) -> impl IntoElement {
@@ -3678,6 +4012,28 @@ fn labeled_input(theme: Theme, label: &str, input: Entity<TextInput>) -> impl In
         .flex_col()
         .gap_1()
         .child(div().text_color(theme.muted_text).child(label.to_string()))
+        .child(input)
+}
+
+fn labeled_input_with_action(
+    theme: Theme,
+    label: &'static str,
+    input: Entity<TextInput>,
+    action: AnyElement,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(div().text_color(theme.muted_text).child(label))
+                .child(action),
+        )
         .child(input)
 }
 
@@ -4178,6 +4534,53 @@ fn highlighted_text(text: &str, query: &str, theme: Theme) -> AnyElement {
         .into_any_element()
 }
 
+fn choice_button(
+    theme: Theme,
+    label: &'static str,
+    selected: bool,
+    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("choice-{label}")))
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(if selected { theme.accent } else { theme.border })
+        .bg(if selected {
+            rgb(0x31254f).into()
+        } else {
+            theme.background
+        })
+        .text_color(if selected {
+            theme.text
+        } else {
+            theme.muted_text
+        })
+        .cursor_pointer()
+        .active(|style| style.opacity(0.85))
+        .child(label)
+        .on_click(listener)
+}
+
+fn ghost_button(
+    theme: Theme,
+    label: &'static str,
+    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(label))
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .text_color(theme.muted_text)
+        .cursor_pointer()
+        .hover(move |style| style.bg(theme.panel_hover).text_color(theme.text))
+        .active(|style| style.opacity(0.85))
+        .child(label)
+        .on_click(listener)
+}
+
 fn primary_button(
     label: &'static str,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
@@ -4242,13 +4645,15 @@ fn base_button(
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_WINDOW_WIDTH, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, ProtonAuthStatus,
-        READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING,
-        TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, issuer_initials, item_display_name,
-        next_focus_index, requires_proton_key_unlock, settings_row_has_separator,
-        sync_summary_message,
+        AddFormValues, DEFAULT_WINDOW_WIDTH, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime,
+        ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS, TOKEN_GRID_GAP,
+        TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
+        entry_form_payload_from_values, issuer_initials, item_display_name,
+        looks_like_supported_authenticator_uri, next_focus_index, requires_proton_key_unlock,
+        settings_row_has_separator, sync_summary_message,
     };
     use authenticator_app::SyncSummary;
+    use authenticator_domain::{EntryType, OtpAlgorithm};
 
     #[test]
     fn issuer_initials_use_words_or_first_graphemes() {
@@ -4297,6 +4702,86 @@ mod tests {
         assert!(settings_row_has_separator(0, 3));
         assert!(settings_row_has_separator(1, 3));
         assert!(!settings_row_has_separator(2, 3));
+    }
+
+    #[test]
+    fn entry_form_payload_preserves_totp_advanced_options() {
+        let payload = entry_form_payload_from_values(AddFormValues {
+            entry_type: EntryType::Totp,
+            issuer: " GitHub ".to_string(),
+            name: " alice@example.test ".to_string(),
+            secret: " JBSWY3DPEHPK3PXP ".to_string(),
+            note: "work account".to_string(),
+            period: 60,
+            digits: 8,
+            algorithm: OtpAlgorithm::Sha512,
+        })
+        .unwrap();
+
+        assert_eq!(payload.entry_type, EntryType::Totp);
+        assert_eq!(payload.issuer, "GitHub");
+        assert_eq!(payload.name, "alice@example.test");
+        assert_eq!(payload.secret, "JBSWY3DPEHPK3PXP");
+        assert_eq!(payload.note, "work account");
+        assert_eq!(payload.period, 60);
+        assert_eq!(payload.digits, 8);
+        assert_eq!(payload.algorithm, OtpAlgorithm::Sha512);
+    }
+
+    #[test]
+    fn entry_form_payload_normalizes_steam_options() {
+        let payload = entry_form_payload_from_values(AddFormValues {
+            entry_type: EntryType::Steam,
+            issuer: "Ignored".to_string(),
+            name: "Steam account".to_string(),
+            secret: "J5GEIX2TIVBVERKU".to_string(),
+            note: String::new(),
+            period: 60,
+            digits: 8,
+            algorithm: OtpAlgorithm::Sha512,
+        })
+        .unwrap();
+
+        assert_eq!(payload.entry_type, EntryType::Steam);
+        assert_eq!(payload.issuer, "Steam");
+        assert_eq!(payload.period, 30);
+        assert_eq!(payload.digits, 5);
+        assert_eq!(payload.algorithm, OtpAlgorithm::Sha1);
+    }
+
+    #[test]
+    fn entry_form_payload_reads_otpauth_uri_options() {
+        let payload = entry_form_payload_from_values(AddFormValues {
+            entry_type: EntryType::Totp,
+            issuer: String::new(),
+            name: String::new(),
+            secret: "otpauth://totp/GitHub%3Aalice%40example.test?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&algorithm=SHA256&digits=8&period=60".to_string(),
+            note: "from uri".to_string(),
+            period: 30,
+            digits: 6,
+            algorithm: OtpAlgorithm::Sha1,
+        })
+        .unwrap();
+
+        assert_eq!(payload.entry_type, EntryType::Totp);
+        assert_eq!(payload.issuer, "GitHub");
+        assert_eq!(payload.name, "alice@example.test");
+        assert_eq!(payload.period, 60);
+        assert_eq!(payload.digits, 8);
+        assert_eq!(payload.algorithm, OtpAlgorithm::Sha256);
+        assert_eq!(payload.note, "from uri");
+    }
+
+    #[test]
+    fn authenticator_uri_detection_accepts_supported_schemes_only() {
+        assert!(looks_like_supported_authenticator_uri(
+            "otpauth://totp/Test?secret=ABC"
+        ));
+        assert!(looks_like_supported_authenticator_uri(" steam://ABC "));
+        assert!(looks_like_supported_authenticator_uri(
+            "OTPAUTH://totp/Test?secret=ABC"
+        ));
+        assert!(!looks_like_supported_authenticator_uri("JBSWY3DPEHPK3PXP"));
     }
 
     #[test]

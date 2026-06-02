@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 ## Current Stage
 
 - Stage: Phase 7 — GPUI UI parity with the original Tauri Authenticator app
-- Status: in progress — local patched GPUI Wayland clipboard serial handling is implemented and validated; next manual launch should verify token-card copy on KDE/Wayland
+- Status: in progress — token-card clipboard works on KDE/Wayland; the add/edit modal is being brought closer to the original React/Tauri form
 - Last updated: 2026-06-02
 
 ## Governing Constraints
@@ -419,20 +419,31 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`.
+- Expanded the native add/edit code form toward the original React/Tauri `ItemForm`:
+  - modal title for new entries is now `New code`;
+  - primary fields follow the original order: Title, Secret, Issuer, with Baryon's existing Note field retained;
+  - the Secret field accepts pasted `otpauth://` and `steam://` URIs, with a native `Use URI` action that fills title, issuer, secret, type, digits, period, and algorithm;
+  - advanced options are hidden by default and reveal original-style controls for Digits (`6/7/8`), Time interval (`30/60 seconds`), Algorithm (`SHA1/SHA256/SHA512`), and Type (`TOTP/STEAM`);
+  - Steam entries normalize to Steam's fixed `30s`, `5` digits, `SHA1` settings;
+  - direct Save also parses authenticator URIs if the secret field still contains a supported URI.
+- Validated the expanded add/edit form without rebuilding Flatpak:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
 
 ## Test Coverage Snapshot
 
-- 80 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
+- 87 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, Proton auth UI status mapping, Authenticator API payload/base64/response-code mapping, remote key PGP encryption/decryption, remote entry encrypt/decrypt mapping, synced-delete tombstones, sync summary UI messaging, and restored-session key-unlock detection.
-- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, stable ready-tab labels, Settings row separator placement, Tab focus wrapping, toast auto-dismiss lifetime, lowercase Proton passphrase-unlock error detection, a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency, and a guard that keeps the local GPUI Wayland clipboard serial patch wired.
+- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, stable ready-tab labels, Settings row separator placement, Tab focus wrapping, toast auto-dismiss lifetime, lowercase Proton passphrase-unlock error detection, add/edit form URI parsing and advanced-option payload mapping, Steam option normalization, a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency, and a guard that keeps the local GPUI Wayland clipboard serial patch wired.
 - Flatpak validation now covers a full development `flatpak-builder --force-clean` release build without `proton-sdk-rs2`, plus sandbox smoke checks for installed files and dynamic-library resolution.
 
 ## Next Actions
 
-1. Manually launch `cargo run` and verify token-card copy places the current code in the regular desktop clipboard on Wayland.
-2. If the local upstream GPUI serial fix still does not work on the user's compositor, stop and inspect Wayland/GPUI clipboard behavior further instead of adding a third-party clipboard backend.
+1. Manually launch `cargo run` and verify the expanded add/edit modal against the original Tauri form behavior.
+2. Test adding a manual TOTP with non-default digits/period/algorithm, a Steam entry, and a pasted `otpauth://` URI.
 3. Use `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` as the checklist before any further GPUI UI edits.
-4. Compare the GPUI Tokens destination, empty state, cards, Settings destination, and add/edit modal against the original Tauri app plus DD-001.
+4. Compare the GPUI Tokens destination, empty state, cards, Settings destination, and add/edit modal against the original Tauri app plus DD-001/DD-002.
 5. Re-test the real Proton login/2FA/key-unlock flow from `cargo run` and verify that sync fetches remote codes into the `Tokens` destination.
 6. Exercise deeper native sync scenarios against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
 

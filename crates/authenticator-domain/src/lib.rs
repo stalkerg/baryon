@@ -17,6 +17,8 @@ pub enum DomainError {
     InvalidEntry(String),
     #[error("code generation failed: {0}")]
     CodeGeneration(String),
+    #[error("unsupported authenticator URI: {0}")]
+    UnsupportedUri(String),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -186,6 +188,20 @@ pub struct NewItem {
 }
 
 impl NewItem {
+    pub fn from_uri(uri: &str, note: String) -> Result<Self> {
+        let item = item_from_uri(uri, note)?;
+        Ok(Self {
+            entry_type: item.entry_type,
+            issuer: item.issuer,
+            name: item.name,
+            note: item.note,
+            period: item.period,
+            digits: item.digits,
+            algorithm: item.algorithm,
+            secret: item.secret,
+        })
+    }
+
     pub fn into_item(self, order: f64) -> Result<AuthenticatorItem> {
         let mut item = AuthenticatorItem {
             id: String::new(),
@@ -231,6 +247,20 @@ pub struct ItemUpdate {
 }
 
 impl ItemUpdate {
+    pub fn from_uri(uri: &str, note: String) -> Result<Self> {
+        let item = item_from_uri(uri, note)?;
+        Ok(Self {
+            entry_type: item.entry_type,
+            issuer: item.issuer,
+            name: item.name,
+            note: item.note,
+            period: item.period,
+            digits: item.digits,
+            algorithm: item.algorithm,
+            secret: item.secret,
+        })
+    }
+
     pub fn apply_to(self, item: &mut AuthenticatorItem) -> Result<()> {
         let mut entry = item.to_entry()?;
         entry
@@ -293,6 +323,17 @@ pub fn filter_items<'a>(items: &'a [AuthenticatorItem], query: &str) -> Vec<&'a 
         .collect()
 }
 
+fn item_from_uri(uri: &str, note: String) -> Result<AuthenticatorItem> {
+    let trimmed = uri.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("otpauth://") || lower.starts_with("steam://")) {
+        return Err(DomainError::UnsupportedUri(trimmed.to_string()));
+    }
+    let entry = AuthenticatorEntry::from_uri(trimmed, empty_to_none(note))
+        .map_err(|error| DomainError::InvalidEntry(format!("{error:?}")))?;
+    AuthenticatorItem::from_entry(entry, 0.0, None)
+}
+
 fn empty_to_none(value: String) -> Option<String> {
     if value.trim().is_empty() {
         None
@@ -332,6 +373,42 @@ mod tests {
         assert_eq!(restored.secret, item.secret);
         assert_eq!(restored.period, 30);
         assert_eq!(restored.digits, 6);
+    }
+
+    #[test]
+    fn new_item_parses_otpauth_uri() {
+        let item = NewItem::from_uri(
+            "otpauth://totp/GitHub%3Aalice%40example.test?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&algorithm=SHA256&digits=8&period=60",
+            "imported note".to_string(),
+        )
+        .unwrap();
+
+        assert_eq!(item.entry_type, EntryType::Totp);
+        assert_eq!(item.issuer, "GitHub");
+        assert_eq!(item.name, "alice@example.test");
+        assert_eq!(item.secret, "JBSWY3DPEHPK3PXP");
+        assert_eq!(item.period, 60);
+        assert_eq!(item.digits, 8);
+        assert_eq!(item.algorithm, OtpAlgorithm::Sha256);
+        assert_eq!(item.note, "imported note");
+    }
+
+    #[test]
+    fn item_update_parses_steam_uri() {
+        let update = ItemUpdate::from_uri("steam://J5GEIX2TIVBVERKU", String::new()).unwrap();
+
+        assert_eq!(update.entry_type, EntryType::Steam);
+        assert_eq!(update.issuer, "Steam");
+        assert_eq!(update.period, 30);
+        assert_eq!(update.digits, 5);
+        assert_eq!(update.algorithm, OtpAlgorithm::Sha1);
+    }
+
+    #[test]
+    fn uri_parser_rejects_plain_secret() {
+        let error = NewItem::from_uri("JBSWY3DPEHPK3PXP", String::new()).unwrap_err();
+
+        assert!(matches!(error, DomainError::UnsupportedUri(_)));
     }
 
     #[test]
