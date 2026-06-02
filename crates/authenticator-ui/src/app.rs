@@ -4959,11 +4959,17 @@ fn otp_logo(theme: Theme, issuer: &str, syncing: bool) -> impl IntoElement {
 
 fn issuer_fallback_logo(theme: Theme, fallback: String) -> AnyElement {
     let slice_height = ISSUER_FALLBACK_LOGO_SIZE / ISSUER_FALLBACK_GRADIENT_SLICES as f32;
+    let light_theme = theme_is_light(theme);
 
     div()
         .size_full()
         .relative()
         .overflow_hidden()
+        .rounded(px(8.0))
+        .bg(issuer_fallback_background(theme))
+        .when(light_theme, |this| {
+            this.border_1().border_color(issuer_fallback_border(theme))
+        })
         .children((0..ISSUER_FALLBACK_GRADIENT_SLICES).map(|index| {
             let top = slice_height * index as f32;
             let color = issuer_fallback_gradient_color(theme, index);
@@ -4994,6 +5000,28 @@ fn issuer_fallback_logo(theme: Theme, fallback: String) -> AnyElement {
                 )
         }))
         .into_any_element()
+}
+
+fn theme_is_light(theme: Theme) -> bool {
+    let background = theme.background.to_rgb();
+    let luminance = 0.299 * background.r + 0.587 * background.g + 0.114 * background.b;
+    luminance > 0.5
+}
+
+fn issuer_fallback_background(theme: Theme) -> Hsla {
+    if theme_is_light(theme) {
+        rgb(0xe9e2f6).into()
+    } else {
+        theme.panel_hover
+    }
+}
+
+fn issuer_fallback_border(theme: Theme) -> Hsla {
+    if theme_is_light(theme) {
+        rgb(0xd6cbed).into()
+    } else {
+        theme.border
+    }
 }
 
 fn issuer_fallback_gradient_color(theme: Theme, index: usize) -> Hsla {
@@ -5532,12 +5560,13 @@ mod tests {
         TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
         about_baryon_unofficial_note, about_baryon_version_label, bool_from_setting,
         bool_setting_value, countdown_label, dismiss_open_item_menu,
-        entry_form_payload_from_values, interpolate_rgba, issuer_fallback_gradient_color,
-        issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
-        item_sync_indicator_enabled, looks_like_supported_authenticator_uri, next_focus_index,
-        ordered_ids_after_drag_drop, ordered_ids_after_move, proton_sync_toggle_checked,
-        proton_sync_toggle_loading, requires_proton_key_unlock, settings_row_has_separator,
-        sync_summary_message, text_input_theme, token_drag_autoscroll_delta,
+        entry_form_payload_from_values, interpolate_rgba, issuer_fallback_background,
+        issuer_fallback_border, issuer_fallback_gradient_color, issuer_fallback_warm_bottom,
+        issuer_icon_url, issuer_initials, item_display_name, item_sync_indicator_enabled,
+        looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
+        ordered_ids_after_move, proton_sync_toggle_checked, proton_sync_toggle_loading,
+        requires_proton_key_unlock, settings_row_has_separator, sync_summary_message,
+        text_input_theme, theme_is_light, token_drag_autoscroll_delta,
     };
     use authenticator_app::SyncSummary;
     use authenticator_domain::{EntryType, OtpAlgorithm};
@@ -5591,6 +5620,23 @@ mod tests {
 
         assert_eq!(interpolate_rgba(start, end, -1.0), start);
         assert_eq!(interpolate_rgba(start, end, 2.0), end);
+    }
+
+    #[test]
+    fn issuer_fallback_light_theme_uses_darker_badge_background() {
+        let light = crate::theme::Theme::light();
+        let dark = crate::theme::Theme::dark();
+
+        let light_badge = issuer_fallback_background(light).to_rgb();
+        let light_hover = light.panel_hover.to_rgb();
+
+        assert!(theme_is_light(light));
+        assert!(!theme_is_light(dark));
+        assert!(light_badge.r < light_hover.r);
+        assert!(light_badge.g < light_hover.g);
+        assert!(light_badge.b < light_hover.b);
+        assert_eq!(issuer_fallback_border(light), rgb(0xd6cbed).into());
+        assert_eq!(issuer_fallback_background(dark), dark.panel_hover);
     }
 
     #[test]
