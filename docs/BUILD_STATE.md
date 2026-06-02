@@ -531,6 +531,10 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - fallback letter badges now use a darker light-theme background than the surrounding token card hover surface;
   - fallback letter badges draw a subtle border on the Light theme for clearer separation;
   - real issuer image logos keep the original image-only presentation.
+- Refreshed `docs/PLAN_GPUI.md` for the current post-build parity/testing stage:
+  - removed obsolete first-construction immediate steps;
+  - recorded implemented baseline and accepted Baryon deviations;
+  - added the remaining original-app parity backlog for sync validation, import/export/backups, app lock, settings support/logs, fallback storage warning, keyboard access, and runtime integration.
 
 ## Test Coverage Snapshot
 
