@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 ## Current Stage
 
 - Stage: Phase 7 — GPUI UI parity with the original Tauri Authenticator app
-- Status: in progress — token-card clipboard works on KDE/Wayland; add/edit modal parity, native drag/drop reorder, and context-menu outside-click dismissal are implemented for cargo-run validation
+- Status: in progress — token-card clipboard works on KDE/Wayland; add/edit modal parity, native drag/drop reorder, context-menu outside-click dismissal, and original-style sync toggle behavior are implemented for cargo-run validation
 - Last updated: 2026-06-02
 
 ## Governing Constraints
@@ -322,7 +322,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 - Fixed the Device sync key-unlock modal layout after the 2026-06-02 16:44 screenshot:
   - the key-unlock state no longer renders the normal authenticated `Sync now` action row below the unlock card;
   - the Proton/mailbox password field is full-width inside the unlock card;
-  - `Sign out` and `Unlock keys` are now aligned in the unlock card footer, preventing controls from spilling past the modal bottom.
+  - `Disable sync` and `Unlock keys` are now aligned in the unlock card footer, preventing controls from spilling past the modal bottom.
 - Validated the modal layout fix without rebuilding Flatpak:
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
@@ -456,12 +456,21 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`.
+- Brought Device sync disabling closer to the original React/Tauri workflow and contract:
+  - Settings now shows an original-style `Sync between devices` toggle instead of explicit `Sign in` / `Sign out` action buttons;
+  - toggling sync on opens the native Device sync modal;
+  - toggling sync off disables sync through a best-effort final sync, best-effort Proton session revoke, local sync metadata cleanup, local remote-key and pending-order cleanup, and Secret Service session deletion;
+  - local authenticator entries are retained, while pending synced-delete tombstones are removed locally.
+- Validated the original-style sync toggle/disable contract without rebuilding Flatpak:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
 
 ## Test Coverage Snapshot
 
-- 90 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
+- 91 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, Proton auth UI status mapping, Authenticator API payload/base64/response-code mapping, remote key PGP encryption/decryption, remote entry encrypt/decrypt mapping, synced-delete tombstones, sync summary UI messaging, and restored-session key-unlock detection.
-- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, stable ready-tab labels, Settings row separator placement, Tab focus wrapping, toast auto-dismiss lifetime, lowercase Proton passphrase-unlock error detection, add/edit form URI parsing and advanced-option payload mapping, Steam option normalization, pure token drag/drop reorder mapping, token-grid drag autoscroll edge behavior, token action-menu dismissal state, a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency, and a guard that keeps the local GPUI Wayland clipboard serial patch wired.
+- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup including remote-key and pending-order cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, stable ready-tab labels, Settings row separator placement, Tab focus wrapping, toast auto-dismiss lifetime, lowercase Proton passphrase-unlock error detection, add/edit form URI parsing and advanced-option payload mapping, Steam option normalization, pure token drag/drop reorder mapping, token-grid drag autoscroll edge behavior, token action-menu dismissal state, original-style Proton sync toggle state, a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency, and a guard that keeps the local GPUI Wayland clipboard serial patch wired.
 - Flatpak validation now covers a full development `flatpak-builder --force-clean` release build without `proton-sdk-rs2`, plus sandbox smoke checks for installed files and dynamic-library resolution.
 
 ## Next Actions

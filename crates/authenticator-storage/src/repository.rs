@@ -202,6 +202,11 @@ impl LibsqlItemRepository {
         Ok(())
     }
 
+    pub async fn clear_remote_keys(&self) -> Result<(), StorageError> {
+        self.conn.execute("DELETE FROM remote_keys", ()).await?;
+        Ok(())
+    }
+
     pub async fn rotate_storage_key(
         &self,
         old_key: &StorageKey,

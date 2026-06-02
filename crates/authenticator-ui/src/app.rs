@@ -548,6 +548,20 @@ impl ProtonAuthStatus {
     }
 }
 
+fn proton_sync_toggle_checked(status: &ProtonAuthStatus, has_session: bool) -> bool {
+    match status {
+        ProtonAuthStatus::SignedOut => false,
+        ProtonAuthStatus::Error { .. } => has_session,
+        ProtonAuthStatus::Busy { .. }
+        | ProtonAuthStatus::AwaitingSecondFactor { .. }
+        | ProtonAuthStatus::Authenticated { .. } => true,
+    }
+}
+
+fn proton_sync_toggle_loading(status: &ProtonAuthStatus, sync_in_progress: bool) -> bool {
+    sync_in_progress || matches!(status, ProtonAuthStatus::Busy { .. })
+}
+
 enum ProtonSecondFactorTaskResult {
     Ready(ProtonAPISession),
     Failed {
@@ -555,6 +569,13 @@ enum ProtonSecondFactorTaskResult {
         username: String,
         message: String,
     },
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct ProtonSyncDisableReport {
+    final_sync_attempted: bool,
+    final_sync_completed: bool,
+    remote_sign_out_completed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2374,74 +2395,88 @@ impl RootView {
         cx.notify();
     }
 
+    fn toggle_proton_sync(
+        &mut self,
+        event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.proton_sync_in_progress
+            || matches!(self.proton_auth_status, ProtonAuthStatus::Busy { .. })
+        {
+            self.state.notification = Some("Device sync is currently busy".to_string());
+            cx.notify();
+            return;
+        }
+
+        match self.proton_auth_status {
+            ProtonAuthStatus::SignedOut | ProtonAuthStatus::AwaitingSecondFactor { .. } => {
+                self.open_sync_modal(event, window, cx)
+            }
+            ProtonAuthStatus::Authenticated { .. } => self.sign_out_proton(event, window, cx),
+            ProtonAuthStatus::Error { .. } if self.proton_session.is_some() => {
+                self.sign_out_proton(event, window, cx)
+            }
+            ProtonAuthStatus::Error { .. } => self.open_sync_modal(event, window, cx),
+            ProtonAuthStatus::Busy { .. } => {}
+        }
+    }
+
     fn sign_out_proton(
         &mut self,
         _event: &gpui::ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.service.as_ref() {
-            Ok(service) if service.is_ready() => {
-                if let Err(err) = self
-                    .runtime
-                    .block_on(service.disconnect_proton_sync_state())
-                {
-                    self.state.notification =
-                        Some(format!("Failed to clear local Proton sync state: {err}"));
-                    cx.notify();
-                    return;
-                }
-            }
+        let service = match self.service.clone() {
+            Ok(service) if service.is_ready() => service,
             Ok(_) => {
                 self.state.notification =
-                    Some("Unlock local storage before signing out from Proton".to_string());
+                    Some("Unlock local storage before disabling device sync".to_string());
                 cx.notify();
                 return;
             }
             Err(err) => {
-                self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone()));
+                self.state = AuthenticatorAppState::new(AppStatus::Error(err));
                 cx.notify();
                 return;
             }
-        }
-
-        if let Err(err) = self.proton_session_service.sign_out() {
-            self.state.notification = Some(format!("Failed to remove Proton session: {err}"));
-            cx.notify();
-            return;
-        }
-
-        let Some(mut session) = self.proton_session.take() else {
-            self.proton_pending_second_factor = None;
-            self.proton_key_unlock_required = false;
-            self.proton_auth_status = ProtonAuthStatus::SignedOut;
-            self.reload_current_items(
-                "Stored Proton session removed and local sync state cleared.".to_string(),
-            );
-            cx.notify();
-            return;
         };
 
         self.proton_pending_second_factor = None;
         self.proton_key_unlock_required = false;
         self.proton_auth_status = ProtonAuthStatus::Busy {
-            message: "Signing out from Proton…".to_string(),
+            message: "Disabling device sync…".to_string(),
         };
+        self.state.notification = Some("Disabling device sync…".to_string());
         self.proton_second_factor_code
             .update(cx, |input, cx| input.set_text("", cx));
 
+        let session_service = self.proton_session_service.clone();
+        let session = self.proton_session.clone();
         let task = self.runtime.spawn(async move {
-            session
-                .end_from_session()
+            let mut report = ProtonSyncDisableReport::default();
+            if let Some(mut session) = session {
+                report.final_sync_attempted = true;
+                report.final_sync_completed = service.sync_with_proton(&mut session).await.is_ok();
+                report.remote_sign_out_completed =
+                    session.end_from_session().await.unwrap_or(false);
+            }
+            service
+                .disconnect_proton_sync_state()
                 .await
-                .map_err(|err| err.to_string())
+                .map_err(|err| format!("failed to clear local Proton sync state: {err}"))?;
+            session_service
+                .sign_out()
+                .map_err(|err| format!("failed to remove Proton session: {err}"))?;
+            Ok::<_, String>(report)
         });
         let view = cx.entity();
         window
             .spawn(cx, async move |cx| {
                 let result = match task.await {
                     Ok(result) => result,
-                    Err(err) => Err(format!("Proton sign-out task failed: {err}")),
+                    Err(err) => Err(format!("Proton sync-disable task failed: {err}")),
                 };
                 let _ = cx.update(|_, cx| {
                     view.update(cx, |view, cx| {
@@ -2612,25 +2647,35 @@ impl RootView {
         cx.notify();
     }
 
-    fn finish_proton_sign_out(&mut self, result: Result<bool, String>, cx: &mut Context<Self>) {
-        self.proton_session = None;
-        self.proton_pending_second_factor = None;
-        self.proton_key_unlock_required = false;
-        self.proton_auth_status = ProtonAuthStatus::SignedOut;
-        self.sync_modal_open = false;
-        let notification = match result {
-            Ok(true) => {
-                "Signed out from Proton, removed the local session, and cleared local sync state."
-                    .to_string()
+    fn finish_proton_sign_out(
+        &mut self,
+        result: Result<ProtonSyncDisableReport, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(report) => {
+                self.proton_session = None;
+                self.proton_pending_second_factor = None;
+                self.proton_key_unlock_required = false;
+                self.proton_auth_status = ProtonAuthStatus::SignedOut;
+                self.sync_modal_open = false;
+                let mut notification = "Sync disabled".to_string();
+                if report.final_sync_attempted && !report.final_sync_completed {
+                    notification.push_str("; final sync did not complete");
+                }
+                if report.final_sync_attempted && !report.remote_sign_out_completed {
+                    notification.push_str("; remote session revoke did not complete");
+                }
+                notification.push('.');
+                self.reload_current_items(notification);
             }
-            Ok(false) => {
-                "Removed the local Proton session and cleared local sync state.".to_string()
+            Err(message) => {
+                self.proton_auth_status = ProtonAuthStatus::Error {
+                    message: message.clone(),
+                };
+                self.refresh_codes(Some(format!("Failed to disable sync: {message}")));
             }
-            Err(message) => format!(
-                "Removed the local Proton session and cleared local sync state. Remote sign-out did not complete: {message}"
-            ),
-        };
-        self.reload_current_items(notification);
+        }
         cx.notify();
     }
 
@@ -2655,6 +2700,7 @@ impl Render for RootView {
                 theme,
                 ProtonSyncPanelProps {
                     status: &self.proton_auth_status,
+                    has_session: self.proton_session.is_some(),
                     sync_in_progress: self.proton_sync_in_progress,
                     key_unlock_required: self.proton_key_unlock_required,
                     username: self.proton_username.clone(),
@@ -2761,6 +2807,7 @@ impl Render for RootView {
                     settings: SettingsPageProps {
                         proton: ProtonSyncPanelProps {
                             status: &self.proton_auth_status,
+                            has_session: self.proton_session.is_some(),
                             sync_in_progress: self.proton_sync_in_progress,
                             key_unlock_required: self.proton_key_unlock_required,
                             username: self.proton_username.clone(),
@@ -2864,6 +2911,7 @@ struct SettingsPageProps<'a> {
 
 struct ProtonSyncPanelProps<'a> {
     status: &'a ProtonAuthStatus,
+    has_session: bool,
     sync_in_progress: bool,
     key_unlock_required: bool,
     username: Entity<TextInput>,
@@ -3502,32 +3550,18 @@ fn sync_settings_row(
         ProtonAuthStatus::Busy { message } => message.clone(),
         ProtonAuthStatus::AwaitingSecondFactor { .. } => "Two-factor code required".to_string(),
         ProtonAuthStatus::Authenticated { username } => format!("Enabled for {username}"),
-        ProtonAuthStatus::Error { .. } => "Enabled, temporarily unavailable".to_string(),
-    };
-    let control = match props.status {
-        ProtonAuthStatus::Authenticated { .. } => div()
-            .flex()
-            .gap_2()
-            .children(
-                (!props.sync_in_progress)
-                    .then(|| secondary_button("Sync now", cx.listener(RootView::sync_proton_now))),
-            )
-            .child(secondary_button(
-                "Sign out",
-                cx.listener(RootView::sign_out_proton),
-            ))
-            .into_any_element(),
-        ProtonAuthStatus::Busy { .. } => div()
-            .text_color(theme.muted_text)
-            .child("Working")
-            .into_any_element(),
-        ProtonAuthStatus::AwaitingSecondFactor { .. } => {
-            primary_button("Continue", cx.listener(RootView::open_sync_modal)).into_any_element()
+        ProtonAuthStatus::Error { .. } if props.has_session => {
+            "Enabled, temporarily unavailable".to_string()
         }
-        ProtonAuthStatus::SignedOut | ProtonAuthStatus::Error { .. } => {
-            primary_button("Sign in", cx.listener(RootView::open_sync_modal)).into_any_element()
-        }
+        ProtonAuthStatus::Error { .. } => "Disabled".to_string(),
     };
+    let control = sync_toggle(
+        theme,
+        proton_sync_toggle_checked(props.status, props.has_session),
+        proton_sync_toggle_loading(props.status, props.sync_in_progress),
+        cx.listener(RootView::toggle_proton_sync),
+    )
+    .into_any_element();
 
     settings_row(theme, "Sync between devices", detail, control)
 }
@@ -3788,7 +3822,7 @@ fn proton_sync_panel(
                                     .justify_end()
                                     .gap_2()
                                     .child(secondary_button(
-                                        "Sign out",
+                                        "Disable sync",
                                         cx.listener(RootView::sign_out_proton),
                                     ))
                                     .child(primary_button(
@@ -3817,7 +3851,7 @@ fn proton_sync_panel(
                                 primary_button("Sync now", cx.listener(RootView::sync_proton_now))
                             }))
                             .child(secondary_button(
-                                "Sign out",
+                                "Disable sync",
                                 cx.listener(RootView::sign_out_proton),
                             )),
                     )
@@ -4823,6 +4857,45 @@ fn ghost_button(
         })
 }
 
+fn sync_toggle(
+    theme: Theme,
+    checked: bool,
+    loading: bool,
+    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let track = if checked { theme.accent } else { theme.border };
+    let knob_x = if checked { px(20.0) } else { px(2.0) };
+
+    div()
+        .id("sync-toggle")
+        .relative()
+        .w(px(42.0))
+        .h(px(24.0))
+        .rounded(px(12.0))
+        .bg(track)
+        .border_1()
+        .border_color(if checked { theme.accent } else { theme.border })
+        .opacity(if loading { 0.62 } else { 1.0 })
+        .cursor_pointer()
+        .child(
+            div()
+                .absolute()
+                .left(knob_x)
+                .top(px(2.0))
+                .w(px(20.0))
+                .h(px(20.0))
+                .rounded(px(10.0))
+                .bg(theme.text),
+        )
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            if !loading {
+                listener(event, window, cx);
+            }
+        })
+}
+
 fn primary_button(
     label: &'static str,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
@@ -4901,8 +4974,9 @@ mod tests {
         TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, dismiss_open_item_menu,
         entry_form_payload_from_values, issuer_initials, item_display_name,
         looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
-        ordered_ids_after_move, requires_proton_key_unlock, settings_row_has_separator,
-        sync_summary_message, token_drag_autoscroll_delta,
+        ordered_ids_after_move, proton_sync_toggle_checked, proton_sync_toggle_loading,
+        requires_proton_key_unlock, settings_row_has_separator, sync_summary_message,
+        token_drag_autoscroll_delta,
     };
     use authenticator_app::SyncSummary;
     use authenticator_domain::{EntryType, OtpAlgorithm};
@@ -4948,6 +5022,48 @@ mod tests {
             .badge_label(),
             "Connected"
         );
+    }
+
+    #[test]
+    fn proton_sync_toggle_matches_original_sync_state_contract() {
+        assert!(!proton_sync_toggle_checked(
+            &ProtonAuthStatus::SignedOut,
+            false
+        ));
+        assert!(proton_sync_toggle_checked(
+            &ProtonAuthStatus::Authenticated {
+                username: "alice@example.test".to_string()
+            },
+            true
+        ));
+        assert!(proton_sync_toggle_checked(
+            &ProtonAuthStatus::Error {
+                message: "temporarily offline".to_string()
+            },
+            true
+        ));
+        assert!(!proton_sync_toggle_checked(
+            &ProtonAuthStatus::Error {
+                message: "sign-in failed".to_string()
+            },
+            false
+        ));
+        assert!(!proton_sync_toggle_loading(
+            &ProtonAuthStatus::Authenticated {
+                username: "alice@example.test".to_string()
+            },
+            false
+        ));
+        assert!(proton_sync_toggle_loading(
+            &ProtonAuthStatus::Busy {
+                message: "Disabling device sync…".to_string()
+            },
+            false
+        ));
+        assert!(proton_sync_toggle_loading(
+            &ProtonAuthStatus::SignedOut,
+            true
+        ));
     }
 
     #[test]

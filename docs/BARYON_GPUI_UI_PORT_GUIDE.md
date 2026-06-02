@@ -221,7 +221,7 @@ Requirements:
 
 - Rows use label/detail on the left and control/action on the right.
 - Proton login form is not permanently embedded in Settings.
-- `Sync between devices` opens a dedicated Device Sync modal when needed.
+- `Sync between devices` uses an original-style right-side toggle: off opens the Device Sync modal, on disables sync.
 - Settings should use the available content area well at 800x600 and scroll inside that area if content is longer.
 - Unimplemented settings must not be faked as persistent.
 
@@ -231,10 +231,11 @@ Baryon intentionally differs from the original implementation path, but should k
 
 Requirements:
 
-- sync opens as a separate `Device sync` modal from Settings;
+- turning the Settings sync toggle on opens a separate `Device sync` modal;
 - native username/password/2FA/key-unlock controls live in that modal;
-- after successful sign-in, close the sync modal and update Settings row state;
+- after successful sign-in, close the sync modal and update the Settings row toggle/detail state;
 - retryable 2FA failures keep the pending login session;
+- disabling sync follows the original logout contract as closely as native Rust allows: best-effort final sync, best-effort remote session revoke, local sync metadata removal, local remote-key/pending-order cleanup, and Secret Service session deletion;
 - no browser, WebView, Tauri SSO fork, manual token entry, or plaintext token fallback.
 
 ## Import/Export

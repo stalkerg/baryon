@@ -368,6 +368,8 @@ where
                 self.repository.upsert_item(&item, &key).await?;
             }
         }
+        self.repository.clear_remote_keys().await?;
+        self.repository.clear_pending_order().await?;
         Ok(())
     }
 
@@ -1159,6 +1161,20 @@ mod tests {
             .upsert_item(&tombstone, &key)
             .await
             .unwrap();
+        service
+            .repository()
+            .put_pending_order(&[synced.id.clone(), tombstone.id.clone()])
+            .await
+            .unwrap();
+        service
+            .repository()
+            .connection()
+            .execute(
+                "INSERT INTO remote_keys (id, user_key_id, encrypted_data) VALUES ('remote-key-id', 'user-key-id', x'010203')",
+                (),
+            )
+            .await
+            .unwrap();
 
         service.disconnect_proton_sync_state().await.unwrap();
 
@@ -1166,6 +1182,14 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, synced.id);
         assert_eq!(items[0].sync_metadata, None);
+        assert!(!service.repository().has_pending_order().await.unwrap());
+        let mut remote_key_rows = service
+            .repository()
+            .connection()
+            .query("SELECT id FROM remote_keys", ())
+            .await
+            .unwrap();
+        assert!(remote_key_rows.next().await.unwrap().is_none());
     }
 
     #[tokio::test]
