@@ -206,6 +206,10 @@ where
         &self.repository
     }
 
+    pub async fn storage_key_source(&self) -> Result<StorageKeySource, AppError> {
+        Ok(self.repository.get_storage_key_ref().await?.source)
+    }
+
     pub async fn put_setting(&self, key: &str, value: &str) -> Result<(), AppError> {
         self.repository.put_setting(key, value).await?;
         Ok(())
@@ -245,6 +249,25 @@ where
         self.storage_key = Some(new_key);
         self.startup_status = StartupStatus::Ready;
         self.failed_unlock_attempts = 0;
+        Ok(())
+    }
+
+    pub async fn disable_password_lock(&mut self) -> Result<(), AppError> {
+        if self.storage_key_source().await? != StorageKeySource::Password {
+            return Ok(());
+        }
+        self.rotate_current_storage_key_to_keyring().await?;
+        self.startup_status = StartupStatus::Ready;
+        self.failed_unlock_attempts = 0;
+        Ok(())
+    }
+
+    pub async fn secure_fallback_storage(&mut self) -> Result<(), AppError> {
+        if self.storage_key_source().await? != StorageKeySource::Fallback {
+            return Ok(());
+        }
+        self.rotate_current_storage_key_to_keyring().await?;
+        self.startup_status = StartupStatus::Ready;
         Ok(())
     }
 
@@ -451,6 +474,22 @@ where
             .await?;
         self.repository
             .put_backup_state(BACKUP_PASSWORD_KEY, &BASE64.encode(encrypted_password))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn disable_automatic_backup(&self) -> Result<(), AppError> {
+        self.repository
+            .delete_backup_state(BACKUP_DIRECTORY_KEY)
+            .await?;
+        self.repository
+            .delete_backup_state(LEGACY_BACKUP_DIRECTORY_KEY)
+            .await?;
+        self.repository
+            .delete_backup_state(BACKUP_PASSWORD_KEY)
+            .await?;
+        self.repository
+            .delete_backup_state(LAST_BACKUP_EPOCH_KEY)
             .await?;
         Ok(())
     }
@@ -883,6 +922,24 @@ where
 
     fn storage_key(&self) -> Result<&StorageKey, AppError> {
         self.storage_key.as_ref().ok_or(AppError::NotUnlocked)
+    }
+
+    async fn rotate_current_storage_key_to_keyring(&mut self) -> Result<(), AppError> {
+        let old_key = self.storage_key()?.clone();
+        let new_key = StorageKey::generate();
+        let key_id = format!("adapter::keyring::{}", Uuid::new_v4());
+        self.secret_store.set_secret(&key_id, new_key.as_bytes())?;
+        let key_ref = StorageKeyRef::new_keyring(key_id.clone());
+        if let Err(err) = self
+            .repository
+            .rotate_storage_key(&old_key, &new_key, &key_ref)
+            .await
+        {
+            let _ = self.secret_store.delete_secret(&key_id);
+            return Err(err.into());
+        }
+        self.storage_key = Some(new_key);
+        Ok(())
     }
 
     fn delete_keyring_secret_if_needed(&self, key_ref: &StorageKeyRef) -> Result<(), AppError> {
@@ -1459,6 +1516,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn password_lock_can_be_disabled_back_to_keyring_storage() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let mut service = LocalAuthenticatorService::open_with_password_kdf(
+            repo,
+            store.clone(),
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+        let item = service.add_item(new_item("alice")).await.unwrap();
+
+        service.enable_password_lock("correct").await.unwrap();
+        service.disable_password_lock().await.unwrap();
+
+        let key_ref = service.repository().get_storage_key_ref().await.unwrap();
+        assert_eq!(key_ref.source, StorageKeySource::Keyring);
+        assert!(
+            store
+                .get_secret(key_ref.adapter_key_id.as_ref().unwrap())
+                .is_ok()
+        );
+        let restored = service.list_items().await.unwrap();
+        assert_eq!(restored[0].id, item.id);
+    }
+
+    #[tokio::test]
+    async fn fallback_storage_can_be_secured_later_with_keyring_storage() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let mut fallback = LocalAuthenticatorService::open(repo.clone(), FailingStore, false)
+            .await
+            .unwrap();
+        fallback.accept_fallback_storage().await.unwrap();
+        let item = fallback.add_item(new_item("alice")).await.unwrap();
+        assert_eq!(
+            fallback.storage_key_source().await.unwrap(),
+            StorageKeySource::Fallback
+        );
+
+        let store = MemorySecretStore::default();
+        let mut secured = LocalAuthenticatorService::open(repo, store.clone(), false)
+            .await
+            .unwrap();
+        secured.secure_fallback_storage().await.unwrap();
+
+        let key_ref = secured.repository().get_storage_key_ref().await.unwrap();
+        assert_eq!(key_ref.source, StorageKeySource::Keyring);
+        assert!(
+            store
+                .get_secret(key_ref.adapter_key_id.as_ref().unwrap())
+                .is_ok()
+        );
+        let restored = secured.list_items().await.unwrap();
+        assert_eq!(restored[0].id, item.id);
+    }
+
+    #[tokio::test]
     async fn too_many_failed_unlock_attempts_reset_local_data() {
         let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
         let store = MemorySecretStore::default();
@@ -1524,7 +1639,21 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!stored_password.contains("backup-password"));
+        service.disable_automatic_backup().await.unwrap();
+        assert_eq!(service.configured_backup_directory().await.unwrap(), None);
+        assert_eq!(
+            service
+                .repository()
+                .get_backup_state(BACKUP_PASSWORD_KEY)
+                .await
+                .unwrap(),
+            None
+        );
 
+        service
+            .configure_automatic_backup(&backup_dir, "backup-password", &home_dir)
+            .await
+            .unwrap();
         for day in 1..=7 {
             let path = backup_dir.join(automatic_backup_file_name(
                 NaiveDate::from_ymd_opt(2026, 6, day).unwrap(),

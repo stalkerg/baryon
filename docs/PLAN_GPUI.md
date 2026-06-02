@@ -58,7 +58,7 @@ Implemented baseline:
 - Remote key handling, entry encryption/decryption, sync operation calculation, create/update/delete/reorder, and local disconnect cleanup.
 - Flatpak development packaging, desktop metadata, AppStream metadata, icons, and local dev desktop-asset installer.
 - GPUI Wayland clipboard patch for mouse-triggered clipboard writes.
-- 111 Rust tests currently cover storage/security/import/sync/UI behavior and dependency guards.
+- 115 Rust tests currently cover storage/security/import/sync/UI behavior and dependency guards.
 
 The next phase should not rebuild the app from scratch. It should close the remaining differences with the original React/Tauri Proton Authenticator app and validate the real Proton sync path.
 
@@ -138,14 +138,17 @@ Baryon exports and backs up data, but the original UX has stricter password conf
 
 Missing or incomplete:
 
+- separate `Change folder` behavior should be manually checked when backups are already enabled.
+
+Implemented in Baryon after this plan refresh:
+
 - export password confirmation field;
 - explicit unsafe action equivalent to `Export data without password`;
 - backup password confirmation field;
 - Settings backup row showing `Last backup: ...` using `lastBackupEpoch`;
 - Settings backup row showing the retention copy: only the last 5 daily backups are kept;
 - backup on/off toggle behavior;
-- disabling automatic backups should clear backup directory, encrypted backup password, and `lastBackupEpoch`;
-- separate `Change folder` behavior when backups are already enabled.
+- disabling automatic backups clears backup directory, encrypted backup password, and `lastBackupEpoch`.
 
 #### 4. App lock settings parity
 
@@ -153,10 +156,6 @@ Baryon's password-lock foundation works, but Settings does not yet match the ori
 
 Missing or incomplete:
 
-- Settings row should show a selector/state for `None` / `Password` rather than only `Set password`;
-- disabling password lock should rotate storage back to keyring/fallback as appropriate and clear password verifier data;
-- changing an existing app-lock password should be an explicit flow;
-- current lock mode should be persisted/displayed like the original `appLock` setting;
 - Linux biometrics are not required for current parity because the original Linux implementation did not actually provide a working biometric backend, but the UI should not pretend biometrics exist unless implemented cleanly.
 
 #### 5. Settings support/footer/logs parity
@@ -175,10 +174,10 @@ Missing or incomplete:
 
 The original Settings screen shows a warning when the storage key is in fallback mode and offers `Secure now`.
 
-Baryon has explicit first-run fallback consent, but still needs:
+Baryon has explicit first-run fallback consent. Implemented after this plan refresh:
 
-- a Settings warning row/banner when currently using fallback storage;
-- a clean `Secure now` flow to rotate from fallback storage to Secret Service/keyring when keyring later becomes available.
+- Settings warning row/banner when currently using fallback storage;
+- clean `Secure now` flow to rotate from fallback storage to Secret Service/keyring when keyring later becomes available.
 
 ### P1 — Important UI/behavior polish
 

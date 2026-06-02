@@ -8,7 +8,7 @@ use authenticator_app::{
     ImportProvider, LocalAuthenticatorService, PendingOrderReplay, SyncSummary,
 };
 use authenticator_domain::{AuthenticatorItem, EntryType, ItemUpdate, NewItem, OtpAlgorithm};
-use authenticator_security::KeyringSecretStore;
+use authenticator_security::{KeyringSecretStore, StorageKeySource};
 use authenticator_storage::LibsqlItemRepository;
 use authenticator_sync::{
     PendingSecondFactorSession, ProtonAPISession, ProtonLoginOutcome, ProtonSessionService,
@@ -33,6 +33,7 @@ actions!(
     [
         NewEntry,
         FocusSearch,
+        OpenSettings,
         OpenImport,
         OpenExport,
         CancelUi,
@@ -45,6 +46,7 @@ fn bind_root_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-n", NewEntry, Some("Root")),
         KeyBinding::new("ctrl-f", FocusSearch, Some("Root")),
+        KeyBinding::new("ctrl-,", OpenSettings, Some("Root")),
         KeyBinding::new("ctrl-i", OpenImport, Some("Root")),
         KeyBinding::new("ctrl-e", OpenExport, Some("Root")),
         KeyBinding::new("escape", CancelUi, Some("Root")),
@@ -403,6 +405,23 @@ fn load_ui_settings(runtime: &Runtime, service: &UiService) -> UiSettings {
         digit_style,
         animate_codes,
     }
+}
+
+fn load_storage_key_source(runtime: &Runtime, service: &UiService) -> Option<StorageKeySource> {
+    service
+        .as_ref()
+        .ok()
+        .filter(|service| service.is_ready())
+        .and_then(|service| runtime.block_on(service.storage_key_source()).ok())
+}
+
+fn load_last_backup_epoch(runtime: &Runtime, service: &UiService) -> Option<i64> {
+    service
+        .as_ref()
+        .ok()
+        .filter(|service| service.is_ready())
+        .and_then(|service| runtime.block_on(service.last_backup_epoch()).ok())
+        .flatten()
 }
 
 struct AddForm {
@@ -817,8 +836,12 @@ struct RootView {
     import_provider: ImportProvider,
     import_password: Entity<TextInput>,
     export_password: Entity<TextInput>,
+    export_password_confirmation: Entity<TextInput>,
     backup_password: Entity<TextInput>,
+    backup_password_confirmation: Entity<TextInput>,
     backup_directory: Option<PathBuf>,
+    last_backup_epoch: Option<i64>,
+    storage_key_source: Option<StorageKeySource>,
     add_form: Option<AddForm>,
     pending_delete: Option<String>,
     pending_reset: bool,
@@ -862,7 +885,11 @@ impl RootView {
             cx.new(|cx| TextInput::new_secure("Confirm new password", cx));
         let import_password = cx.new(|cx| TextInput::new_secure("Import password", cx));
         let export_password = cx.new(|cx| TextInput::new_secure("Optional export password", cx));
+        let export_password_confirmation =
+            cx.new(|cx| TextInput::new_secure("Confirm export password", cx));
         let backup_password = cx.new(|cx| TextInput::new_secure("Backup password", cx));
+        let backup_password_confirmation =
+            cx.new(|cx| TextInput::new_secure("Confirm backup password", cx));
         let backup_directory = service
             .as_ref()
             .ok()
@@ -873,6 +900,8 @@ impl RootView {
                     .ok()
                     .flatten()
             });
+        let last_backup_epoch = load_last_backup_epoch(&runtime, &service);
+        let storage_key_source = load_storage_key_source(&runtime, &service);
         let ui_settings = load_ui_settings(&runtime, &service);
         let initial_theme = Theme::for_mode(ui_settings.theme_mode, system_appearance);
         let initial_input_theme = text_input_theme(initial_theme);
@@ -887,7 +916,9 @@ impl RootView {
             lock_password_confirmation.clone(),
             import_password.clone(),
             export_password.clone(),
+            export_password_confirmation.clone(),
             backup_password.clone(),
+            backup_password_confirmation.clone(),
         ] {
             input.update(cx, |input, cx| input.set_theme(initial_input_theme, cx));
         }
@@ -944,8 +975,12 @@ impl RootView {
             import_provider: ImportProvider::ProtonAuthenticatorJson,
             import_password,
             export_password,
+            export_password_confirmation,
             backup_password,
+            backup_password_confirmation,
             backup_directory,
+            last_backup_epoch,
+            storage_key_source,
             add_form: None,
             pending_delete: None,
             pending_reset: false,
@@ -985,6 +1020,25 @@ impl RootView {
         }
     }
 
+    fn refresh_security_state(&mut self) {
+        self.storage_key_source = load_storage_key_source(&self.runtime, &self.service);
+    }
+
+    fn refresh_backup_state(&mut self) {
+        self.backup_directory = self
+            .service
+            .as_ref()
+            .ok()
+            .filter(|service| service.is_ready())
+            .and_then(|service| {
+                self.runtime
+                    .block_on(service.configured_backup_directory())
+                    .ok()
+                    .flatten()
+            });
+        self.last_backup_epoch = load_last_backup_epoch(&self.runtime, &self.service);
+    }
+
     fn all_text_fields(&self) -> Vec<Entity<TextInput>> {
         let mut fields = vec![
             self.search_input.clone(),
@@ -997,7 +1051,9 @@ impl RootView {
             self.lock_password_confirmation.clone(),
             self.import_password.clone(),
             self.export_password.clone(),
+            self.export_password_confirmation.clone(),
             self.backup_password.clone(),
+            self.backup_password_confirmation.clone(),
         ];
         if let Some(form) = self.add_form.as_ref() {
             fields.extend([
@@ -1264,6 +1320,10 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.export_modal_open = false;
+        self.export_password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.export_password_confirmation
+            .update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
     }
 
@@ -1278,6 +1338,19 @@ impl RootView {
         cx.notify();
     }
 
+    fn toggle_automatic_backup(
+        &mut self,
+        event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.backup_directory.is_some() {
+            self.disable_automatic_backup(event, window, cx);
+        } else {
+            self.open_backup_modal(event, window, cx);
+        }
+    }
+
     fn close_backup_modal(
         &mut self,
         _event: &gpui::ClickEvent,
@@ -1285,6 +1358,10 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.backup_modal_open = false;
+        self.backup_password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.backup_password_confirmation
+            .update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
     }
 
@@ -1306,6 +1383,10 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.lock_modal_open = false;
+        self.lock_password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.lock_password_confirmation
+            .update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
     }
 
@@ -1402,10 +1483,16 @@ impl RootView {
             ];
         }
         if self.backup_modal_open {
-            return vec![self.backup_password.clone()];
+            return vec![
+                self.backup_password.clone(),
+                self.backup_password_confirmation.clone(),
+            ];
         }
         if self.export_modal_open {
-            return vec![self.export_password.clone()];
+            return vec![
+                self.export_password.clone(),
+                self.export_password_confirmation.clone(),
+            ];
         }
         if self.import_modal_open {
             return vec![self.import_password.clone()];
@@ -1444,6 +1531,19 @@ impl RootView {
     ) {
         if matches!(self.state.status, AppStatus::Ready) {
             self.import_modal_open = true;
+            cx.notify();
+        }
+    }
+
+    fn shortcut_open_settings(
+        &mut self,
+        _event: &OpenSettings,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.state.status, AppStatus::Ready) {
+            self.ready_tab = ReadyTab::Settings;
+            self.item_menu_open = None;
             cx.notify();
         }
     }
@@ -2107,6 +2207,8 @@ impl RootView {
             Ok((Ok(()), _, _, _)) => {
                 self.unlock_password
                     .update(cx, |input, cx| input.set_text("", cx));
+                self.refresh_security_state();
+                self.refresh_backup_state();
                 self.reload_current_items("Storage unlocked".to_string());
             }
             Ok((Err(authenticator_app::AppError::TooManyFailedUnlockAttempts), _, _, _)) => {
@@ -2168,12 +2270,68 @@ impl RootView {
                 self.lock_password_confirmation
                     .update(cx, |input, cx| input.set_text("", cx));
                 self.lock_modal_open = false;
+                self.refresh_security_state();
                 self.state.notification = Some(
-                    "Password lock enabled. Storage was re-encrypted with the password-derived key."
+                    "Password lock updated. Storage was re-encrypted with the password-derived key."
                         .to_string(),
                 );
             }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string())),
+        }
+        cx.notify();
+    }
+
+    fn disable_password_lock(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.storage_key_source != Some(StorageKeySource::Password) {
+            cx.notify();
+            return;
+        }
+        match self.service.as_mut() {
+            Ok(service) if service.is_ready() => {
+                match self.runtime.block_on(service.disable_password_lock()) {
+                    Ok(()) => {
+                        self.refresh_security_state();
+                        self.state.notification =
+                            Some("App lock disabled; storage now uses Secret Service.".to_string());
+                    }
+                    Err(err) => {
+                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
+                    }
+                }
+            }
+            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+        }
+        cx.notify();
+    }
+
+    fn secure_fallback_storage(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.service.as_mut() {
+            Ok(service) if service.is_ready() => {
+                match self.runtime.block_on(service.secure_fallback_storage()) {
+                    Ok(()) => {
+                        self.refresh_security_state();
+                        self.state.notification =
+                            Some("Storage key moved to Secret Service.".to_string());
+                    }
+                    Err(err) => {
+                        self.state.notification =
+                            Some(format!("Could not secure storage key: {err}"));
+                    }
+                }
+            }
+            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
         cx.notify();
     }
@@ -2283,6 +2441,33 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let password = self.export_password.read(cx).text();
+        let confirmation = self.export_password_confirmation.read(cx).text();
+        if password.is_empty() {
+            self.state.notification =
+                Some("Enter an export password or choose export without password".to_string());
+            cx.notify();
+            return;
+        }
+        if password != confirmation {
+            self.state.notification =
+                Some("Export password confirmation does not match".to_string());
+            cx.notify();
+            return;
+        }
+        self.open_export_dialog(window, cx);
+    }
+
+    fn choose_export_without_password(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.export_password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.export_password_confirmation
+            .update(cx, |input, cx| input.set_text("", cx));
         self.open_export_dialog(window, cx);
     }
 
@@ -2330,6 +2515,8 @@ impl RootView {
                         Ok(()) => {
                             self.export_modal_open = false;
                             self.export_password
+                                .update(cx, |input, cx| input.set_text("", cx));
+                            self.export_password_confirmation
                                 .update(cx, |input, cx| input.set_text("", cx));
                             self.state.notification =
                                 Some(format!("Exported entries to {}", display_file_name(&path)));
@@ -2407,9 +2594,16 @@ impl RootView {
             return;
         };
         let password = self.backup_password.read(cx).text();
+        let confirmation = self.backup_password_confirmation.read(cx).text();
         if password.is_empty() {
             self.state.notification =
                 Some("Enter a backup password before enabling automatic backups".to_string());
+            cx.notify();
+            return;
+        }
+        if password != confirmation {
+            self.state.notification =
+                Some("Backup password confirmation does not match".to_string());
             cx.notify();
             return;
         }
@@ -2430,16 +2624,44 @@ impl RootView {
                 {
                     Ok(()) => {
                         self.backup_modal_open = false;
-                        self.backup_directory = self
-                            .runtime
-                            .block_on(service.configured_backup_directory())
-                            .ok()
-                            .flatten();
+                        self.refresh_backup_state();
                         self.backup_password
+                            .update(cx, |input, cx| input.set_text("", cx));
+                        self.backup_password_confirmation
                             .update(cx, |input, cx| input.set_text("", cx));
                         self.state.notification = Some(self.backup_notification(
                             "Automatic encrypted backup configured".to_string(),
                         ));
+                    }
+                    Err(err) => {
+                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
+                    }
+                }
+            }
+            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+        }
+        cx.notify();
+    }
+
+    fn disable_automatic_backup(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.service.as_ref() {
+            Ok(service) if service.is_ready() => {
+                match self.runtime.block_on(service.disable_automatic_backup()) {
+                    Ok(()) => {
+                        self.refresh_backup_state();
+                        self.backup_modal_open = false;
+                        self.backup_password
+                            .update(cx, |input, cx| input.set_text("", cx));
+                        self.backup_password_confirmation
+                            .update(cx, |input, cx| input.set_text("", cx));
+                        self.state.notification =
+                            Some("Automatic encrypted backup disabled".to_string());
                     }
                     Err(err) => {
                         self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
@@ -2462,6 +2684,7 @@ impl RootView {
             Ok(service) if service.is_ready() => {
                 match self.runtime.block_on(service.run_configured_backup()) {
                     Ok(Some(summary)) => {
+                        self.refresh_backup_state();
                         self.state.notification = Some(format!(
                             "Encrypted backup written to {}. Pruned {} old backups.",
                             display_file_name(&summary.path),
@@ -3020,13 +3243,20 @@ impl Render for RootView {
             )
             .into_any_element()
         });
-        let export_modal = self
-            .export_modal_open
-            .then(|| export_modal(theme, self.export_password.clone(), cx).into_any_element());
+        let export_modal = self.export_modal_open.then(|| {
+            export_modal(
+                theme,
+                self.export_password.clone(),
+                self.export_password_confirmation.clone(),
+                cx,
+            )
+            .into_any_element()
+        });
         let backup_modal = self.backup_modal_open.then(|| {
             backup_modal(
                 theme,
                 self.backup_password.clone(),
+                self.backup_password_confirmation.clone(),
                 self.backup_directory.clone(),
                 cx,
             )
@@ -3121,6 +3351,8 @@ impl Render for RootView {
                         },
                         import_provider: self.import_provider,
                         backup_directory: self.backup_directory.clone(),
+                        last_backup_epoch: self.last_backup_epoch,
+                        storage_key_source: self.storage_key_source,
                         theme_mode: self.theme_mode,
                         hide_codes: self.hide_codes,
                         digit_style: self.digit_style,
@@ -3171,6 +3403,7 @@ impl Render for RootView {
             .key_context("Root")
             .on_action(cx.listener(Self::shortcut_new_entry))
             .on_action(cx.listener(Self::shortcut_focus_search))
+            .on_action(cx.listener(Self::shortcut_open_settings))
             .on_action(cx.listener(Self::shortcut_open_import))
             .on_action(cx.listener(Self::shortcut_open_export))
             .on_action(cx.listener(Self::shortcut_cancel))
@@ -3212,6 +3445,8 @@ struct SettingsPageProps<'a> {
     proton: ProtonSyncPanelProps<'a>,
     import_provider: ImportProvider,
     backup_directory: Option<PathBuf>,
+    last_backup_epoch: Option<i64>,
+    storage_key_source: Option<StorageKeySource>,
     theme_mode: ThemeMode,
     hide_codes: bool,
     digit_style: DigitStyle,
@@ -3569,18 +3804,23 @@ fn settings_page(
         .as_ref()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "No backup folder selected".to_string());
-    let backup_detail = props
-        .backup_directory
-        .as_ref()
-        .map(|path| format!("Enabled: {}", path.display()))
-        .unwrap_or_else(|| "Not configured".to_string());
+    let backup_detail = backup_settings_detail(
+        props.backup_directory.as_ref(),
+        props.last_backup_epoch,
+        unix_now() as i64,
+    );
     let mut backup_rows = vec![
         settings_row(
             theme,
             "Automatic backups",
             backup_detail,
-            secondary_button("Configure", cx.listener(RootView::open_backup_modal))
-                .into_any_element(),
+            sync_toggle(
+                theme,
+                props.backup_directory.is_some(),
+                false,
+                cx.listener(RootView::toggle_automatic_backup),
+            )
+            .into_any_element(),
         )
         .into_any_element(),
     ];
@@ -3613,6 +3853,10 @@ fn settings_page(
                 .flex_col()
                 .gap_3()
                 .child(div().text_xl().child("Settings"))
+                .children(
+                    (props.storage_key_source == Some(StorageKeySource::Fallback))
+                        .then(|| fallback_storage_warning(theme, cx).into_any_element()),
+                )
                 .child(settings_section(
                     theme,
                     "Security",
@@ -3621,12 +3865,9 @@ fn settings_page(
                         settings_row(
                             theme,
                             "App lock",
-                            "Protect local encrypted storage with a password.".to_string(),
-                            secondary_button(
-                                "Set password",
-                                cx.listener(RootView::open_lock_modal),
-                            )
-                            .into_any_element(),
+                            app_lock_detail(props.storage_key_source),
+                            app_lock_selector(theme, props.storage_key_source, cx)
+                                .into_any_element(),
                         )
                         .into_any_element(),
                         settings_row(
@@ -3839,6 +4080,7 @@ fn lock_modal(
 fn backup_modal(
     theme: Theme,
     backup_password: Entity<TextInput>,
+    backup_password_confirmation: Entity<TextInput>,
     backup_directory: Option<PathBuf>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -3850,7 +4092,14 @@ fn backup_modal(
             theme,
             px(520.0),
             "Automatic backups",
-            backup_panel(theme, backup_password, backup_directory, cx).into_any_element(),
+            backup_panel(
+                theme,
+                backup_password,
+                backup_password_confirmation,
+                backup_directory,
+                cx,
+            )
+            .into_any_element(),
             cx.listener(RootView::close_backup_modal),
         ),
     )
@@ -3879,6 +4128,7 @@ fn import_modal(
 fn export_modal(
     theme: Theme,
     export_password: Entity<TextInput>,
+    export_password_confirmation: Entity<TextInput>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     modal_overlay(
@@ -3889,7 +4139,8 @@ fn export_modal(
             theme,
             px(460.0),
             "Set export password",
-            export_panel(theme, export_password, cx).into_any_element(),
+            export_panel(theme, export_password, export_password_confirmation, cx)
+                .into_any_element(),
             cx.listener(RootView::close_export_modal),
         ),
     )
@@ -3919,6 +4170,110 @@ fn sync_settings_row(
     .into_any_element();
 
     settings_row(theme, "Sync between devices", detail, control)
+}
+
+fn fallback_storage_warning(theme: Theme, cx: &mut Context<RootView>) -> impl IntoElement {
+    div()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.danger)
+        .bg(theme.background)
+        .p(px(12.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child("Storage key is kept locally")
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(theme.muted_text)
+                        .child("Local data is encrypted, but Secret Service is safer for storing the encryption key."),
+                ),
+        )
+        .child(secondary_button(
+            "Secure now",
+            cx.listener(RootView::secure_fallback_storage),
+        ))
+}
+
+fn app_lock_detail(source: Option<StorageKeySource>) -> String {
+    match source {
+        Some(StorageKeySource::Password) => {
+            "Current: Password. Local storage requires this password on startup.".to_string()
+        }
+        Some(StorageKeySource::Fallback) => {
+            "Current: None. Storage uses local fallback key storage.".to_string()
+        }
+        Some(StorageKeySource::Keyring) => {
+            "Current: None. Storage key is kept in Secret Service.".to_string()
+        }
+        None => "Current state is unavailable.".to_string(),
+    }
+}
+
+fn app_lock_selector(
+    theme: Theme,
+    source: Option<StorageKeySource>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let password_enabled = source == Some(StorageKeySource::Password);
+
+    div()
+        .flex()
+        .gap_1()
+        .child(choice_button(
+            theme,
+            "None",
+            !password_enabled,
+            cx.listener(RootView::disable_password_lock),
+        ))
+        .child(choice_button(
+            theme,
+            if password_enabled {
+                "Change password"
+            } else {
+                "Password"
+            },
+            password_enabled,
+            cx.listener(RootView::open_lock_modal),
+        ))
+}
+
+fn backup_settings_detail(
+    directory: Option<&PathBuf>,
+    last_backup_epoch: Option<i64>,
+    now_epoch: i64,
+) -> String {
+    let retention = "Only the last 5 daily backups are kept.";
+    match directory {
+        Some(path) => match last_backup_epoch {
+            Some(epoch) => format!(
+                "Enabled: {}. {} {}",
+                path.display(),
+                last_backup_relative_label(epoch, now_epoch),
+                retention
+            ),
+            None => format!("Enabled: {}. {retention}", path.display()),
+        },
+        None => format!("Not configured. {retention}"),
+    }
+}
+
+fn last_backup_relative_label(epoch: i64, now_epoch: i64) -> String {
+    let elapsed = now_epoch.saturating_sub(epoch);
+    let days = elapsed / 86_400;
+    match days {
+        0 => "Last backup: today.".to_string(),
+        1 => "Last backup: yesterday.".to_string(),
+        days => format!("Last backup: {days} days ago."),
+    }
 }
 
 fn add_form_modal(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {
@@ -4395,6 +4750,7 @@ fn import_panel(
 fn export_panel(
     theme: Theme,
     export_password: Entity<TextInput>,
+    export_password_confirmation: Entity<TextInput>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -4405,12 +4761,17 @@ fn export_panel(
         .child(
             div()
                 .text_color(theme.muted_text)
-                .child("Exports use the Proton Authenticator JSON format. Leave the password empty to export without password protection."),
+                .child("Exports use the Proton Authenticator JSON format. Use a password for an encrypted export, or explicitly export without one."),
         )
         .child(labeled_input(
             theme,
-            "Optional export password",
+            "Export password",
             export_password,
+        ))
+        .child(labeled_input(
+            theme,
+            "Confirm export password",
+            export_password_confirmation,
         ))
         .child(
             div()
@@ -4421,8 +4782,12 @@ fn export_panel(
                     "Cancel",
                     cx.listener(RootView::close_export_modal),
                 ))
+                .child(danger_button(
+                    "Export without password",
+                    cx.listener(RootView::choose_export_without_password),
+                ))
                 .child(primary_button(
-                    "Export",
+                    "Use this password",
                     cx.listener(RootView::choose_export_path),
                 )),
         )
@@ -4431,6 +4796,7 @@ fn export_panel(
 fn backup_panel(
     theme: Theme,
     backup_password: Entity<TextInput>,
+    backup_password_confirmation: Entity<TextInput>,
     backup_directory: Option<PathBuf>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -4438,6 +4804,11 @@ fn backup_panel(
         .as_ref()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "No backup directory selected".to_string());
+    let primary_label = if backup_directory.is_some() {
+        "Update backups"
+    } else {
+        "Enable automatic backups"
+    };
 
     div()
         .p(px(18.0))
@@ -4455,6 +4826,11 @@ fn backup_panel(
             .into_any_element(),
         ))
         .child(labeled_input(theme, "Backup password", backup_password))
+        .child(labeled_input(
+            theme,
+            "Confirm backup password",
+            backup_password_confirmation,
+        ))
         .child(
             div()
                 .flex()
@@ -4463,8 +4839,14 @@ fn backup_panel(
                 .children(backup_directory.is_some().then(|| {
                     secondary_button("Back up now", cx.listener(RootView::run_backup_now))
                 }))
+                .children(backup_directory.is_some().then(|| {
+                    danger_button(
+                        "Disable backups",
+                        cx.listener(RootView::disable_automatic_backup),
+                    )
+                }))
                 .child(primary_button(
-                    "Enable automatic backups",
+                    primary_label,
                     cx.listener(RootView::configure_automatic_backup),
                 )),
         )
@@ -5558,11 +5940,12 @@ mod tests {
         NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, ProtonAuthStatus, READY_SIDEBAR_WIDTH,
         ReadyTab, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP,
         TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
-        about_baryon_unofficial_note, about_baryon_version_label, bool_from_setting,
-        bool_setting_value, countdown_label, dismiss_open_item_menu,
-        entry_form_payload_from_values, interpolate_rgba, issuer_fallback_background,
-        issuer_fallback_border, issuer_fallback_gradient_color, issuer_fallback_warm_bottom,
-        issuer_icon_url, issuer_initials, item_display_name, item_sync_indicator_enabled,
+        about_baryon_unofficial_note, about_baryon_version_label, app_lock_detail,
+        backup_settings_detail, bool_from_setting, bool_setting_value, countdown_label,
+        dismiss_open_item_menu, entry_form_payload_from_values, interpolate_rgba,
+        issuer_fallback_background, issuer_fallback_border, issuer_fallback_gradient_color,
+        issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
+        item_sync_indicator_enabled, last_backup_relative_label,
         looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
         ordered_ids_after_move, proton_sync_toggle_checked, proton_sync_toggle_loading,
         requires_proton_key_unlock, settings_row_has_separator, sync_summary_message,
@@ -5570,7 +5953,9 @@ mod tests {
     };
     use authenticator_app::SyncSummary;
     use authenticator_domain::{EntryType, OtpAlgorithm};
+    use authenticator_security::StorageKeySource;
     use gpui::{Bounds, point, px, rgb, rgba};
+    use std::path::PathBuf;
 
     #[test]
     fn issuer_initials_match_original_otp_logo_fallback() {
@@ -5679,6 +6064,27 @@ mod tests {
     fn countdown_label_displays_remaining_seconds() {
         assert_eq!(countdown_label(30), "30");
         assert_eq!(countdown_label(7), "7");
+    }
+
+    #[test]
+    fn app_lock_detail_reports_current_storage_mode() {
+        assert!(app_lock_detail(Some(StorageKeySource::Password)).contains("Password"));
+        assert!(app_lock_detail(Some(StorageKeySource::Keyring)).contains("Secret Service"));
+        assert!(app_lock_detail(Some(StorageKeySource::Fallback)).contains("fallback"));
+    }
+
+    #[test]
+    fn backup_settings_detail_reports_last_backup_and_retention() {
+        let path = PathBuf::from("/home/alice/backups");
+        let detail = backup_settings_detail(Some(&path), Some(1_000_000), 1_000_000 + 86_400);
+
+        assert!(detail.contains("/home/alice/backups"));
+        assert!(detail.contains("Last backup: yesterday."));
+        assert!(detail.contains("Only the last 5 daily backups are kept."));
+        assert_eq!(
+            last_backup_relative_label(1_000_000, 1_000_000),
+            "Last backup: today."
+        );
     }
 
     #[test]
