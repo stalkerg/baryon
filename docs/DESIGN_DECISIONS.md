@@ -80,9 +80,12 @@ The original React/Tauri app did not store custom per-token icons. Its `OtpLogo`
 Baryon resolves token-card logos through the Rust `TOTPIssuerMapper` catalog reused from `proton-authenticator`. Catalog matches render the catalog-provided remote `icon_url` through GPUI's native image element and Baryon's GPUI HTTP client.
 
 Missing or failed icons fall back to the original single ASCII issuer initial, or `-`.
+Baryon renders that fallback glyph with a small native SVG text gradient using the existing
+theme text/accent colors, while keeping the logo background solid.
 
 ### Consequences
 
 - These are issuer-based service logos, not user-custom per-token icons.
 - The logo request is limited to the fixed catalog URL for the matched issuer and does not include token secrets or account names.
+- The fallback gradient is limited to the glyph itself; it does not reintroduce per-card gradients or decorative card effects.
 - This keeps the GPUI port aligned with the original app without introducing a browser, WebView, Tauri, React, or JS image path.

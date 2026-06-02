@@ -16,9 +16,9 @@ use authenticator_sync::{
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
     AnyElement, App, Application, AsyncApp, Bounds, ClipboardItem, Context, Entity, Focusable,
-    IntoElement, KeyBinding, MouseButton, ObjectFit, PathBuilder, PathPromptOptions, ScrollHandle,
-    SharedString, Subscription, Timer, WeakEntity, Window, WindowBounds, WindowOptions, actions,
-    canvas, div, img, point, prelude::*, px, rgb, rgba, size,
+    Image, ImageFormat, IntoElement, KeyBinding, MouseButton, ObjectFit, PathBuilder,
+    PathPromptOptions, ScrollHandle, SharedString, Subscription, Timer, WeakEntity, Window,
+    WindowBounds, WindowOptions, actions, canvas, div, img, point, prelude::*, px, rgb, rgba, size,
 };
 use proton_authenticator::TOTPIssuerMapper;
 use std::fs;
@@ -4572,17 +4572,51 @@ fn otp_logo(theme: Theme, issuer: &str, syncing: bool) -> impl IntoElement {
 }
 
 fn issuer_fallback_logo(theme: Theme, fallback: String) -> AnyElement {
-    div()
+    img(issuer_fallback_gradient_image(theme, &fallback))
         .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(24.0))
-        .line_height(px(28.0))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme.accent)
-        .child(fallback)
+        .object_fit(ObjectFit::Contain)
         .into_any_element()
+}
+
+fn issuer_fallback_gradient_image(theme: Theme, fallback: &str) -> Arc<Image> {
+    let start = svg_color(theme.text);
+    let end = svg_color(theme.accent);
+    let text = escape_svg_text(fallback);
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <defs>
+    <linearGradient id="issuerTextGradient" x1="7" y1="6" x2="29" y2="31" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="{start}"/>
+      <stop offset="1" stop-color="{end}"/>
+    </linearGradient>
+  </defs>
+  <text x="18" y="25.5" text-anchor="middle" font-family="sans-serif" font-size="24" font-weight="600" fill="url(#issuerTextGradient)">{text}</text>
+</svg>"##
+    );
+    Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
+}
+
+fn svg_color(color: gpui::Hsla) -> String {
+    let color = color.to_rgb();
+    let red = (color.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let green = (color.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let blue = (color.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{red:02x}{green:02x}{blue:02x}")
+}
+
+fn escape_svg_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
 }
 
 fn sync_logo_indicator(theme: Theme) -> AnyElement {
@@ -5049,15 +5083,16 @@ mod tests {
         ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS,
         TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING,
         TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, dismiss_open_item_menu,
-        entry_form_payload_from_values, issuer_icon_url, issuer_initials, item_display_name,
-        item_sync_indicator_enabled, looks_like_supported_authenticator_uri, next_focus_index,
-        ordered_ids_after_drag_drop, ordered_ids_after_move, proton_sync_toggle_checked,
-        proton_sync_toggle_loading, requires_proton_key_unlock, settings_row_has_separator,
-        sync_summary_message, token_drag_autoscroll_delta,
+        entry_form_payload_from_values, escape_svg_text, issuer_fallback_gradient_image,
+        issuer_icon_url, issuer_initials, item_display_name, item_sync_indicator_enabled,
+        looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
+        ordered_ids_after_move, proton_sync_toggle_checked, proton_sync_toggle_loading,
+        requires_proton_key_unlock, settings_row_has_separator, svg_color, sync_summary_message,
+        token_drag_autoscroll_delta,
     };
     use authenticator_app::SyncSummary;
     use authenticator_domain::{EntryType, OtpAlgorithm};
-    use gpui::{Bounds, point, px};
+    use gpui::{Bounds, ImageFormat, point, px};
 
     #[test]
     fn issuer_initials_match_original_otp_logo_fallback() {
@@ -5076,6 +5111,25 @@ mod tests {
         );
         assert!(issuer_icon_url("non existing domain").is_none());
         assert!(issuer_icon_url(" ").is_none());
+    }
+
+    #[test]
+    fn issuer_fallback_image_uses_gradient_text_svg() {
+        let theme = crate::theme::Theme::dark();
+        let image = issuer_fallback_gradient_image(theme, "P");
+        let svg = String::from_utf8(image.bytes.clone()).expect("fallback SVG must be UTF-8");
+
+        assert_eq!(image.format, ImageFormat::Svg);
+        assert!(svg.contains("<linearGradient id=\"issuerTextGradient\""));
+        assert!(svg.contains("fill=\"url(#issuerTextGradient)\""));
+        assert!(svg.contains(&format!("stop-color=\"{}\"", svg_color(theme.text))));
+        assert!(svg.contains(&format!("stop-color=\"{}\"", svg_color(theme.accent))));
+        assert!(svg.contains(">P</text>"));
+    }
+
+    #[test]
+    fn issuer_fallback_svg_text_is_escaped() {
+        assert_eq!(escape_svg_text("A&<>\"'"), "A&amp;&lt;&gt;&quot;&apos;");
     }
 
     #[test]
