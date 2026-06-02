@@ -15,8 +15,8 @@ use authenticator_sync::{
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
     AnyElement, App, Application, Bounds, ClipboardItem, Context, Entity, Focusable, IntoElement,
-    KeyBinding, MouseButton, PathPromptOptions, SharedString, Subscription, Timer, Window,
-    WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, rgba, size,
+    KeyBinding, MouseButton, PathPromptOptions, ScrollHandle, SharedString, Subscription, Timer,
+    Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, rgba, size,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -289,6 +289,7 @@ struct RootView {
     theme: Theme,
     search_input: Entity<TextInput>,
     _search_subscription: Subscription,
+    settings_scroll_handle: ScrollHandle,
     proton_username: Entity<TextInput>,
     proton_password: Entity<TextInput>,
     proton_second_factor_code: Entity<TextInput>,
@@ -386,6 +387,7 @@ impl RootView {
             theme: Theme::dark(),
             search_input,
             _search_subscription: search_subscription,
+            settings_scroll_handle: ScrollHandle::new(),
             proton_username,
             proton_password,
             proton_second_factor_code,
@@ -2071,6 +2073,7 @@ impl Render for RootView {
                     backup_directory: self.backup_directory.clone(),
                     hide_codes: self.hide_codes,
                     digit_style: self.digit_style,
+                    scroll_handle: self.settings_scroll_handle.clone(),
                 },
                 cx,
             )
@@ -2248,6 +2251,7 @@ struct SettingsModalProps<'a> {
     backup_directory: Option<PathBuf>,
     hide_codes: bool,
     digit_style: DigitStyle,
+    scroll_handle: ScrollHandle,
 }
 
 struct ProtonSyncPanelProps<'a> {
@@ -2497,15 +2501,16 @@ fn settings_modal(
         .map(|path| format!("Enabled: {}", path.display()))
         .unwrap_or_else(|| "Not configured".to_string());
 
-    let body = div()
+    let scroll_content = div()
         .id("settings-body")
-        .h(px(360.0))
+        .size_full()
         .overflow_y_scroll()
         .scrollbar_width(px(8.0))
+        .track_scroll(&props.scroll_handle)
         .flex()
         .flex_col()
-        .gap_3()
-        .p(px(18.0))
+        .gap_2()
+        .p(px(14.0))
         .child(settings_section(
             theme,
             "Security",
@@ -2621,7 +2626,13 @@ fn settings_modal(
                 .text_color(theme.muted_text)
                 .child(format!("Baryon v{}", env!("CARGO_PKG_VERSION")))
                 .child("Unofficial native authenticator client"),
-        )
+        );
+
+    let body = div()
+        .relative()
+        .h(px(340.0))
+        .child(scroll_content)
+        .child(settings_scrollbar(theme, &props.scroll_handle).into_any_element())
         .into_any_element();
 
     modal_overlay(
@@ -2653,6 +2664,39 @@ fn sync_auth_modal(
             cx.listener(RootView::close_sync_modal),
         ),
     )
+}
+
+fn settings_scrollbar(theme: Theme, handle: &ScrollHandle) -> impl IntoElement {
+    let max_y = handle.max_offset().height;
+    let viewport_h = handle.bounds().size.height;
+    if max_y <= px(1.0) || viewport_h <= px(1.0) {
+        return div().hidden();
+    }
+
+    let track_h = viewport_h;
+    let content_h = viewport_h + max_y;
+    let thumb_ratio = (viewport_h / content_h).clamp(0.18, 1.0);
+    let thumb_h = track_h * thumb_ratio;
+    let scrolled = gpui::Pixels::ZERO - handle.offset().y;
+    let offset_ratio = (scrolled / max_y).clamp(0.0, 1.0);
+    let top = (track_h - thumb_h) * offset_ratio;
+
+    div()
+        .absolute()
+        .right(px(6.0))
+        .top_0()
+        .bottom_0()
+        .w(px(4.0))
+        .child(
+            div()
+                .absolute()
+                .top(top)
+                .right_0()
+                .w(px(4.0))
+                .h(thumb_h)
+                .rounded_md()
+                .bg(theme.border),
+        )
 }
 
 fn lock_modal(

@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 ## Current Stage
 
 - Stage: Phase 7 — GPUI UI parity with the original Tauri Authenticator app
-- Status: in progress — second GPUI UI parity pass is implemented and validated; next manual launch should compare the native ready screen, modal settings flow, and scroll behavior against the original Tauri app
+- Status: in progress — screenshot-driven Settings scroll polish is implemented and validated; next manual launch should verify the Settings modal no longer looks clipped and exposes a clear scroll affordance when its content overflows
 - Last updated: 2026-06-02
 
 ## Governing Constraints
@@ -258,6 +258,15 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`.
 - Validated the second GPUI UI/UX parity pass with:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`;
+  - `flatpak-builder --force-clean build-dir packaging/flatpak/dev.stalkerg.Baryon.yml`.
+- Implemented screenshot-driven Settings scroll polish after the 2026-06-02 12:11/12:12 screenshots:
+  - Settings content now uses a tracked GPUI `ScrollHandle` instead of invisible overflow-only scrolling;
+  - the Settings modal draws a thin native scroll indicator derived from current offset, viewport height, and max scroll offset;
+  - Settings content padding and gaps are more compact so the modal behaves like a scrollable settings list instead of a clipped large form.
+- Validated the screenshot-driven Settings scroll polish with:
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`;
