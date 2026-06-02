@@ -3311,60 +3311,81 @@ fn proton_sync_panel(
                     )),
             )
             .into_any_element(),
-        ProtonAuthStatus::Authenticated { username: account } => div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(div().text_color(theme.muted_text).child(format!(
+        ProtonAuthStatus::Authenticated { username: account } => {
+            let signed_in_message = format!(
                 "Signed in as {account}. Session credentials are stored in Secret Service."
-            )))
-            .children(props.key_unlock_required.then(|| {
+            );
+            if props.key_unlock_required {
                 div()
-                    .rounded_md()
-                    .bg(theme.panel)
-                    .border_1()
-                    .border_color(theme.accent)
-                    .p(px(12.0))
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .child(div().text_color(theme.muted_text).child(
-                        "Baryon needs your Proton password to unlock account keys for sync. The password is used in memory and is not stored.",
-                    ))
+                    .gap_3()
+                    .child(div().text_color(theme.muted_text).child(signed_in_message))
+                    .child(
+                        div()
+                            .rounded_md()
+                            .bg(theme.panel)
+                            .border_1()
+                            .border_color(theme.accent)
+                            .p(px(12.0))
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(div().text_color(theme.muted_text).child(
+                                "Baryon needs your Proton password to unlock account keys for sync. The password is used in memory and is not stored.",
+                            ))
+                            .child(labeled_input(
+                                theme,
+                                "Proton password / mailbox password",
+                                props.key_password.clone(),
+                            ))
+                            .children(
+                                props
+                                    .sync_in_progress
+                                    .then(|| div().text_color(theme.muted_text).child("Sync is running…")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(secondary_button(
+                                        "Sign out",
+                                        cx.listener(RootView::sign_out_proton),
+                                    ))
+                                    .child(primary_button(
+                                        "Unlock keys",
+                                        cx.listener(RootView::unlock_proton_keys),
+                                    )),
+                            ),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(div().text_color(theme.muted_text).child(signed_in_message))
+                    .children(
+                        props
+                            .sync_in_progress
+                            .then(|| div().text_color(theme.muted_text).child("Sync is running…")),
+                    )
                     .child(
                         div()
                             .flex()
                             .gap_2()
-                            .items_center()
-                            .child(div().flex_1().child(labeled_input(
-                                theme,
-                                "Proton password / mailbox password",
-                                props.key_password.clone(),
-                            )))
-                            .child(primary_button(
-                                "Unlock keys",
-                                cx.listener(RootView::unlock_proton_keys),
+                            .children((!props.sync_in_progress).then(|| {
+                                primary_button("Sync now", cx.listener(RootView::sync_proton_now))
+                            }))
+                            .child(secondary_button(
+                                "Sign out",
+                                cx.listener(RootView::sign_out_proton),
                             )),
                     )
-            }))
-            .children(
-                props
-                    .sync_in_progress
-                    .then(|| div().text_color(theme.muted_text).child("Sync is running…")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .children((!props.sync_in_progress).then(|| {
-                        primary_button("Sync now", cx.listener(RootView::sync_proton_now))
-                    }))
-                    .child(secondary_button(
-                        "Sign out",
-                        cx.listener(RootView::sign_out_proton),
-                    )),
-            )
-            .into_any_element(),
+                    .into_any_element()
+            }
+        }
     };
 
     div()

@@ -319,6 +319,14 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`.
+- Fixed the Device sync key-unlock modal layout after the 2026-06-02 16:44 screenshot:
+  - the key-unlock state no longer renders the normal authenticated `Sync now` action row below the unlock card;
+  - the Proton/mailbox password field is full-width inside the unlock card;
+  - `Sign out` and `Unlock keys` are now aligned in the unlock card footer, preventing controls from spilling past the modal bottom.
+- Validated the modal layout fix without rebuilding Flatpak:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
 
 ## Test Coverage Snapshot
 
