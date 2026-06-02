@@ -79,3 +79,6 @@ path = "crates/authenticator-ui"
 authenticator-ui.workspace = true
 tracing-subscriber.workspace = true
 tracing.workspace = true
+
+[patch.crates-io]
+gpui = { path = "vendor/gpui-0.2.2" }

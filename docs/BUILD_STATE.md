@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 ## Current Stage
 
 - Stage: Phase 7 — GPUI UI parity with the original Tauri Authenticator app
-- Status: in progress — GPUI-only clipboard copy path now follows the Zed-style `on_click` handler; next manual launch should verify regular clipboard copy from token cards
+- Status: in progress — local patched GPUI Wayland clipboard serial handling is implemented and validated; next manual launch should verify token-card copy on KDE/Wayland
 - Last updated: 2026-06-02
 
 ## Governing Constraints
@@ -409,18 +409,28 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`.
+- Implemented the upstream GPUI/Zed Wayland clipboard serial fix locally:
+  - vendored `gpui` `0.2.2` under `vendor/gpui-0.2.2` and wired it through `[patch.crates-io]`;
+  - preserved the Apache-2.0 license notice for the vendored GPUI crate;
+  - changed Wayland `write_to_clipboard` and `write_to_primary` to use the most recent tracked serial instead of only `SerialKind::KeyPress`;
+  - this follows the upstream Zed/GPUI fixes for mouse-triggered copy on Wayland (#52053 and #50406);
+  - added a regression guard test that ensures the local GPUI patch remains wired and the old KeyPress-only lookup is not restored.
+- Validated the patched GPUI path without rebuilding Flatpak:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
 
 ## Test Coverage Snapshot
 
-- 78 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
+- 80 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, Proton auth UI status mapping, Authenticator API payload/base64/response-code mapping, remote key PGP encryption/decryption, remote entry encrypt/decrypt mapping, synced-delete tombstones, sync summary UI messaging, and restored-session key-unlock detection.
-- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, stable ready-tab labels, Settings row separator placement, Tab focus wrapping, toast auto-dismiss lifetime, lowercase Proton passphrase-unlock error detection, and a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency.
+- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, stable ready-tab labels, Settings row separator placement, Tab focus wrapping, toast auto-dismiss lifetime, lowercase Proton passphrase-unlock error detection, a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency, and a guard that keeps the local GPUI Wayland clipboard serial patch wired.
 - Flatpak validation now covers a full development `flatpak-builder --force-clean` release build without `proton-sdk-rs2`, plus sandbox smoke checks for installed files and dynamic-library resolution.
 
 ## Next Actions
 
-1. Manually launch `cargo run` and verify token-card copy places the current code in the regular desktop clipboard.
-2. If GPUI-only `on_click` copy still does not work on the user's compositor, stop and decide whether to patch GPUI's Wayland clipboard serial handling instead of adding a third-party clipboard backend.
+1. Manually launch `cargo run` and verify token-card copy places the current code in the regular desktop clipboard on Wayland.
+2. If the local upstream GPUI serial fix still does not work on the user's compositor, stop and inspect Wayland/GPUI clipboard behavior further instead of adding a third-party clipboard backend.
 3. Use `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` as the checklist before any further GPUI UI edits.
 4. Compare the GPUI Tokens destination, empty state, cards, Settings destination, and add/edit modal against the original Tauri app plus DD-001.
 5. Re-test the real Proton login/2FA/key-unlock flow from `cargo run` and verify that sync fetches remote codes into the `Tokens` destination.
