@@ -14,9 +14,10 @@ use authenticator_sync::{
 };
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
-    AnyElement, App, Application, Bounds, ClipboardItem, Context, Entity, Focusable, IntoElement,
-    KeyBinding, MouseButton, PathPromptOptions, ScrollHandle, SharedString, Subscription, Timer,
-    Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, rgba, size,
+    AnyElement, App, Application, AsyncApp, Bounds, ClipboardItem, Context, Entity, Focusable,
+    IntoElement, KeyBinding, MouseButton, PathPromptOptions, ScrollHandle, SharedString,
+    Subscription, Timer, WeakEntity, Window, WindowBounds, WindowOptions, actions, div, prelude::*,
+    px, rgb, rgba, size,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -26,7 +27,15 @@ use unicode_segmentation::UnicodeSegmentation;
 
 actions!(
     authenticator_root,
-    [NewEntry, FocusSearch, OpenImport, OpenExport, CancelUi]
+    [
+        NewEntry,
+        FocusSearch,
+        OpenImport,
+        OpenExport,
+        CancelUi,
+        FocusNextField,
+        FocusPreviousField
+    ]
 );
 
 fn bind_root_keys(cx: &mut App) {
@@ -36,8 +45,14 @@ fn bind_root_keys(cx: &mut App) {
         KeyBinding::new("ctrl-i", OpenImport, Some("Root")),
         KeyBinding::new("ctrl-e", OpenExport, Some("Root")),
         KeyBinding::new("escape", CancelUi, Some("Root")),
+        KeyBinding::new("tab", FocusNextField, Some("Root")),
+        KeyBinding::new("shift-tab", FocusPreviousField, Some("Root")),
+        KeyBinding::new("tab", FocusNextField, Some("TextInput")),
+        KeyBinding::new("shift-tab", FocusPreviousField, Some("TextInput")),
     ]);
 }
+
+const NOTIFICATION_VISIBLE_TICKS: u8 = 10;
 
 pub fn run() {
     let runtime = Runtime::new().expect("failed to create Tokio runtime");
@@ -212,6 +227,49 @@ fn requires_proton_key_unlock(message: &str) -> bool {
         || message.contains("Unable to locate passphrase")
 }
 
+fn next_focus_index(len: usize, focused: Option<usize>, reverse: bool) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+
+    match (focused, reverse) {
+        (Some(index), false) if index + 1 < len => Some(index + 1),
+        (Some(_), false) | (None, false) => Some(0),
+        (Some(index), true) if index > 0 && index < len => Some(index - 1),
+        (Some(_), true) | (None, true) => Some(len - 1),
+    }
+}
+
+#[derive(Default)]
+struct NotificationLifetime {
+    message: Option<String>,
+    ticks_remaining: u8,
+}
+
+impl NotificationLifetime {
+    fn advance(&mut self, notification: &mut Option<String>) {
+        let Some(message) = notification.as_ref() else {
+            self.message = None;
+            self.ticks_remaining = 0;
+            return;
+        };
+
+        if self.message.as_ref() != Some(message) {
+            self.message = Some(message.clone());
+            self.ticks_remaining = NOTIFICATION_VISIBLE_TICKS;
+            return;
+        }
+
+        if self.ticks_remaining > 0 {
+            self.ticks_remaining -= 1;
+        }
+        if self.ticks_remaining == 0 {
+            *notification = None;
+            self.message = None;
+        }
+    }
+}
+
 type UiService = Result<LocalAuthenticatorService<KeyringSecretStore>, String>;
 
 struct AddForm {
@@ -301,6 +359,7 @@ struct RootView {
     proton_key_unlock_required: bool,
     loaded_items: Vec<AuthenticatorItem>,
     state: AuthenticatorAppState,
+    notification_lifetime: NotificationLifetime,
     theme: Theme,
     search_input: Entity<TextInput>,
     _search_subscription: Subscription,
@@ -399,6 +458,7 @@ impl RootView {
             proton_key_unlock_required: false,
             loaded_items: Vec::new(),
             state: AuthenticatorAppState::new(AppStatus::Launching),
+            notification_lifetime: NotificationLifetime::default(),
             theme: Theme::dark(),
             search_input,
             _search_subscription: search_subscription,
@@ -486,6 +546,8 @@ impl RootView {
             }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
+        self.notification_lifetime
+            .advance(&mut self.state.notification);
     }
 
     fn reload_after_local_change(&mut self, notification: String) {
@@ -743,6 +805,91 @@ impl RootView {
         self.ready_tab = ReadyTab::Tokens;
         self.search_input.read(cx).focus_handle(cx).focus(window);
         cx.notify();
+    }
+
+    fn shortcut_focus_next_field(
+        &mut self,
+        _event: &FocusNextField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_text_field(false, window, cx);
+    }
+
+    fn shortcut_focus_previous_field(
+        &mut self,
+        _event: &FocusPreviousField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_text_field(true, window, cx);
+    }
+
+    fn focus_text_field(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let fields = self.active_text_fields();
+        let focused = fields
+            .iter()
+            .position(|field| field.read(cx).focus_handle(cx).is_focused(window));
+        let Some(index) = next_focus_index(fields.len(), focused, reverse) else {
+            return;
+        };
+
+        fields[index].read(cx).focus_handle(cx).focus(window);
+        cx.notify();
+    }
+
+    fn active_text_fields(&self) -> Vec<Entity<TextInput>> {
+        if self.pending_reset || self.pending_delete.is_some() {
+            return Vec::new();
+        }
+
+        if let Some(form) = self.add_form.as_ref() {
+            return vec![
+                form.issuer.clone(),
+                form.name.clone(),
+                form.secret.clone(),
+                form.note.clone(),
+            ];
+        }
+        if self.lock_modal_open {
+            return vec![
+                self.lock_password.clone(),
+                self.lock_password_confirmation.clone(),
+            ];
+        }
+        if self.backup_modal_open {
+            return vec![self.backup_password.clone()];
+        }
+        if self.export_modal_open {
+            return vec![self.export_password.clone()];
+        }
+        if self.import_modal_open {
+            return vec![self.import_password.clone()];
+        }
+        if self.sync_modal_open {
+            return match self.proton_auth_status {
+                ProtonAuthStatus::SignedOut | ProtonAuthStatus::Error { .. } => {
+                    vec![self.proton_username.clone(), self.proton_password.clone()]
+                }
+                ProtonAuthStatus::AwaitingSecondFactor { .. } => {
+                    vec![self.proton_second_factor_code.clone()]
+                }
+                ProtonAuthStatus::Authenticated { .. } if self.proton_key_unlock_required => {
+                    vec![self.proton_key_password.clone()]
+                }
+                ProtonAuthStatus::Busy { .. } | ProtonAuthStatus::Authenticated { .. } => {
+                    Vec::new()
+                }
+            };
+        }
+        if matches!(self.state.status, AppStatus::Locked) {
+            return vec![self.unlock_password.clone()];
+        }
+        if self.ready_tab == ReadyTab::Tokens {
+            return vec![self.search_input.clone()];
+        }
+
+        Vec::new()
     }
 
     fn shortcut_open_import(
@@ -1673,10 +1820,11 @@ impl RootView {
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
                 self.sync_modal_open = false;
+                self.ready_tab = ReadyTab::Tokens;
                 self.proton_second_factor_code
                     .update(cx, |input, cx| input.set_text("", cx));
-                self.state.notification =
-                    Some("Proton session established and stored in Secret Service.".to_string());
+                self.state.notification = Some("Proton session stored; starting sync…".to_string());
+                self.start_proton_sync(cx);
             }
             Ok(ProtonLoginOutcome::NeedsSecondFactor { pending }) => {
                 self.proton_session = None;
@@ -1773,10 +1921,11 @@ impl RootView {
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
                 self.sync_modal_open = false;
+                self.ready_tab = ReadyTab::Tokens;
                 self.proton_second_factor_code
                     .update(cx, |input, cx| input.set_text("", cx));
-                self.state.notification =
-                    Some("Proton 2FA accepted; session stored in Secret Service.".to_string());
+                self.state.notification = Some("Proton 2FA accepted; starting sync…".to_string());
+                self.start_proton_sync(cx);
             }
             Ok(ProtonSecondFactorTaskResult::Failed {
                 pending,
@@ -1896,32 +2045,23 @@ impl RootView {
         cx.notify();
     }
 
-    fn sync_proton_now(
-        &mut self,
-        _event: &gpui::ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_proton_sync(&mut self, cx: &mut Context<Self>) {
         if self.proton_sync_in_progress {
             self.state.notification = Some("Proton sync is already running".to_string());
-            cx.notify();
             return;
         }
         let Some(session) = self.proton_session.clone() else {
             self.state.notification = Some("Sign in to Proton before syncing".to_string());
-            cx.notify();
             return;
         };
         let service = match self.service.clone() {
             Ok(service) if service.is_ready() => service,
             Ok(_) => {
                 self.state.notification = Some("Unlock local storage before syncing".to_string());
-                cx.notify();
                 return;
             }
             Err(err) => {
                 self.state = AuthenticatorAppState::new(AppStatus::Error(err));
-                cx.notify();
                 return;
             }
         };
@@ -1937,20 +2077,25 @@ impl RootView {
                 .await
                 .map_err(|err| err.to_string())
         });
-        let view = cx.entity();
-        window
-            .spawn(cx, async move |cx| {
-                let result = match task.await {
-                    Ok(result) => result,
-                    Err(err) => Err(format!("Proton sync task failed: {err}")),
-                };
-                let _ = cx.update(|_, cx| {
-                    view.update(cx, |view, cx| {
-                        view.finish_proton_sync(result, cx);
-                    });
-                });
-            })
-            .detach();
+        cx.spawn(async move |view: WeakEntity<RootView>, cx: &mut AsyncApp| {
+            let result = match task.await {
+                Ok(result) => result,
+                Err(err) => Err(format!("Proton sync task failed: {err}")),
+            };
+            let _ = view.update(cx, |view, cx| {
+                view.finish_proton_sync(result, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn sync_proton_now(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_proton_sync(cx);
         cx.notify();
     }
 
@@ -2037,7 +2182,8 @@ impl RootView {
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
                 self.state.notification =
-                    Some("Proton account keys unlocked for sync.".to_string());
+                    Some("Proton account keys unlocked; starting sync…".to_string());
+                self.start_proton_sync(cx);
             }
             Err(message) => {
                 let username = self
@@ -2223,6 +2369,8 @@ impl Render for RootView {
             .on_action(cx.listener(Self::shortcut_open_import))
             .on_action(cx.listener(Self::shortcut_open_export))
             .on_action(cx.listener(Self::shortcut_cancel))
+            .on_action(cx.listener(Self::shortcut_focus_next_field))
+            .on_action(cx.listener(Self::shortcut_focus_previous_field))
             .bg(theme.background)
             .text_color(theme.text)
             .flex()
@@ -3111,23 +3259,23 @@ fn proton_sync_panel(
                     .text_color(theme.muted_text)
                     .child(format!("{account} requires a Proton two-factor code.")),
             )
+            .child(labeled_input(
+                theme,
+                "Two-factor code",
+                props.second_factor_code.clone(),
+            ))
             .child(
                 div()
                     .flex()
+                    .justify_end()
                     .gap_2()
-                    .items_center()
-                    .child(div().w(px(240.0)).child(labeled_input(
-                        theme,
-                        "Two-factor code",
-                        props.second_factor_code.clone(),
-                    )))
-                    .child(primary_button(
-                        "Verify 2FA",
-                        cx.listener(RootView::verify_proton_second_factor),
-                    ))
                     .child(secondary_button(
                         "Cancel",
                         cx.listener(RootView::cancel_proton_second_factor),
+                    ))
+                    .child(primary_button(
+                        "Verify 2FA",
+                        cx.listener(RootView::verify_proton_second_factor),
                     )),
             )
             .into_any_element(),
@@ -3942,7 +4090,8 @@ fn base_button(
 #[cfg(test)]
 mod tests {
     use super::{
-        ProtonAuthStatus, ReadyTab, issuer_initials, item_display_name, requires_proton_key_unlock,
+        NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, ProtonAuthStatus, ReadyTab,
+        issuer_initials, item_display_name, next_focus_index, requires_proton_key_unlock,
         settings_row_has_separator, sync_summary_message,
     };
     use authenticator_app::SyncSummary;
@@ -3994,6 +4143,32 @@ mod tests {
         assert!(settings_row_has_separator(0, 3));
         assert!(settings_row_has_separator(1, 3));
         assert!(!settings_row_has_separator(2, 3));
+    }
+
+    #[test]
+    fn tab_focus_index_wraps_in_both_directions() {
+        assert_eq!(next_focus_index(0, None, false), None);
+        assert_eq!(next_focus_index(2, None, false), Some(0));
+        assert_eq!(next_focus_index(2, None, true), Some(1));
+        assert_eq!(next_focus_index(2, Some(0), false), Some(1));
+        assert_eq!(next_focus_index(2, Some(1), false), Some(0));
+        assert_eq!(next_focus_index(2, Some(1), true), Some(0));
+        assert_eq!(next_focus_index(2, Some(0), true), Some(1));
+    }
+
+    #[test]
+    fn notification_lifetime_clears_stale_toasts() {
+        let mut lifetime = NotificationLifetime::default();
+        let mut notification = Some("Proton 2FA accepted".to_string());
+
+        lifetime.advance(&mut notification);
+        assert_eq!(notification.as_deref(), Some("Proton 2FA accepted"));
+
+        for _ in 0..NOTIFICATION_VISIBLE_TICKS {
+            lifetime.advance(&mut notification);
+        }
+
+        assert_eq!(notification, None);
     }
 
     #[test]
