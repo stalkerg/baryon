@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="packaging/flatpak/icons/hicolor/scalable/apps/dev.stalkerg.Baryon.svg" alt="Baryon logo" width="128" height="128" />
+  <img src="packaging/flatpak/icons/hicolor/scalable/apps/app.baryon.Baryon.svg" alt="Baryon logo" width="128" height="128" />
 
   <h1>Baryon</h1>
 
@@ -44,11 +44,12 @@ Current supported targets:
 - local development via `cargo run`;
 - Linux packaging via the development Flatpak manifest.
 
-AppImage, `.deb`, and `.rpm` packages are intentionally out of scope for the current stage.
+Current packaging support is limited to the development Flatpak manifest; AppImage, `.deb`, and
+`.rpm` packages are not part of the current stage.
 
 ## Quick start
 
-This checkout is expected to live next to `proton-pass-common`, because Baryon reuses the shared
+This checkout is expected to live next to `proton-pass-common`, which provides the shared
 Proton Authenticator Rust core through a sibling path dependency:
 
 ```text
@@ -83,13 +84,13 @@ See [`docs/RUNNING.md`](docs/RUNNING.md) for detailed local, test, and Flatpak i
 ## Flatpak development build
 
 ```sh
-flatpak-builder --force-clean build-dir packaging/flatpak/dev.stalkerg.Baryon.yml
+flatpak-builder --force-clean build-dir packaging/flatpak/app.baryon.Baryon.yml
 ```
 
 Run from the Flatpak build directory:
 
 ```sh
-flatpak-builder --run build-dir packaging/flatpak/dev.stalkerg.Baryon.yml baryon
+flatpak-builder --run build-dir packaging/flatpak/app.baryon.Baryon.yml baryon
 ```
 
 The Flatpak sandbox keeps filesystem access portal-driven and grants runtime network access for
@@ -111,7 +112,6 @@ Proton Sync.
 - Issue tracker: <https://radicle.network/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt/issues>
 - Build plan: [`docs/PLAN_GPUI.md`](docs/PLAN_GPUI.md)
 - Running and packaging: [`docs/RUNNING.md`](docs/RUNNING.md)
-- Design decisions: [`docs/DESIGN_DECISIONS.md`](docs/DESIGN_DECISIONS.md)
 - Third-party notices: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
 
 ## License

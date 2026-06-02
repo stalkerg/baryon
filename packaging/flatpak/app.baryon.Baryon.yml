@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-app-id: dev.stalkerg.Baryon
+app-id: app.baryon.Baryon
 runtime: org.freedesktop.Platform
 runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
@@ -45,8 +45,8 @@ modules:
           - target
           - .flatpak-builder
           - build-dir
-      # The app intentionally reuses Proton's shared Rust authenticator core through a sibling
-      # path dependency. Keep it as a separate source so the Cargo path remains DRY and native.
+      # The shared Rust authenticator core is provided as a sibling source for the
+      # workspace path dependency.
       - type: dir
         path: ../../../proton-pass-common
         dest: proton-pass-common
@@ -54,15 +54,15 @@ modules:
           - .git
           - target
       - type: file
-        path: dev.stalkerg.Baryon.desktop
+        path: app.baryon.Baryon.desktop
       - type: file
-        path: dev.stalkerg.Baryon.metainfo.xml
+        path: app.baryon.Baryon.metainfo.xml
       - type: dir
         path: icons
         dest: icons
     build-commands:
       - cd baryon && cargo build --release --locked
       - install -Dm755 baryon/target/release/baryon /app/bin/baryon
-      - install -Dm644 dev.stalkerg.Baryon.desktop /app/share/applications/dev.stalkerg.Baryon.desktop
-      - install -Dm644 dev.stalkerg.Baryon.metainfo.xml /app/share/metainfo/dev.stalkerg.Baryon.metainfo.xml
-      - find icons/hicolor -type f -name 'dev.stalkerg.Baryon.*' -exec sh -c 'for icon; do install -Dm644 "$icon" "/app/share/$icon"; done' sh {} +
+      - install -Dm644 app.baryon.Baryon.desktop /app/share/applications/app.baryon.Baryon.desktop
+      - install -Dm644 app.baryon.Baryon.metainfo.xml /app/share/metainfo/app.baryon.Baryon.metainfo.xml
+      - find icons/hicolor -type f -name 'app.baryon.Baryon.*' -exec sh -c 'for icon; do install -Dm644 "$icon" "/app/share/$icon"; done' sh {} +

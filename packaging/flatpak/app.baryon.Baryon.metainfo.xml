@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: FSFAP -->
 <component type="desktop-application">
-  <id>dev.stalkerg.Baryon</id>
+  <id>app.baryon.Baryon</id>
   <metadata_license>FSFAP</metadata_license>
   <project_license>GPL-3.0-only</project_license>
   <name>Baryon</name>
   <summary>Unofficial native Linux authenticator client for Proton Authenticator sync</summary>
-  <developer id="dev.stalkerg">
+  <developer id="app.baryon">
     <name>Baryon contributors</name>
   </developer>
   <description>
@@ -14,7 +14,7 @@
     <p>It is not affiliated with, endorsed by, or sponsored by Proton AG.</p>
     <p>It uses encrypted libSQL storage, Linux Secret Service when available, native clipboard integration, and portal-backed file pickers for import, export, and backups.</p>
   </description>
-  <launchable type="desktop-id">dev.stalkerg.Baryon.desktop</launchable>
+  <launchable type="desktop-id">app.baryon.Baryon.desktop</launchable>
   <content_rating type="oars-1.1" />
   <categories>
     <category>Utility</category>

@@ -12,7 +12,7 @@ fn repo_root() -> PathBuf {
 #[test]
 fn baryon_app_icon_uses_three_quark_motif() {
     let svg_path =
-        repo_root().join("packaging/flatpak/icons/hicolor/scalable/apps/dev.stalkerg.Baryon.svg");
+        repo_root().join("packaging/flatpak/icons/hicolor/scalable/apps/app.baryon.Baryon.svg");
     let svg = fs::read_to_string(svg_path).expect("scalable app icon should exist");
 
     assert!(svg.contains("<title id=\"title\">Baryon</title>"));
@@ -28,7 +28,7 @@ fn baryon_app_icon_uses_three_quark_motif() {
 fn hicolor_png_icons_exist_at_expected_sizes() {
     for size in ICON_SIZES {
         let icon_path = repo_root().join(format!(
-            "packaging/flatpak/icons/hicolor/{size}x{size}/apps/dev.stalkerg.Baryon.png"
+            "packaging/flatpak/icons/hicolor/{size}x{size}/apps/app.baryon.Baryon.png"
         ));
         let bytes = fs::read(&icon_path)
             .unwrap_or_else(|error| panic!("{} should be readable: {error}", icon_path.display()));
@@ -41,20 +41,20 @@ fn hicolor_png_icons_exist_at_expected_sizes() {
 
 #[test]
 fn flatpak_manifest_installs_hicolor_icon_set() {
-    let manifest_path = repo_root().join("packaging/flatpak/dev.stalkerg.Baryon.yml");
+    let manifest_path = repo_root().join("packaging/flatpak/app.baryon.Baryon.yml");
     let manifest = fs::read_to_string(manifest_path).expect("Flatpak manifest should exist");
 
     assert!(manifest.contains("path: icons"));
-    assert!(manifest.contains("find icons/hicolor -type f -name 'dev.stalkerg.Baryon.*'"));
+    assert!(manifest.contains("find icons/hicolor -type f -name 'app.baryon.Baryon.*'"));
 }
 
 #[test]
 fn desktop_entry_matches_gpui_app_id_for_kde_icon_lookup() {
-    let desktop_path = repo_root().join("packaging/flatpak/dev.stalkerg.Baryon.desktop");
+    let desktop_path = repo_root().join("packaging/flatpak/app.baryon.Baryon.desktop");
     let desktop = fs::read_to_string(desktop_path).expect("desktop entry should exist");
 
-    assert!(desktop.contains("Icon=dev.stalkerg.Baryon"));
-    assert!(desktop.contains("StartupWMClass=dev.stalkerg.Baryon"));
+    assert!(desktop.contains("Icon=app.baryon.Baryon"));
+    assert!(desktop.contains("StartupWMClass=app.baryon.Baryon"));
 }
 
 #[test]

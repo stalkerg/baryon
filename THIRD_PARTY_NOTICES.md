@@ -40,18 +40,10 @@ Not imported:
 - License: Apache-2.0
 - Local license text: `LICENSES/Apache-2.0.txt` and `vendor/gpui-0.2.2/LICENSE-APACHE`
 
-Vendored local patch:
+Local patch scope:
 
-- `vendor/gpui-0.2.2` is a local patch crate used through `[patch.crates-io]`;
-- only the Wayland clipboard serial handling is changed;
-- the change follows the upstream Zed/GPUI fixes for mouse-triggered clipboard writes on Wayland:
+- `vendor/gpui-0.2.2` is used through `[patch.crates-io]`;
+- the patch is limited to Wayland clipboard serial handling;
+- the patch follows upstream Zed/GPUI clipboard fixes:
   - https://github.com/zed-industries/zed/pull/52053
   - https://github.com/zed-industries/zed/pull/50406
-
-Reason for vendoring:
-
-- `gpui = 0.2.2` from crates.io still writes Wayland clipboard selections with only
-  `SerialKind::KeyPress`;
-- mouse-triggered copy before any key press can therefore be silently rejected by Wayland
-  compositors, especially on KDE Plasma Wayland;
-- Baryon needs native click-to-copy behavior without adding a separate clipboard backend.

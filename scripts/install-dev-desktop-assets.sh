@@ -3,14 +3,14 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-app_id="dev.stalkerg.Baryon"
+app_id="app.baryon.Baryon"
 data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
 applications_dir="$data_home/applications"
 icons_dir="$data_home/icons"
 desktop_file="$applications_dir/$app_id.desktop"
 
 mkdir -p "$applications_dir"
-install -Dm644 "$repo_root/packaging/flatpak/dev.stalkerg.Baryon.desktop" "$desktop_file"
+install -Dm644 "$repo_root/packaging/flatpak/app.baryon.Baryon.desktop" "$desktop_file"
 
 # Make the local development launcher useful too. The Icon and StartupWMClass stay identical
 # to the GPUI app_id so KDE can match `cargo run` windows to this desktop entry.

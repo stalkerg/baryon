@@ -37,7 +37,7 @@ fn manifests_have_no_proton_sdk_rs2_path_dependency() {
     let root = workspace_root();
     let mut files = vec![
         root.join("Cargo.toml"),
-        root.join("packaging/flatpak/dev.stalkerg.Baryon.yml"),
+        root.join("packaging/flatpak/app.baryon.Baryon.yml"),
     ];
     collect_crate_manifests(&root.join("crates"), &mut files);
 

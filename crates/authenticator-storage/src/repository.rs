@@ -627,12 +627,12 @@ mod tests {
         let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
 
         assert_eq!(repo.get_backup_state("directory").await.unwrap(), None);
-        repo.put_backup_state("directory", "/home/alice/backups")
+        repo.put_backup_state("directory", "/tmp/baryon-backups")
             .await
             .unwrap();
         assert_eq!(
             repo.get_backup_state("directory").await.unwrap().as_deref(),
-            Some("/home/alice/backups")
+            Some("/tmp/baryon-backups")
         );
         repo.delete_backup_state("directory").await.unwrap();
         assert_eq!(repo.get_backup_state("directory").await.unwrap(), None);

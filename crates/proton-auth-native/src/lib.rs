@@ -6,8 +6,8 @@
 
 //! Minimal native Proton auth/session layer for Baryon.
 //!
-//! This crate intentionally contains only the authentication/session/account-key
-//! surface required by the native Authenticator sync implementation.
+//! This crate exposes the authentication/session/account-key surface used by
+//! the native Authenticator sync implementation.
 
 pub mod account;
 pub mod api;

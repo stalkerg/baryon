@@ -90,7 +90,7 @@ const TOTP_ALGORITHM_OPTIONS: [OtpAlgorithm; 3] = [
     OtpAlgorithm::Sha512,
 ];
 const BARYON_APP_ICON_PNG: &[u8] =
-    include_bytes!("../../../packaging/flatpak/icons/hicolor/256x256/apps/dev.stalkerg.Baryon.png");
+    include_bytes!("../../../packaging/flatpak/icons/hicolor/256x256/apps/app.baryon.Baryon.png");
 const BARYON_PROJECT_URL: &str =
     "https://app.radicle.xyz/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt";
 const BARYON_ISSUES_URL: &str =
@@ -121,7 +121,7 @@ pub fn run() {
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
                         window_min_size: Some(size(px(420.0), px(480.0))),
-                        app_id: Some("dev.stalkerg.Baryon".to_string()),
+                        app_id: Some("app.baryon.Baryon".to_string()),
                         ..Default::default()
                     },
                     move |window, cx| {
@@ -171,7 +171,7 @@ fn app_secret_store() -> KeyringSecretStore {
 }
 
 fn database_path() -> Result<PathBuf, String> {
-    let dirs = ProjectDirs::from("dev", "stalkerg", "Baryon")
+    let dirs = ProjectDirs::from("app", "baryon", "Baryon")
         .ok_or_else(|| "could not determine application data directory".to_string())?;
     let data_dir = dirs.data_local_dir();
     fs::create_dir_all(data_dir).map_err(|e| format!("could not create data directory: {e}"))?;
@@ -179,7 +179,7 @@ fn database_path() -> Result<PathBuf, String> {
 }
 
 pub fn log_dir() -> Result<PathBuf, String> {
-    let dirs = ProjectDirs::from("dev", "stalkerg", "Baryon")
+    let dirs = ProjectDirs::from("app", "baryon", "Baryon")
         .ok_or_else(|| "could not determine application log directory".to_string())?;
     let base = dirs.state_dir().unwrap_or_else(|| dirs.data_local_dir());
     let logs = base.join("logs");
@@ -6596,8 +6596,8 @@ mod tests {
         );
         assert_eq!(PROTON_SIGNUP_URL, "https://account.proton.me/signup");
         assert_eq!(
-            file_url_from_path(Path::new("/home/alice/Baryon Logs")),
-            "file:///home/alice/Baryon%20Logs"
+            file_url_from_path(Path::new("/tmp/Baryon Logs")),
+            "file:///tmp/Baryon%20Logs"
         );
     }
 
@@ -6628,10 +6628,10 @@ mod tests {
 
     #[test]
     fn backup_settings_detail_reports_last_backup_and_retention() {
-        let path = PathBuf::from("/home/alice/backups");
+        let path = PathBuf::from("/tmp/baryon-backups");
         let detail = backup_settings_detail(Some(&path), Some(1_000_000), 1_000_000 + 86_400);
 
-        assert!(detail.contains("/home/alice/backups"));
+        assert!(detail.contains("/tmp/baryon-backups"));
         assert!(detail.contains("Last backup: yesterday."));
         assert!(detail.contains("Only the last 5 daily backups are kept."));
         assert_eq!(

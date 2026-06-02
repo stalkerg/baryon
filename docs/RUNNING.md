@@ -8,7 +8,9 @@ SPDX-License-Identifier: GPL-3.0-only
 cargo run
 ```
 
-The app stores its local libSQL database under the platform-specific user data directory for `dev/stalkerg/Baryon`. It also writes native logs to the platform-specific state directory under `dev/stalkerg/Baryon/logs/baryon.log`; Settings → Support → View logs opens that folder.
+The app stores its local libSQL database under the platform-specific user data directory for
+`app/baryon/Baryon`. It also writes native logs to the platform-specific state directory under
+`app/baryon/Baryon/logs/baryon.log`; Settings → Support → View logs opens that folder.
 
 For KDE/other desktop shells to show Baryon's icon for `cargo run`, install the development
 desktop entry and hicolor icons into your user icon theme once:
@@ -19,7 +21,7 @@ desktop entry and hicolor icons into your user icon theme once:
 
 Restart any already-running Baryon window after installing the assets. The script writes only under
 `${XDG_DATA_HOME:-$HOME/.local/share}` and keeps the desktop entry id, icon name, and GPUI app-id as
-`dev.stalkerg.Baryon`.
+`app.baryon.Baryon`.
 
 Run tests with:
 
@@ -48,10 +50,12 @@ cargo metadata --locked
 The current supported package target is Flatpak. The development manifest is:
 
 ```text
-packaging/flatpak/dev.stalkerg.Baryon.yml
+packaging/flatpak/app.baryon.Baryon.yml
 ```
 
-It expects this checkout to live next to `proton-pass-common`, because the app deliberately reuses the shared Proton Rust authenticator core through a sibling path dependency. The Proton auth/session layer is vendored into this workspace as `crates/proton-auth-native` with MIT notices preserved.
+It expects this checkout to live next to `proton-pass-common`, which provides the shared Proton
+Rust authenticator core through a sibling path dependency. The Proton auth/session layer is
+vendored into this workspace as `crates/proton-auth-native` with MIT notices preserved.
 
 ```text
 proton/
@@ -73,25 +77,25 @@ flatpak install --user flathub \
 Build locally with:
 
 ```sh
-flatpak-builder --force-clean build-dir packaging/flatpak/dev.stalkerg.Baryon.yml
+flatpak-builder --force-clean build-dir packaging/flatpak/app.baryon.Baryon.yml
 ```
 
 Smoke-check installed files inside the sandbox with:
 
 ```sh
-flatpak-builder --run build-dir packaging/flatpak/dev.stalkerg.Baryon.yml \
+flatpak-builder --run build-dir packaging/flatpak/app.baryon.Baryon.yml \
   sh -lc 'test -x /app/bin/baryon && echo flatpak-smoke-ok'
 ```
 
 Run the app from the build dir with:
 
 ```sh
-flatpak-builder --run build-dir packaging/flatpak/dev.stalkerg.Baryon.yml baryon
+flatpak-builder --run build-dir packaging/flatpak/app.baryon.Baryon.yml baryon
 ```
 
 ### Runtime permissions
 
-The Flatpak runtime sandbox is intentionally small:
+The Flatpak runtime sandbox uses the following permissions:
 
 - network access for Proton Sync;
 - Wayland with fallback X11;
