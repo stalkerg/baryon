@@ -236,6 +236,11 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - made search live through a GPUI `TextInput` observer, matching the original app's immediate search behavior;
   - removed the extra `Search` button from the navbar;
   - clearing search no longer emits a noisy notification.
+- Implemented a second UI parity cleanup after the 2026-06-02 10:07/10:08 screenshots:
+  - constrained the navbar search width so it no longer stretches across the whole window;
+  - moved Proton sign-in/2FA controls out of Settings into a dedicated Device sync modal;
+  - made Settings closer to the original compact row-based modal structure, with sync represented as a row/action instead of an always-visible login form;
+  - added an internal scroll area to the Settings modal so lower sections are reachable without the modal spilling below the window.
 - Validated the first Phase 7 GPUI UI parity pass with:
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;

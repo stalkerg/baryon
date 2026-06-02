@@ -304,6 +304,7 @@ struct RootView {
     pending_delete: Option<String>,
     pending_reset: bool,
     settings_open: bool,
+    sync_modal_open: bool,
     item_menu_open: Option<String>,
     hide_codes: bool,
     digit_style: DigitStyle,
@@ -396,6 +397,7 @@ impl RootView {
             pending_delete: None,
             pending_reset: false,
             settings_open: false,
+            sync_modal_open: false,
             item_menu_open: None,
             hide_codes: false,
             digit_style: DigitStyle::Plain,
@@ -564,6 +566,27 @@ impl RootView {
         cx.notify();
     }
 
+    fn open_sync_modal(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.item_menu_open = None;
+        self.sync_modal_open = true;
+        cx.notify();
+    }
+
+    fn close_sync_modal(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_modal_open = false;
+        cx.notify();
+    }
+
     fn show_add_form(&mut self, cx: &mut Context<Self>) {
         self.item_menu_open = None;
         self.settings_open = false;
@@ -622,6 +645,11 @@ impl RootView {
     }
 
     fn shortcut_cancel(&mut self, _event: &CancelUi, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.sync_modal_open {
+            self.sync_modal_open = false;
+            cx.notify();
+            return;
+        }
         if self.add_form.take().is_some() {
             cx.notify();
             return;
@@ -1507,6 +1535,7 @@ impl RootView {
                 self.proton_pending_second_factor = None;
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
+                self.sync_modal_open = false;
                 self.proton_second_factor_code
                     .update(cx, |input, cx| input.set_text("", cx));
                 self.state.notification =
@@ -1606,6 +1635,7 @@ impl RootView {
                 self.proton_pending_second_factor = None;
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
+                self.sync_modal_open = false;
                 self.proton_second_factor_code
                     .update(cx, |input, cx| input.set_text("", cx));
                 self.state.notification =
@@ -1891,6 +1921,7 @@ impl RootView {
         self.proton_pending_second_factor = None;
         self.proton_key_unlock_required = false;
         self.proton_auth_status = ProtonAuthStatus::SignedOut;
+        self.sync_modal_open = false;
         let notification = match result {
             Ok(true) => {
                 "Signed out from Proton, removed the local session, and cleared local sync state."
@@ -1938,6 +1969,22 @@ impl Render for RootView {
                     backup_directory: self.backup_directory.clone(),
                     hide_codes: self.hide_codes,
                     digit_style: self.digit_style,
+                },
+                cx,
+            )
+            .into_any_element()
+        });
+        let sync_modal = self.sync_modal_open.then(|| {
+            sync_auth_modal(
+                theme,
+                ProtonSyncPanelProps {
+                    status: &self.proton_auth_status,
+                    sync_in_progress: self.proton_sync_in_progress,
+                    key_unlock_required: self.proton_key_unlock_required,
+                    username: self.proton_username.clone(),
+                    password: self.proton_password.clone(),
+                    second_factor_code: self.proton_second_factor_code.clone(),
+                    key_password: self.proton_key_password.clone(),
                 },
                 cx,
             )
@@ -2034,6 +2081,7 @@ impl Render for RootView {
                     .child(message.clone())
             }))
             .children(settings_modal)
+            .children(sync_modal)
             .children(add_modal)
             .children(delete_modal)
             .children(reset_modal)
@@ -2112,7 +2160,7 @@ fn main_content(
                 .gap_3()
                 .h(px(48.0))
                 .child(primary_button("Add", cx.listener(RootView::open_add_form)))
-                .child(div().flex_1().child(props.search_input.clone()))
+                .child(div().w(px(480.0)).child(props.search_input.clone()))
                 .children(
                     search_active
                         .then(|| secondary_button("Clear", cx.listener(RootView::clear_search))),
@@ -2275,14 +2323,25 @@ fn settings_modal(
         .unwrap_or_else(|| "No backup folder selected".to_string());
 
     let body = div()
+        .id("settings-body")
+        .h(px(430.0))
+        .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap_5()
+        .gap_4()
         .p(px(18.0))
         .child(settings_section(
             theme,
             "Security",
             vec![
+                sync_settings_row(theme, &props.proton, cx).into_any_element(),
+                security_panel(
+                    theme,
+                    props.lock_password.clone(),
+                    props.lock_password_confirmation.clone(),
+                    cx,
+                )
+                .into_any_element(),
                 settings_row(
                     theme,
                     "Hide codes",
@@ -2291,19 +2350,7 @@ fn settings_modal(
                         .into_any_element(),
                 )
                 .into_any_element(),
-                security_panel(
-                    theme,
-                    props.lock_password.clone(),
-                    props.lock_password_confirmation.clone(),
-                    cx,
-                )
-                .into_any_element(),
             ],
-        ))
-        .child(settings_section(
-            theme,
-            "Device sync",
-            vec![proton_sync_panel(theme, props.proton, cx).into_any_element()],
         ))
         .child(settings_section(
             theme,
@@ -2363,12 +2410,69 @@ fn settings_modal(
         theme,
         modal_panel(
             theme,
-            px(680.0),
+            px(560.0),
             "Settings",
             body,
             cx.listener(RootView::toggle_settings),
         ),
     )
+}
+
+fn sync_auth_modal(
+    theme: Theme,
+    props: ProtonSyncPanelProps<'_>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    modal_overlay(
+        theme,
+        modal_panel(
+            theme,
+            px(560.0),
+            "Device sync",
+            proton_sync_panel(theme, props, cx).into_any_element(),
+            cx.listener(RootView::close_sync_modal),
+        ),
+    )
+}
+
+fn sync_settings_row(
+    theme: Theme,
+    props: &ProtonSyncPanelProps<'_>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let detail = match props.status {
+        ProtonAuthStatus::SignedOut => "Disabled".to_string(),
+        ProtonAuthStatus::Busy { message } => message.clone(),
+        ProtonAuthStatus::AwaitingSecondFactor { .. } => "Two-factor code required".to_string(),
+        ProtonAuthStatus::Authenticated { username } => format!("Enabled for {username}"),
+        ProtonAuthStatus::Error { .. } => "Enabled, temporarily unavailable".to_string(),
+    };
+    let control = match props.status {
+        ProtonAuthStatus::Authenticated { .. } => div()
+            .flex()
+            .gap_2()
+            .children(
+                (!props.sync_in_progress)
+                    .then(|| secondary_button("Sync now", cx.listener(RootView::sync_proton_now))),
+            )
+            .child(secondary_button(
+                "Sign out",
+                cx.listener(RootView::sign_out_proton),
+            ))
+            .into_any_element(),
+        ProtonAuthStatus::Busy { .. } => div()
+            .text_color(theme.muted_text)
+            .child("Working")
+            .into_any_element(),
+        ProtonAuthStatus::AwaitingSecondFactor { .. } => {
+            primary_button("Continue", cx.listener(RootView::open_sync_modal)).into_any_element()
+        }
+        ProtonAuthStatus::SignedOut | ProtonAuthStatus::Error { .. } => {
+            primary_button("Sign in", cx.listener(RootView::open_sync_modal)).into_any_element()
+        }
+    };
+
+    settings_row(theme, "Sync between devices", detail, control)
 }
 
 fn add_form_modal(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {
@@ -2664,26 +2768,12 @@ fn proton_sign_in_controls(
                 .into_iter()
                 .map(|message| div().text_color(theme.danger).child(message)),
         )
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .items_center()
-                .child(div().w(px(300.0)).child(labeled_input(
-                    theme,
-                    "Username or email",
-                    username,
-                )))
-                .child(
-                    div()
-                        .w(px(300.0))
-                        .child(labeled_input(theme, "Password", password)),
-                )
-                .child(primary_button(
-                    "Sign in",
-                    cx.listener(RootView::sign_in_proton),
-                )),
-        )
+        .child(labeled_input(theme, "Username or email", username))
+        .child(labeled_input(theme, "Password", password))
+        .child(div().flex().justify_end().child(primary_button(
+            "Sign in",
+            cx.listener(RootView::sign_in_proton),
+        )))
 }
 
 fn security_panel(
