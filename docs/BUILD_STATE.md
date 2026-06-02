@@ -327,6 +327,14 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`.
+- Fixed the deeper toast lifetime bug:
+  - root cause was that the 500ms TOTP ticker called `refresh_codes(None)` directly, while toast lifetime decrement was only wired through `reload_current_items_with`;
+  - the ticker now explicitly advances notification lifetime after refreshing codes, so direct notifications such as copy/login/sync messages can expire;
+  - the toast element is rendered after modal overlays so its close button is not hidden behind another overlay layer.
+- Validated the toast lifetime fix without rebuilding Flatpak:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
 
 ## Test Coverage Snapshot
 

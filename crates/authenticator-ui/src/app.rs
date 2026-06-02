@@ -508,6 +508,7 @@ impl RootView {
                         .update(|_, cx| {
                             view.update(cx, |view, cx| {
                                 view.refresh_codes(None);
+                                view.advance_notification_lifetime();
                                 cx.notify();
                             });
                         })
@@ -548,6 +549,9 @@ impl RootView {
             }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
+    }
+
+    fn advance_notification_lifetime(&mut self) {
         self.notification_lifetime
             .advance(&mut self.state.notification);
     }
@@ -2376,6 +2380,37 @@ impl Render for RootView {
             )
             .into_any_element(),
         };
+        let notification_toast = self.state.notification.as_ref().map(|message| {
+            div()
+                .absolute()
+                .right_0()
+                .bottom_0()
+                .mr(px(24.0))
+                .mb(px(24.0))
+                .w(px(360.0))
+                .rounded_md()
+                .bg(rgb(0x251f3d))
+                .border_1()
+                .border_color(theme.accent)
+                .px_3()
+                .py_2()
+                .text_color(theme.text)
+                .flex()
+                .items_start()
+                .gap_2()
+                .child(div().flex_1().child(message.clone()))
+                .child(
+                    div()
+                        .id("dismiss-notification")
+                        .px_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(theme.panel_hover))
+                        .text_color(theme.muted_text)
+                        .child("×")
+                        .on_click(cx.listener(Self::dismiss_notification)),
+                )
+        });
 
         div()
             .size_full()
@@ -2394,37 +2429,6 @@ impl Render for RootView {
             .flex()
             .flex_col()
             .child(content)
-            .children(self.state.notification.iter().map(|message| {
-                div()
-                    .absolute()
-                    .right_0()
-                    .bottom_0()
-                    .mr(px(24.0))
-                    .mb(px(24.0))
-                    .w(px(360.0))
-                    .rounded_md()
-                    .bg(rgb(0x251f3d))
-                    .border_1()
-                    .border_color(theme.accent)
-                    .px_3()
-                    .py_2()
-                    .text_color(theme.text)
-                    .flex()
-                    .items_start()
-                    .gap_2()
-                    .child(div().flex_1().child(message.clone()))
-                    .child(
-                        div()
-                            .id("dismiss-notification")
-                            .px_1()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(theme.panel_hover))
-                            .text_color(theme.muted_text)
-                            .child("×")
-                            .on_click(cx.listener(Self::dismiss_notification)),
-                    )
-            }))
             .children(sync_modal)
             .children(import_modal)
             .children(export_modal)
@@ -2433,6 +2437,7 @@ impl Render for RootView {
             .children(add_modal)
             .children(delete_modal)
             .children(reset_modal)
+            .children(notification_toast)
     }
 }
 
