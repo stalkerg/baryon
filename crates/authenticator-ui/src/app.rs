@@ -523,6 +523,10 @@ fn token_drag_autoscroll_delta(
     }
 }
 
+fn dismiss_open_item_menu(item_menu_open: &mut Option<String>) -> bool {
+    item_menu_open.take().is_some()
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum ProtonAuthStatus {
     SignedOut,
@@ -1236,7 +1240,7 @@ impl RootView {
             cx.notify();
             return;
         }
-        if self.item_menu_open.take().is_some() {
+        if dismiss_open_item_menu(&mut self.item_menu_open) {
             cx.notify();
             return;
         }
@@ -4379,6 +4383,7 @@ fn item_card(
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
                 this.toggle_item_menu(right_click_id.clone(), cx);
             }),
         )
@@ -4582,6 +4587,7 @@ fn item_action_menu(
     let delete_id = item.id.clone();
 
     div()
+        .id(SharedString::from(format!("item-menu-{}", item.id)))
         .absolute()
         .right_0()
         .top_0()
@@ -4595,6 +4601,16 @@ fn item_action_menu(
         .flex()
         .flex_col()
         .gap_1()
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            if dismiss_open_item_menu(&mut this.item_menu_open) {
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
         .child(menu_item(
             "Edit",
             theme,
@@ -4882,11 +4898,11 @@ mod tests {
         AddFormValues, DEFAULT_WINDOW_WIDTH, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime,
         ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS,
         TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING,
-        TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, entry_form_payload_from_values,
-        issuer_initials, item_display_name, looks_like_supported_authenticator_uri,
-        next_focus_index, ordered_ids_after_drag_drop, ordered_ids_after_move,
-        requires_proton_key_unlock, settings_row_has_separator, sync_summary_message,
-        token_drag_autoscroll_delta,
+        TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, dismiss_open_item_menu,
+        entry_form_payload_from_values, issuer_initials, item_display_name,
+        looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
+        ordered_ids_after_move, requires_proton_key_unlock, settings_row_has_separator,
+        sync_summary_message, token_drag_autoscroll_delta,
     };
     use authenticator_app::SyncSummary;
     use authenticator_domain::{EntryType, OtpAlgorithm};
@@ -4905,6 +4921,14 @@ mod tests {
         assert_eq!(item_display_name("Proton", ""), "Proton");
         assert_eq!(item_display_name("", "alice"), "alice");
         assert_eq!(item_display_name("", ""), "code");
+    }
+
+    #[test]
+    fn item_menu_dismissal_reports_when_state_changed() {
+        let mut open = Some("item-1".to_string());
+        assert!(dismiss_open_item_menu(&mut open));
+        assert_eq!(open, None);
+        assert!(!dismiss_open_item_menu(&mut open));
     }
 
     #[test]
