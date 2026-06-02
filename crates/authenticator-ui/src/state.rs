@@ -44,6 +44,7 @@ pub struct AuthenticatorItemViewModel {
     pub next_code: String,
     pub period: u16,
     pub remaining_seconds: u16,
+    pub has_sync_metadata: bool,
 }
 
 impl AuthenticatorAppState {
@@ -79,6 +80,7 @@ impl AuthenticatorAppState {
                     next_code: code.next_code.clone(),
                     period: code.period,
                     remaining_seconds: item.period - (now % item.period as u64) as u16,
+                    has_sync_metadata: item.sync_metadata.is_some(),
                 })
             })
             .collect();

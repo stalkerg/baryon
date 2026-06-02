@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 ## Current Stage
 
 - Stage: Phase 7 — GPUI UI parity with the original Tauri Authenticator app
-- Status: in progress — token-card clipboard works on KDE/Wayland; add/edit modal parity, native drag/drop reorder, context-menu outside-click dismissal, and original-style sync toggle behavior are implemented for cargo-run validation
+- Status: in progress — token-card clipboard works on KDE/Wayland; add/edit modal parity, native drag/drop reorder, context-menu outside-click dismissal, original-style sync toggle behavior, and original issuer-logo lookup/fallback are implemented for cargo-run validation
 - Last updated: 2026-06-02
 
 ## Governing Constraints
@@ -465,12 +465,22 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`.
+- Implemented original-style issuer logos on token cards:
+  - token cards now use the Rust `TOTPIssuerMapper` catalog reused from `proton-authenticator`, matching the original `issuerService.get_issuer_info(issuer)` behavior;
+  - matched issuers render the catalog-provided remote `icon_url` through GPUI's native `img` element;
+  - Baryon now installs a native GPUI HTTP client so remote issuer images can load without a browser/WebView;
+  - missing or failed logo loads fall back to the original single ASCII issuer initial, or `-`;
+  - items without sync metadata show a small logo-corner sync indicator while device sync is enabled, matching the original unsynced-item rule.
+- Validated the original-style issuer-logo pass without rebuilding Flatpak:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
 
 ## Test Coverage Snapshot
 
-- 91 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
+- 94 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
 - Covered areas include domain entry round trips, TOTP generation, debug redaction, AES-GCM failure paths, password verifier success/failure, libSQL migrations, encrypted storage, search over clear metadata, key rotation, destructive local reset, failed-unlock reset behavior, Proton export round trips, encrypted export round trips, encrypted backup writing, backup-state persistence, backup pruning, issuer-initial generation, local pending sync operation mapping, Proton session credential persistence, Proton auth UI status mapping, Authenticator API payload/base64/response-code mapping, remote key PGP encryption/decryption, remote entry encrypt/decrypt mapping, synced-delete tombstones, sync summary UI messaging, and restored-session key-unlock detection.
-- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup including remote-key and pending-order cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, stable ready-tab labels, Settings row separator placement, Tab focus wrapping, toast auto-dismiss lifetime, lowercase Proton passphrase-unlock error detection, add/edit form URI parsing and advanced-option payload mapping, Steam option normalization, pure token drag/drop reorder mapping, token-grid drag autoscroll edge behavior, token action-menu dismissal state, original-style Proton sync toggle state, a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency, and a guard that keeps the local GPUI Wayland clipboard serial patch wired.
+- New coverage includes Google Authenticator QR-image import success/failure, durable pending order storage, remote order replay derivation around unsynced local entries, pending-order snapshot restoration, local Proton disconnect cleanup including remote-key and pending-order cleanup, Authenticator reorder API payload shape, StoredCredentials JSON round trips, session restore from stored credentials, token refresh notification publishing, authenticated request header construction, user-key response mapping, 2FA response mapping, stable ready-tab labels, Settings row separator placement, Tab focus wrapping, toast auto-dismiss lifetime, lowercase Proton passphrase-unlock error detection, add/edit form URI parsing and advanced-option payload mapping, Steam option normalization, pure token drag/drop reorder mapping, token-grid drag autoscroll edge behavior, token action-menu dismissal state, original-style Proton sync toggle state, original issuer-logo catalog/fallback behavior, unsynced-item logo indicator state, GPUI HTTP client user-agent wiring, a Cargo metadata/manifests guard against reintroducing a `proton-sdk-rs2` path dependency, and a guard that keeps the local GPUI Wayland clipboard serial patch wired.
 - Flatpak validation now covers a full development `flatpak-builder --force-clean` release build without `proton-sdk-rs2`, plus sandbox smoke checks for installed files and dynamic-library resolution.
 
 ## Next Actions
@@ -478,10 +488,11 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 1. Manually launch `cargo run` and verify native drag/drop reorder across token cards, including top/bottom autoscroll with enough entries.
 2. Verify the expanded add/edit modal against the original Tauri form behavior.
 3. Test adding a manual TOTP with non-default digits/period/algorithm, a Steam entry, and a pasted `otpauth://` URI.
-4. Use `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` as the checklist before any further GPUI UI edits.
-5. Compare the GPUI Tokens destination, empty state, cards, Settings destination, and add/edit modal against the original Tauri app plus DD-001/DD-002.
-6. Re-test the real Proton login/2FA/key-unlock flow from `cargo run` and verify that sync fetches remote codes into the `Tokens` destination.
-7. Exercise deeper native sync scenarios against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
+4. Verify issuer logos load for known issuers such as Proton/GitHub/Google and that unknown issuers show the single-character fallback.
+5. Use `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` as the checklist before any further GPUI UI edits.
+6. Compare the GPUI Tokens destination, empty state, cards, Settings destination, and add/edit modal against the original Tauri app plus DD-001/DD-002/DD-003.
+7. Re-test the real Proton login/2FA/key-unlock flow from `cargo run` and verify that sync fetches remote codes into the `Tokens` destination.
+8. Exercise deeper native sync scenarios against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
 
 ## Open Decisions / Blockers
 

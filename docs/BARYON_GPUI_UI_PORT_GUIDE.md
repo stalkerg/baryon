@@ -170,6 +170,9 @@ Requirements:
 - no always-visible `Edit`, `Move up`, `Move down`, or `Delete` buttons on every card;
 - current code and next code have the same visual hierarchy as the original;
 - countdown is compact and card-local;
+- issuer logos use the same Rust issuer-mapper catalog as the original WASM service and may load the catalog-provided remote `icon_url`;
+- if no issuer logo is available or the image load fails, the fallback is the original single-character issuer fallback, not a custom per-token icon;
+- unsynced items show a small logo-corner sync indicator when device sync is enabled;
 - search highlighting appears in issuer/account text;
 - hidden-code and digit-style settings are respected when implemented.
 
@@ -288,6 +291,8 @@ Items:
 - [ ] Item actions are in context/overflow menu.
 - [ ] No visible Edit/Move/Delete buttons on every card.
 - [ ] Current code and next code hierarchy matches original.
+- [ ] Issuer-logo lookup/fallback behavior matches original `OtpLogo`.
+- [ ] Unsynced-item sync indicator appears over the issuer logo when device sync is enabled.
 - [ ] Search highlighting appears in issuer/account text.
 - [ ] Pending-delete tombstones are hidden.
 

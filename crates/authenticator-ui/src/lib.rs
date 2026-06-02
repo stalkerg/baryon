@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod components;
+mod gpui_http;
 pub mod state;
 pub mod theme;
 

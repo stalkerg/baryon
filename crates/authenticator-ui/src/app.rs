@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::components::text_input::{TextInput, bind_keys as bind_text_input_keys};
+use crate::gpui_http::BaryonGpuiHttpClient;
 use crate::state::{AppStatus, AuthenticatorAppState, AuthenticatorItemViewModel, unix_now};
 use crate::theme::Theme;
 use authenticator_app::{
@@ -15,15 +16,16 @@ use authenticator_sync::{
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
     AnyElement, App, Application, AsyncApp, Bounds, ClipboardItem, Context, Entity, Focusable,
-    IntoElement, KeyBinding, MouseButton, PathBuilder, PathPromptOptions, ScrollHandle,
+    IntoElement, KeyBinding, MouseButton, ObjectFit, PathBuilder, PathPromptOptions, ScrollHandle,
     SharedString, Subscription, Timer, WeakEntity, Window, WindowBounds, WindowOptions, actions,
-    canvas, div, point, prelude::*, px, rgb, rgba, size,
+    canvas, div, img, point, prelude::*, px, rgb, rgba, size,
 };
+use proton_authenticator::TOTPIssuerMapper;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::runtime::Runtime;
-use unicode_segmentation::UnicodeSegmentation;
 
 actions!(
     authenticator_root,
@@ -72,46 +74,50 @@ const TOTP_ALGORITHM_OPTIONS: [OtpAlgorithm; 3] = [
     OtpAlgorithm::Sha256,
     OtpAlgorithm::Sha512,
 ];
+static ISSUER_MAPPER: OnceLock<TOTPIssuerMapper> = OnceLock::new();
 
 pub fn run() {
     let runtime = Runtime::new().expect("failed to create Tokio runtime");
     let service = runtime.block_on(open_service(false));
-    Application::new().run(move |cx: &mut App| {
-        bind_text_input_keys(cx);
-        bind_root_keys(cx);
-        let bounds = Bounds::centered(
-            None,
-            size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
-            cx,
-        );
-        let mut runtime = Some(runtime);
-        let mut service = Some(service);
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(420.0), px(480.0))),
-                    ..Default::default()
-                },
-                move |_, cx| {
-                    cx.new(|cx| {
-                        RootView::new(
-                            runtime.take().expect("runtime consumed once"),
-                            service.take().expect("service consumed once"),
-                            cx,
-                        )
-                    })
-                },
-            )
-            .expect("failed to open GPUI window");
-        window
-            .update(cx, |view, window, cx| {
-                window.set_window_title("Baryon");
-                view.start_ticker(window, cx);
-            })
-            .expect("failed to start TOTP ticker");
-        cx.activate(true);
-    });
+    let http_client = BaryonGpuiHttpClient::new().expect("failed to create GPUI HTTP client");
+    Application::new()
+        .with_http_client(Arc::new(http_client))
+        .run(move |cx: &mut App| {
+            bind_text_input_keys(cx);
+            bind_root_keys(cx);
+            let bounds = Bounds::centered(
+                None,
+                size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+                cx,
+            );
+            let mut runtime = Some(runtime);
+            let mut service = Some(service);
+            let window = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        window_min_size: Some(size(px(420.0), px(480.0))),
+                        ..Default::default()
+                    },
+                    move |_, cx| {
+                        cx.new(|cx| {
+                            RootView::new(
+                                runtime.take().expect("runtime consumed once"),
+                                service.take().expect("service consumed once"),
+                                cx,
+                            )
+                        })
+                    },
+                )
+                .expect("failed to open GPUI window");
+            window
+                .update(cx, |view, window, cx| {
+                    window.set_window_title("Baryon");
+                    view.start_ticker(window, cx);
+                })
+                .expect("failed to start TOTP ticker");
+            cx.activate(true);
+        });
 }
 
 async fn open_service(
@@ -204,23 +210,29 @@ fn next_import_provider(provider: ImportProvider) -> ImportProvider {
 }
 
 fn issuer_initials(issuer: &str) -> String {
-    let words = issuer
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>();
-    let initials = if words.len() >= 2 {
-        words
-            .iter()
-            .take(2)
-            .filter_map(|word| word.graphemes(true).next())
-            .collect::<String>()
-    } else {
-        words
-            .first()
-            .map(|word| word.graphemes(true).take(2).collect::<String>())
-            .unwrap_or_else(|| "?".to_string())
-    };
-    initials.to_uppercase()
+    issuer
+        .trim()
+        .chars()
+        .find(|character| character.is_ascii_alphanumeric())
+        .map(|character| character.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn issuer_icon_url(issuer: &str) -> Option<String> {
+    let issuer = issuer.trim();
+    if issuer.is_empty() {
+        return None;
+    }
+
+    ISSUER_MAPPER
+        .get_or_init(TOTPIssuerMapper::new)
+        .lookup(issuer)
+        .map(|info| info.icon_url)
+        .filter(|url| !url.trim().is_empty())
+}
+
+fn item_sync_indicator_enabled(sync_enabled: bool, has_sync_metadata: bool) -> bool {
+    sync_enabled && !has_sync_metadata
 }
 
 fn sync_summary_message(summary: &SyncSummary) -> String {
@@ -2800,6 +2812,10 @@ impl Render for RootView {
                     token_grid_scroll_handle: self.token_grid_scroll_handle.clone(),
                     proton_status: &self.proton_auth_status,
                     sync_in_progress: self.proton_sync_in_progress,
+                    sync_enabled: proton_sync_toggle_checked(
+                        &self.proton_auth_status,
+                        self.proton_session.is_some(),
+                    ),
                     item_menu_open: self.item_menu_open.as_ref(),
                     hide_codes: self.hide_codes,
                     digit_style: self.digit_style,
@@ -2893,6 +2909,7 @@ struct MainContentProps<'a> {
     token_grid_scroll_handle: ScrollHandle,
     proton_status: &'a ProtonAuthStatus,
     sync_in_progress: bool,
+    sync_enabled: bool,
     item_menu_open: Option<&'a String>,
     hide_codes: bool,
     digit_style: DigitStyle,
@@ -3034,6 +3051,10 @@ fn tokens_page(
                     menu_open,
                     search_query: &props.state.search_query,
                     drag_enabled,
+                    syncing: item_sync_indicator_enabled(
+                        props.sync_enabled,
+                        item.has_sync_metadata,
+                    ),
                 },
                 cx,
             )
@@ -4341,6 +4362,7 @@ struct TokenCardProps<'a> {
     menu_open: bool,
     search_query: &'a str,
     drag_enabled: bool,
+    syncing: bool,
 }
 
 fn item_card(
@@ -4426,7 +4448,7 @@ fn item_card(
                 .flex()
                 .items_start()
                 .gap_2()
-                .child(issuer_badge(theme, &item.issuer))
+                .child(otp_logo(theme, &item.issuer, props.syncing))
                 .child(
                     div()
                         .flex_1()
@@ -4514,19 +4536,73 @@ fn item_card(
         .children(props.menu_open.then(|| item_action_menu(item, theme, cx)))
 }
 
-fn issuer_badge(theme: Theme, issuer: &str) -> impl IntoElement {
+fn otp_logo(theme: Theme, issuer: &str, syncing: bool) -> impl IntoElement {
+    let fallback = issuer_initials(issuer);
+    let content = issuer_icon_url(issuer)
+        .map(|url| {
+            let loading_fallback = fallback.clone();
+            let error_fallback = fallback.clone();
+            img(url)
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .with_loading(move || issuer_fallback_logo(theme, loading_fallback.clone()))
+                .with_fallback(move || issuer_fallback_logo(theme, error_fallback.clone()))
+                .into_any_element()
+        })
+        .unwrap_or_else(|| issuer_fallback_logo(theme, fallback));
+
     div()
+        .relative()
         .w(px(36.0))
         .h(px(36.0))
-        .rounded(px(8.0))
-        .bg(rgb(0x24212b))
-        .border_1()
-        .border_color(theme.border)
-        .text_color(theme.text)
+        .flex_shrink_0()
+        .child(
+            div()
+                .size_full()
+                .rounded(px(8.0))
+                .bg(rgb(0x24212b))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(content),
+        )
+        .children(syncing.then(|| sync_logo_indicator(theme)))
+}
+
+fn issuer_fallback_logo(theme: Theme, fallback: String) -> AnyElement {
+    div()
+        .size_full()
         .flex()
         .items_center()
         .justify_center()
-        .child(issuer_initials(issuer))
+        .text_size(px(24.0))
+        .line_height(px(28.0))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme.accent)
+        .child(fallback)
+        .into_any_element()
+}
+
+fn sync_logo_indicator(theme: Theme) -> AnyElement {
+    div()
+        .absolute()
+        .top(px(-4.0))
+        .right(px(-4.0))
+        .w(px(14.0))
+        .h(px(14.0))
+        .rounded_full()
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.accent)
+        .child(
+            div()
+                .m(px(3.0))
+                .size(px(6.0))
+                .rounded_full()
+                .bg(theme.accent),
+        )
+        .into_any_element()
 }
 
 fn countdown_donut(theme: Theme, fill_ratio: f32) -> impl IntoElement {
@@ -4972,21 +5048,40 @@ mod tests {
         ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS,
         TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING,
         TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, dismiss_open_item_menu,
-        entry_form_payload_from_values, issuer_initials, item_display_name,
-        looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
-        ordered_ids_after_move, proton_sync_toggle_checked, proton_sync_toggle_loading,
-        requires_proton_key_unlock, settings_row_has_separator, sync_summary_message,
-        token_drag_autoscroll_delta,
+        entry_form_payload_from_values, issuer_icon_url, issuer_initials, item_display_name,
+        item_sync_indicator_enabled, looks_like_supported_authenticator_uri, next_focus_index,
+        ordered_ids_after_drag_drop, ordered_ids_after_move, proton_sync_toggle_checked,
+        proton_sync_toggle_loading, requires_proton_key_unlock, settings_row_has_separator,
+        sync_summary_message, token_drag_autoscroll_delta,
     };
     use authenticator_app::SyncSummary;
     use authenticator_domain::{EntryType, OtpAlgorithm};
     use gpui::{Bounds, point, px};
 
     #[test]
-    fn issuer_initials_use_words_or_first_graphemes() {
-        assert_eq!(issuer_initials("Proton Mail"), "PM");
-        assert_eq!(issuer_initials("GitHub"), "GI");
-        assert_eq!(issuer_initials("  "), "?");
+    fn issuer_initials_match_original_otp_logo_fallback() {
+        assert_eq!(issuer_initials("Proton Mail"), "P");
+        assert_eq!(issuer_initials("GitHub"), "G");
+        assert_eq!(issuer_initials("  "), "-");
+        assert_eq!(issuer_initials("42 services"), "4");
+        assert_eq!(issuer_initials("Яндекс"), "-");
+    }
+
+    #[test]
+    fn issuer_icon_url_uses_original_issuer_mapper_catalog() {
+        assert_eq!(
+            issuer_icon_url("protonMail").as_deref(),
+            Some("https://proton.me/favicons/apple-touch-icon.png")
+        );
+        assert!(issuer_icon_url("non existing domain").is_none());
+        assert!(issuer_icon_url(" ").is_none());
+    }
+
+    #[test]
+    fn sync_indicator_matches_original_unsynced_item_rule() {
+        assert!(item_sync_indicator_enabled(true, false));
+        assert!(!item_sync_indicator_enabled(true, true));
+        assert!(!item_sync_indicator_enabled(false, false));
     }
 
     #[test]

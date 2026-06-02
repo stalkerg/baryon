@@ -65,3 +65,24 @@ Baryon token cards use a solid native surface with a thin border, compact radius
 - The cards stay close to the original structure and behavior: issuer/name, countdown, divider, current code, next code, whole-card copy, and right-click item actions.
 - The card face is less decorative than the original, but more predictable for native GPUI rendering.
 - Countdown refresh should stay at one central once-per-second tick unless a future measured profile proves that a different cadence is needed.
+
+## DD-003 — Token Issuer Logos Use the Original Issuer Catalog
+
+- Status: accepted
+- Date: 2026-06-02
+
+### Context
+
+The original React/Tauri app did not store custom per-token icons. Its `OtpLogo` component resolved issuer metadata through the shared issuer mapper and rendered the matched `icon_url`, falling back to a single issuer character.
+
+### Decision
+
+Baryon resolves token-card logos through the Rust `TOTPIssuerMapper` catalog reused from `proton-authenticator`. Catalog matches render the catalog-provided remote `icon_url` through GPUI's native image element and Baryon's GPUI HTTP client.
+
+Missing or failed icons fall back to the original single ASCII issuer initial, or `-`.
+
+### Consequences
+
+- These are issuer-based service logos, not user-custom per-token icons.
+- The logo request is limited to the fixed catalog URL for the matched issuer and does not include token secrets or account names.
+- This keeps the GPUI port aligned with the original app without introducing a browser, WebView, Tauri, React, or JS image path.

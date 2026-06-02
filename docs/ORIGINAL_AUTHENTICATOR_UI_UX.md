@@ -184,6 +184,9 @@ Card structure:
 Observed details:
 
 - logo/icon at the left, about 36x36;
+- the logo is rendered by `OtpLogo`, which looks up issuer metadata through `issuerService.get_issuer_info(issuer)`;
+- when issuer metadata has `icon_url`, the card renders that image with cover fit inside the 36x36 logo box;
+- when no issuer icon is found, the fallback is the first ASCII letter/digit from the trimmed issuer, uppercased, or `-`;
 - issuer title and account/name subtitle;
 - OTP countdown indicator at the top right;
 - divider line;
@@ -193,7 +196,7 @@ Observed details:
 - supports hidden-code display;
 - supports plain and boxed digit styles;
 - supports code-change animation setting;
-- shows a syncing indicator if sync is enabled and the item lacks sync metadata.
+- shows a small syncing indicator over the logo if sync is enabled and the item lacks sync metadata.
 
 `main.scss` styles cards with a subtle highlighted background, thin border, shadow, 18px radius, 16px padding, and hover/active feedback.
 
