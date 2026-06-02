@@ -230,6 +230,12 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - add/edit, settings, delete confirmation, and local reset now render as modal overlays;
   - settings groups now contain Security, Device sync, Backups, Appearance, and Manage your data;
   - item cards now render in a wrapping grid, copy the code on card click, support right-click/overflow item actions, show issuer badge, countdown indicator, next code, search highlighting, hide-code toggle, and plain/boxed digit style.
+- Implemented a follow-up UI parity cleanup after the 2026-06-02 09:31 screenshot:
+  - removed the startup storage/debug notification from the empty state;
+  - changed notifications into bottom-right toast overlays instead of full-width content rows;
+  - made search live through a GPUI `TextInput` observer, matching the original app's immediate search behavior;
+  - removed the extra `Search` button from the navbar;
+  - clearing search no longer emits a noisy notification.
 - Validated the first Phase 7 GPUI UI parity pass with:
   - `cargo fmt --all -- --check`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;

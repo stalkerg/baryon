@@ -15,8 +15,8 @@ use authenticator_sync::{
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
     AnyElement, App, Application, Bounds, ClipboardItem, Context, Entity, Focusable, IntoElement,
-    KeyBinding, MouseButton, PathPromptOptions, SharedString, Timer, Window, WindowBounds,
-    WindowOptions, actions, div, prelude::*, px, rgb, rgba, size,
+    KeyBinding, MouseButton, PathPromptOptions, SharedString, Subscription, Timer, Window,
+    WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, rgba, size,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -287,6 +287,7 @@ struct RootView {
     state: AuthenticatorAppState,
     theme: Theme,
     search_input: Entity<TextInput>,
+    _search_subscription: Subscription,
     proton_username: Entity<TextInput>,
     proton_password: Entity<TextInput>,
     proton_second_factor_code: Entity<TextInput>,
@@ -311,6 +312,15 @@ struct RootView {
 impl RootView {
     fn new(runtime: Runtime, service: UiService, cx: &mut Context<Self>) -> Self {
         let search_input = cx.new(|cx| TextInput::new("Search issuer or account", cx));
+        let search_subscription = cx.observe(&search_input, |this, input, cx| {
+            let query = input.read(cx).text();
+            if this.state.search_query != query {
+                this.state.search_query = query;
+                this.item_menu_open = None;
+                this.reload_current_items_with(None);
+                cx.notify();
+            }
+        });
         let proton_username = cx.new(|cx| TextInput::new("Proton username or email", cx));
         let proton_password = cx.new(|cx| TextInput::new_secure("Proton password", cx));
         let proton_second_factor_code = cx.new(|cx| TextInput::new("2FA code", cx));
@@ -342,15 +352,10 @@ impl RootView {
                 (
                     Some(session),
                     ProtonAuthStatus::Authenticated { username },
-                    "Native GPUI app is using local libSQL storage; Proton session restored from Secret Service."
-                        .to_string(),
+                    String::new(),
                 )
             }
-            Ok(None) => (
-                None,
-                ProtonAuthStatus::SignedOut,
-                "Native GPUI app is using local libSQL storage".to_string(),
-            ),
+            Ok(None) => (None, ProtonAuthStatus::SignedOut, String::new()),
             Err(err) => (
                 None,
                 ProtonAuthStatus::Error {
@@ -374,6 +379,7 @@ impl RootView {
             state: AuthenticatorAppState::new(AppStatus::Launching),
             theme: Theme::dark(),
             search_input,
+            _search_subscription: search_subscription,
             proton_username,
             proton_password,
             proton_second_factor_code,
@@ -394,7 +400,11 @@ impl RootView {
             hide_codes: false,
             digit_style: DigitStyle::Plain,
         };
-        this.reload_current_items(startup_notification);
+        if startup_notification.is_empty() {
+            this.reload_current_items_with(None);
+        } else {
+            this.reload_current_items(startup_notification);
+        }
         this
     }
 
@@ -421,6 +431,10 @@ impl RootView {
     }
 
     fn reload_current_items(&mut self, notification: String) {
+        self.reload_current_items_with(Some(notification));
+    }
+
+    fn reload_current_items_with(&mut self, notification: Option<String>) {
         let query = self.state.search_query.clone();
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
@@ -432,7 +446,7 @@ impl RootView {
                 match items {
                     Ok(items) => {
                         self.loaded_items = items;
-                        self.refresh_codes(Some(notification));
+                        self.refresh_codes(notification);
                     }
                     Err(err) => {
                         self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
@@ -518,42 +532,15 @@ impl RootView {
         cx.notify();
     }
 
-    fn apply_search(
-        &mut self,
-        _event: &gpui::ClickEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let query = self.search_input.read(cx).text();
-        match self.service.as_ref() {
-            Ok(service) if service.is_ready() => {
-                match self.runtime.block_on(service.search_items(&query)) {
-                    Ok(items) => {
-                        self.loaded_items = items;
-                        self.state.search_query = query;
-                        self.refresh_codes(Some("Search updated".to_string()));
-                    }
-                    Err(err) => {
-                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
-                    }
-                }
-            }
-            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
-            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
-        }
-        cx.notify();
-    }
-
     fn clear_search(
         &mut self,
         _event: &gpui::ClickEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.item_menu_open = None;
         self.search_input
             .update(cx, |input, cx| input.set_text("", cx));
-        self.state.search_query.clear();
-        self.reload_current_items("Search cleared".to_string());
         cx.notify();
     }
 
@@ -2031,6 +2018,12 @@ impl Render for RootView {
             .child(content)
             .children(self.state.notification.iter().map(|message| {
                 div()
+                    .absolute()
+                    .right_0()
+                    .bottom_0()
+                    .mr(px(24.0))
+                    .mb(px(24.0))
+                    .w(px(360.0))
                     .rounded_md()
                     .bg(rgb(0x251f3d))
                     .border_1()
@@ -2120,10 +2113,6 @@ fn main_content(
                 .h(px(48.0))
                 .child(primary_button("Add", cx.listener(RootView::open_add_form)))
                 .child(div().flex_1().child(props.search_input.clone()))
-                .child(secondary_button(
-                    "Search",
-                    cx.listener(RootView::apply_search),
-                ))
                 .children(
                     search_active
                         .then(|| secondary_button("Clear", cx.listener(RootView::clear_search))),
