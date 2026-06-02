@@ -215,13 +215,15 @@ Missing or incomplete:
 
 #### 9. Error and recovery screen polish
 
-Baryon has a full-screen error panel, but it is still simpler than the original recovery posture.
+Implemented in Baryon after this plan refresh:
+
+- fatal error screen has clearer `Baryon could not continue` copy;
+- fatal error screen offers `View logs`;
+- import provider/password/file errors stay inside the import modal instead of becoming fatal whole-app errors.
 
 Missing or incomplete:
 
-- clearer fatal boot/init error screen copy;
-- recovery actions where safe: open logs, reset local data, retry initialization;
-- avoid treating recoverable import/export/provider errors as fatal whole-app errors.
+- reset/retry recovery actions can be added only where the underlying service state makes them safe.
 
 #### 10. Window/runtime integration parity
 

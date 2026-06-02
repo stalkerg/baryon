@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 ## Current Stage
 
 - Stage: Phase 7 — GPUI UI parity with the original Tauri Authenticator app
-- Status: in progress — token-card clipboard works on KDE/Wayland; add/edit modal parity, native drag/drop reorder, context-menu outside-click dismissal, original-style sync toggle behavior, original issuer-logo lookup, gradient fallback glyphs, light-theme fallback-logo badge polish, Baryon app icons, restrained in-app icon placement, persisted UI settings, the original Automatic/Dark/Light theme selector, theme-aware native text inputs, original-style countdown numbers, export/backup confirmation flows, app-lock disable/change state, fallback-key secure-now flow, backup disable/last-backup display, original-style import guidance/multi-file QR/result feedback, Settings support/log actions, native file logging, Device sync intro/signup copy, and token-card keyboard copy/delete selection are implemented for cargo-run validation
+- Status: in progress — token-card clipboard works on KDE/Wayland; add/edit modal parity, native drag/drop reorder, context-menu outside-click dismissal, original-style sync toggle behavior, original issuer-logo lookup, gradient fallback glyphs, light-theme fallback-logo badge polish, Baryon app icons, restrained in-app icon placement, persisted UI settings, the original Automatic/Dark/Light theme selector, theme-aware native text inputs, original-style countdown numbers, export/backup confirmation flows, app-lock disable/change state, fallback-key secure-now flow, backup disable/last-backup display, original-style import guidance/multi-file QR/result feedback, Settings support/log actions, native file logging, Device sync intro/signup copy, token-card keyboard copy/delete selection, and fatal-error log access are implemented for cargo-run validation
 - Last updated: 2026-06-02
 
 ## Governing Constraints
@@ -566,6 +566,10 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `Enter` and `Space` copy the selected token when no modal/text field is active;
   - `Delete` opens the delete confirmation for the selected token when no modal/text field is active.
 
+- Polished fatal error recovery surface:
+  - app-level fatal error screen now uses clearer copy (`Baryon could not continue`);
+  - the screen offers `View logs`, reusing the native log-folder opener.
+
 ## Test Coverage Snapshot
 
 - 119 Rust unit/integration-style tests currently pass across app/domain/security/storage/import/sync/ui/proton-auth-native crates plus the root dependency-guard integration test.
@@ -590,10 +594,11 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 13. Verify import provider groups, unsupported Authy/Microsoft copy, encrypted-import password retry, Google QR multi-file import, and import result feedback.
 14. Verify Settings support links, View logs, and that `baryon.log` is written during `cargo run`.
 15. Verify selected token keyboard copy with Enter/Space and delete confirmation with Delete when search is not focused.
-16. Use `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` as the checklist before any further GPUI UI edits.
-17. Compare the GPUI Tokens destination, empty state, cards, Settings destination, and add/edit modal against the original Tauri app plus DD-001/DD-002/DD-003.
-18. Re-test the real Proton login/2FA/key-unlock flow from `cargo run` and verify that sync fetches remote codes into the `Tokens` destination.
-19. Exercise deeper native sync scenarios against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
+16. Verify fatal error screen `View logs` if a boot/storage error is encountered.
+17. Use `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` as the checklist before any further GPUI UI edits.
+18. Compare the GPUI Tokens destination, empty state, cards, Settings destination, and add/edit modal against the original Tauri app plus DD-001/DD-002/DD-003.
+19. Re-test the real Proton login/2FA/key-unlock flow from `cargo run` and verify that sync fetches remote codes into the `Tokens` destination.
+20. Exercise deeper native sync scenarios against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
 
 ## Open Decisions / Blockers
 

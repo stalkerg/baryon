@@ -3573,7 +3573,7 @@ impl Render for RootView {
                     .into_any_element()
             }
             AppStatus::Error(message) => {
-                centered_screen(status_panel(theme, "Error", message.clone()).into_any_element())
+                centered_screen(fatal_error_panel(theme, message.clone(), cx).into_any_element())
                     .into_any_element()
             }
             AppStatus::Locked => {
@@ -5620,7 +5620,11 @@ fn fallback_consent(theme: Theme, reason: String, cx: &mut Context<RootView>) ->
         .child(primary_button("I accept fallback key storage", cx.listener(RootView::accept_fallback)))
 }
 
-fn status_panel(theme: Theme, title: &str, message: String) -> impl IntoElement {
+fn fatal_error_panel(
+    theme: Theme,
+    message: String,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
     div()
         .rounded_md()
         .bg(theme.panel)
@@ -5630,8 +5634,20 @@ fn status_panel(theme: Theme, title: &str, message: String) -> impl IntoElement 
         .flex()
         .flex_col()
         .gap_2()
-        .child(div().text_xl().child(title.to_string()))
+        .child(div().text_xl().child("Baryon could not continue"))
         .child(div().text_color(theme.muted_text).child(message))
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.muted_text)
+                .child("Open logs for details, then restart Baryon after fixing the underlying problem."),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .child(secondary_button("View logs", cx.listener(RootView::open_logs_folder))),
+        )
 }
 
 struct TokenCardProps<'a> {
