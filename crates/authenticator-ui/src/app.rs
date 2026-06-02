@@ -3798,12 +3798,10 @@ fn item_card(
         .overflow_hidden()
         .cursor_pointer()
         .hover(move |style| style.bg(theme.panel_hover))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.copy_code_to_clipboard(copy_code.clone(), cx);
-            }),
-        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.copy_code_to_clipboard(copy_code.clone(), cx);
+        }))
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _, _, cx| {

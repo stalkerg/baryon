@@ -7,7 +7,7 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 ## Current Stage
 
 - Stage: Phase 7 — GPUI UI parity with the original Tauri Authenticator app
-- Status: in progress — Settings section separator polish is implemented and validated with Cargo checks; next manual launch should verify that section bottom borders no longer look doubled, including Backups
+- Status: in progress — GPUI-only clipboard copy path now follows the Zed-style `on_click` handler; next manual launch should verify regular clipboard copy from token cards
 - Last updated: 2026-06-02
 
 ## Governing Constraints
@@ -399,6 +399,16 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
   - `cargo fmt --all`;
   - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
   - `cargo test --workspace --locked`.
+- Reverted the exploratory arboard clipboard WIP and returned to a GPUI-only clipboard path.
+- Changed token-card copy to match Zed's normal copy-button model more closely:
+  - whole-card copy now runs from GPUI `on_click` instead of left `on_mouse_down`;
+  - the click handler stops propagation before writing the code through `cx.write_to_clipboard`;
+  - the existing GPUI primary-selection write and copy toast remain in the same code path;
+  - no external clipboard dependency or shell command fallback was introduced.
+- Validated the GPUI-only clipboard-path change without rebuilding Flatpak:
+  - `cargo fmt --all -- --check`;
+  - `cargo clippy --workspace --locked --all-targets -- -D warnings`;
+  - `cargo test --workspace --locked`.
 
 ## Test Coverage Snapshot
 
@@ -409,12 +419,12 @@ This file is the durable execution log for the native GPUI Baryon build. Before 
 
 ## Next Actions
 
-1. Use `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` as the checklist before any further GPUI UI edits.
-2. Manually launch `cargo run` and compare the GPUI Tokens destination, empty state, cards, Settings destination, and add/edit modal against the original Tauri app plus DD-001.
-3. Re-test the real Proton login/2FA flow from `cargo run`; if Baryon opens the key-unlock prompt, enter the Proton/mailbox password and verify that sync then fetches remote codes into the `Tokens` destination.
-4. Polish any remaining visual parity issues found during manual comparison.
-5. Exercise deeper native sync scenarios against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
-6. Improve sync progress reporting if real-account validation shows long-running phases need separate status messages.
+1. Manually launch `cargo run` and verify token-card copy places the current code in the regular desktop clipboard.
+2. If GPUI-only `on_click` copy still does not work on the user's compositor, stop and decide whether to patch GPUI's Wayland clipboard serial handling instead of adding a third-party clipboard backend.
+3. Use `docs/ORIGINAL_AUTHENTICATOR_UI_UX.md` as the checklist before any further GPUI UI edits.
+4. Compare the GPUI Tokens destination, empty state, cards, Settings destination, and add/edit modal against the original Tauri app plus DD-001.
+5. Re-test the real Proton login/2FA/key-unlock flow from `cargo run` and verify that sync fetches remote codes into the `Tokens` destination.
+6. Exercise deeper native sync scenarios against a real Proton account from `cargo run` and fix any protocol mismatches cleanly.
 
 ## Open Decisions / Blockers
 
