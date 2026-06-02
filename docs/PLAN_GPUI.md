@@ -58,7 +58,7 @@ Implemented baseline:
 - Remote key handling, entry encryption/decryption, sync operation calculation, create/update/delete/reorder, and local disconnect cleanup.
 - Flatpak development packaging, desktop metadata, AppStream metadata, icons, and local dev desktop-asset installer.
 - GPUI Wayland clipboard patch for mouse-triggered clipboard writes.
-- 115 Rust tests currently cover storage/security/import/sync/UI behavior and dependency guards.
+- 117 Rust tests currently cover storage/security/import/sync/UI behavior and dependency guards.
 
 The next phase should not rebuild the app from scratch. It should close the remaining differences with the original React/Tauri Proton Authenticator app and validate the real Proton sync path.
 
@@ -120,17 +120,20 @@ Test and fix cleanly:
 
 #### 2. Import UX parity
 
-Baryon can import supported formats, but the UI is simpler than the original.
+Baryon now implements most original-style import UX without using web UI.
+
+Implemented in Baryon after this plan refresh:
+
+- grouped provider choices by product/provider instead of cycling through low-level variants;
+- provider instructions before choosing files;
+- unsupported Authy and Microsoft Authenticator entries that explain manual import is required;
+- Google Authenticator multi-file QR-image import;
+- encrypted-provider password retry flow that stays inside the import modal;
+- detailed import result feedback for imported/skipped entries and per-file failures.
 
 Missing or incomplete:
 
-- original-style provider dropdown grouped by product/provider instead of cycling through low-level variants;
-- provider instruction modal before choosing files;
-- unsupported Authy and Microsoft entries that explain manual import is required;
-- Google Authenticator multi-file QR import; Baryon currently prompts for one file;
-- file-picker extension filters per provider;
-- password-required retry flow that stays inside the import modal instead of turning into a fatal app error;
-- detailed import result UI for imported/skipped entries, not only a short toast.
+- native file-picker extension filters per provider. Current GPUI `PathPromptOptions` exposes files/directories/multiple/prompt, but not provider-specific extension filters, so Baryon shows expected-file hints instead of pretending filters exist.
 
 #### 3. Export and backup modal parity
 
