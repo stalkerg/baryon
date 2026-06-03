@@ -23,7 +23,7 @@ use gpui::{
 };
 use proton_authenticator::TOTPIssuerMapper;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::runtime::Runtime;
@@ -273,103 +273,184 @@ fn display_file_name(path: &std::path::Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn import_provider_label(provider: ImportProvider) -> &'static str {
-    match provider {
-        ImportProvider::TwoFas => "2FAS",
-        ImportProvider::AegisJson => "Aegis JSON",
-        ImportProvider::AegisTxt => "Aegis TXT",
-        ImportProvider::BitwardenCsv => "Bitwarden CSV",
-        ImportProvider::BitwardenJson => "Bitwarden JSON",
-        ImportProvider::EnteTxt => "Ente TXT",
-        ImportProvider::EnteEncrypted => "Ente encrypted",
-        ImportProvider::GoogleAuthenticatorUri => "Google Authenticator URI",
-        ImportProvider::GoogleAuthenticatorQrImage => "Google Authenticator QR image",
-        ImportProvider::LastPassJson => "LastPass JSON",
-        ImportProvider::ProtonAuthenticatorJson => "Proton Authenticator JSON",
-        ImportProvider::ProtonAuthenticatorEncryptedJson => "Proton Authenticator encrypted JSON",
-        ImportProvider::ProtonPassZip => "Proton Pass ZIP",
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ImportSource {
+    TwoFas,
+    Aegis,
+    Authy,
+    Bitwarden,
+    Ente,
+    Google,
+    LastPass,
+    Microsoft,
+    ProtonAuthenticator,
+    ProtonPass,
+}
+
+const IMPORT_SOURCE_ORDER: [ImportSource; 10] = [
+    ImportSource::TwoFas,
+    ImportSource::Aegis,
+    ImportSource::Authy,
+    ImportSource::Bitwarden,
+    ImportSource::Ente,
+    ImportSource::Google,
+    ImportSource::LastPass,
+    ImportSource::Microsoft,
+    ImportSource::ProtonAuthenticator,
+    ImportSource::ProtonPass,
+];
+
+const GOOGLE_IMPORT_LINES: &[&str] = &[
+    "Go to Settings > Transfer accounts > Export accounts.",
+    "This creates one or more QR codes that can be imported here.",
+];
+const TWOFAS_IMPORT_LINES: &[&str] = &[
+    "Go to Settings > 2FAS Backup > Export.",
+    "This creates a 2FAS file that can be imported here.",
+];
+const AEGIS_IMPORT_LINES: &[&str] = &[
+    "Go to Settings > Import & Export > Export.",
+    "This creates a JSON or TXT file that can be imported here.",
+];
+const BITWARDEN_IMPORT_LINES: &[&str] = &[
+    "Go to Settings > Export.",
+    "This creates a JSON or CSV file that can be imported here.",
+];
+const ENTE_IMPORT_LINES: &[&str] = &[
+    "Go to Settings > Data > Export codes.",
+    "Choose Plain text. This creates a TXT file that can be imported here.",
+];
+const LASTPASS_IMPORT_LINES: &[&str] = &[
+    "Go to Settings > Transfer accounts > Export accounts to file.",
+    "This creates a JSON file that can be imported here.",
+];
+const PROTON_AUTHENTICATOR_IMPORT_LINES: &[&str] = &[
+    "Go to Settings > Export.",
+    "This creates a JSON file that can be imported here.",
+];
+const PROTON_PASS_IMPORT_LINES: &[&str] = &[
+    "Go to Settings > Export.",
+    "Choose ZIP. This creates a ZIP file that can be imported here.",
+];
+const AUTHY_IMPORT_LINES: &[&str] = &[
+    "Authy does not currently provide a supported bulk export.",
+    "Import your codes manually for now.",
+];
+const MICROSOFT_IMPORT_LINES: &[&str] = &[
+    "Microsoft Authenticator does not currently provide a supported bulk export.",
+    "Import your codes manually for now.",
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ImportModalStep {
+    SourcePicker,
+    Instructions,
+    Password,
+}
+
+fn import_source_label(source: ImportSource) -> &'static str {
+    match source {
+        ImportSource::TwoFas => "2FAS",
+        ImportSource::Aegis => "Aegis",
+        ImportSource::Authy => "Authy",
+        ImportSource::Bitwarden => "Bitwarden",
+        ImportSource::Ente => "Ente",
+        ImportSource::Google => "Google",
+        ImportSource::LastPass => "LastPass",
+        ImportSource::Microsoft => "Microsoft",
+        ImportSource::ProtonAuthenticator => "Proton Authenticator",
+        ImportSource::ProtonPass => "Proton Pass",
     }
 }
 
-fn import_provider_short_label(provider: ImportProvider) -> &'static str {
-    match provider {
-        ImportProvider::TwoFas => "2FAS",
-        ImportProvider::AegisJson => "Aegis JSON",
-        ImportProvider::AegisTxt => "Aegis TXT",
-        ImportProvider::BitwardenCsv => "Bitwarden CSV",
-        ImportProvider::BitwardenJson => "Bitwarden JSON",
-        ImportProvider::EnteTxt => "Ente TXT",
-        ImportProvider::EnteEncrypted => "Ente encrypted",
-        ImportProvider::GoogleAuthenticatorUri => "Google URI",
-        ImportProvider::GoogleAuthenticatorQrImage => "Google QR",
-        ImportProvider::LastPassJson => "LastPass JSON",
-        ImportProvider::ProtonAuthenticatorJson => "Proton JSON",
-        ImportProvider::ProtonAuthenticatorEncryptedJson => "Proton encrypted",
-        ImportProvider::ProtonPassZip => "Pass ZIP",
-    }
+fn import_source_supported(source: ImportSource) -> bool {
+    !matches!(source, ImportSource::Authy | ImportSource::Microsoft)
 }
 
-fn import_provider_instruction(provider: ImportProvider) -> &'static str {
-    match provider {
-        ImportProvider::TwoFas => {
-            "Choose the 2FAS export file. If the export was protected, enter its password before importing."
-        }
-        ImportProvider::AegisJson => {
-            "Choose an Aegis JSON export. Encrypted Aegis exports need the export password."
-        }
-        ImportProvider::AegisTxt => "Choose a plain Aegis text export.",
-        ImportProvider::BitwardenCsv => "Choose a Bitwarden authenticator CSV export.",
-        ImportProvider::BitwardenJson => "Choose a Bitwarden authenticator JSON export.",
-        ImportProvider::EnteTxt => "Choose a plain Ente Auth text export.",
-        ImportProvider::EnteEncrypted => {
-            "Choose an encrypted Ente Auth export and enter its password."
-        }
-        ImportProvider::GoogleAuthenticatorUri => {
-            "Choose a text file containing a Google Authenticator migration URI."
-        }
-        ImportProvider::GoogleAuthenticatorQrImage => {
-            "Choose one or more Google Authenticator migration QR-code images."
-        }
-        ImportProvider::LastPassJson => "Choose a LastPass Authenticator JSON export.",
-        ImportProvider::ProtonAuthenticatorJson => "Choose a Proton Authenticator JSON export.",
-        ImportProvider::ProtonAuthenticatorEncryptedJson => {
-            "Choose an encrypted Proton Authenticator JSON export and enter its password."
-        }
-        ImportProvider::ProtonPassZip => "Choose a Proton Pass ZIP export.",
-    }
+fn import_source_allows_multiple_files(source: ImportSource) -> bool {
+    matches!(source, ImportSource::Google)
 }
 
-fn import_provider_file_hint(provider: ImportProvider) -> &'static str {
-    match provider {
-        ImportProvider::TwoFas => "Expected file: 2FAS JSON export.",
-        ImportProvider::AegisJson => "Expected file: .json.",
-        ImportProvider::AegisTxt => "Expected file: .txt.",
-        ImportProvider::BitwardenCsv => "Expected file: .csv.",
-        ImportProvider::BitwardenJson => "Expected file: .json.",
-        ImportProvider::EnteTxt => "Expected file: .txt.",
-        ImportProvider::EnteEncrypted => "Expected file: encrypted Ente export.",
-        ImportProvider::GoogleAuthenticatorUri => {
-            "Expected file: text file with otpauth-migration URI."
-        }
-        ImportProvider::GoogleAuthenticatorQrImage => {
-            "Expected files: PNG/JPEG/WebP QR images. Multiple selection is supported."
-        }
-        ImportProvider::LastPassJson => "Expected file: .json.",
-        ImportProvider::ProtonAuthenticatorJson => "Expected file: .json.",
-        ImportProvider::ProtonAuthenticatorEncryptedJson => "Expected file: encrypted .json.",
-        ImportProvider::ProtonPassZip => "Expected file: .zip.",
-    }
-}
-
-fn import_provider_allows_multiple_files(provider: ImportProvider) -> bool {
-    matches!(provider, ImportProvider::GoogleAuthenticatorQrImage)
-}
-
-fn import_provider_requires_password(provider: ImportProvider) -> bool {
+fn import_source_can_retry_with_password(source: ImportSource) -> bool {
     matches!(
-        provider,
-        ImportProvider::EnteEncrypted | ImportProvider::ProtonAuthenticatorEncryptedJson
+        source,
+        ImportSource::TwoFas
+            | ImportSource::Aegis
+            | ImportSource::Ente
+            | ImportSource::ProtonAuthenticator
     )
+}
+
+fn import_source_instruction(source: ImportSource) -> &'static [&'static str] {
+    match source {
+        ImportSource::TwoFas => TWOFAS_IMPORT_LINES,
+        ImportSource::Aegis => AEGIS_IMPORT_LINES,
+        ImportSource::Authy => AUTHY_IMPORT_LINES,
+        ImportSource::Bitwarden => BITWARDEN_IMPORT_LINES,
+        ImportSource::Ente => ENTE_IMPORT_LINES,
+        ImportSource::Google => GOOGLE_IMPORT_LINES,
+        ImportSource::LastPass => LASTPASS_IMPORT_LINES,
+        ImportSource::Microsoft => MICROSOFT_IMPORT_LINES,
+        ImportSource::ProtonAuthenticator => PROTON_AUTHENTICATOR_IMPORT_LINES,
+        ImportSource::ProtonPass => PROTON_PASS_IMPORT_LINES,
+    }
+}
+
+fn import_source_file_hint(source: ImportSource) -> &'static str {
+    match source {
+        ImportSource::TwoFas => "Expected file: .2fas.",
+        ImportSource::Aegis => "Expected file: .json or .txt.",
+        ImportSource::Authy => "No supported export format.",
+        ImportSource::Bitwarden => "Expected file: .json or .csv.",
+        ImportSource::Ente => "Expected file: .txt.",
+        ImportSource::Google => "Expected files: PNG or JPEG QR images.",
+        ImportSource::LastPass => "Expected file: .json.",
+        ImportSource::Microsoft => "No supported export format.",
+        ImportSource::ProtonAuthenticator => "Expected file: .json.",
+        ImportSource::ProtonPass => "Expected file: .zip.",
+    }
+}
+
+fn import_source_provider_for_path(
+    source: ImportSource,
+    path: &Path,
+    has_password: bool,
+) -> Option<ImportProvider> {
+    let extension = file_extension(path);
+    let provider = match source {
+        ImportSource::TwoFas => ImportProvider::TwoFas,
+        ImportSource::Aegis if extension.as_deref() == Some("txt") => ImportProvider::AegisTxt,
+        ImportSource::Aegis => ImportProvider::AegisJson,
+        ImportSource::Bitwarden if extension.as_deref() == Some("csv") => {
+            ImportProvider::BitwardenCsv
+        }
+        ImportSource::Bitwarden => ImportProvider::BitwardenJson,
+        ImportSource::Ente if has_password => ImportProvider::EnteEncrypted,
+        ImportSource::Ente => ImportProvider::EnteTxt,
+        ImportSource::Google => ImportProvider::GoogleAuthenticatorQrImage,
+        ImportSource::LastPass => ImportProvider::LastPassJson,
+        ImportSource::ProtonAuthenticator if has_password => {
+            ImportProvider::ProtonAuthenticatorEncryptedJson
+        }
+        ImportSource::ProtonAuthenticator => ImportProvider::ProtonAuthenticatorJson,
+        ImportSource::ProtonPass => ImportProvider::ProtonPassZip,
+        ImportSource::Authy | ImportSource::Microsoft => return None,
+    };
+    Some(provider)
+}
+
+fn file_extension(path: &Path) -> Option<String> {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.to_ascii_lowercase())
+}
+
+fn import_error_needs_password(error: &str) -> bool {
+    error.contains("password is required") || error.contains("MissingPassword")
+}
+
+fn import_error_bad_password(error: &str) -> bool {
+    error.contains("BadPassword") || error.contains("WrongPassword")
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -396,12 +477,81 @@ fn import_run_detail(report: &ImportRunReport) -> String {
     detail
 }
 
-fn import_failure_message(provider: ImportProvider, file_name: &str, error: &str) -> String {
-    if error.contains("password is required") {
+fn import_result_notification(report: &ImportRunReport) -> String {
+    if report.imported == 0 {
+        return import_empty_notification(report);
+    }
+
+    let mut message = import_success_label(report.imported);
+    if report.skipped > 0 {
+        message.push_str(&format!("; {} skipped", import_item_count(report.skipped)));
+    }
+    if !report.failed_files.is_empty() {
+        message.push_str(&format!(
+            "; {} failed",
+            import_file_count(report.failed_files.len())
+        ));
+    }
+    message
+}
+
+fn import_success_label(count: usize) -> String {
+    format!("Imported {}", import_code_count(count))
+}
+
+fn import_empty_notification(report: &ImportRunReport) -> String {
+    if !report.failed_files.is_empty() {
+        if report.failed_files.len() == 1 {
+            "Codes from the selected file could not be imported".to_string()
+        } else {
+            format!(
+                "Codes from {} could not be imported",
+                import_file_count(report.failed_files.len())
+            )
+        }
+    } else if report.skipped > 0 {
+        format!(
+            "Nothing to import; {} skipped",
+            import_item_count(report.skipped)
+        )
+    } else {
+        "Nothing to import".to_string()
+    }
+}
+
+fn import_code_count(count: usize) -> String {
+    pluralized_count(count, "code", "codes")
+}
+
+fn import_item_count(count: usize) -> String {
+    pluralized_count(count, "item", "items")
+}
+
+fn import_file_count(count: usize) -> String {
+    pluralized_count(count, "file", "files")
+}
+
+fn pluralized_count(count: usize, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("1 {singular}")
+    } else {
+        format!("{count} {plural}")
+    }
+}
+
+fn import_failure_message(source: ImportSource, file_name: &str, error: &str) -> String {
+    if import_error_needs_password(error) && import_source_can_retry_with_password(source) {
         format!(
             "{} needs a password. Enter it and choose the file again.",
-            import_provider_label(provider)
+            import_source_label(source)
         )
+    } else if import_error_needs_password(error) {
+        format!(
+            "{file_name}: protected {} exports are not supported. Export an unprotected file and try again.",
+            import_source_label(source)
+        )
+    } else if import_error_bad_password(error) {
+        "Wrong password. Please try again.".to_string()
     } else {
         format!("{file_name}: {error}")
     }
@@ -1096,7 +1246,9 @@ struct RootView {
     unlock_password: Entity<TextInput>,
     lock_password: Entity<TextInput>,
     lock_password_confirmation: Entity<TextInput>,
-    import_provider: ImportProvider,
+    import_source: ImportSource,
+    import_modal_step: ImportModalStep,
+    import_pending_paths: Vec<PathBuf>,
     import_feedback: Option<String>,
     import_password: Entity<TextInput>,
     export_password: Entity<TextInput>,
@@ -1241,7 +1393,9 @@ impl RootView {
             unlock_password,
             lock_password,
             lock_password_confirmation,
-            import_provider: ImportProvider::ProtonAuthenticatorJson,
+            import_source: ImportSource::ProtonAuthenticator,
+            import_modal_step: ImportModalStep::SourcePicker,
+            import_pending_paths: Vec::new(),
             import_feedback: None,
             import_password,
             export_password,
@@ -1621,7 +1775,21 @@ impl RootView {
     ) {
         self.item_menu_open = None;
         self.import_modal_open = true;
+        self.import_modal_step = ImportModalStep::SourcePicker;
         self.import_feedback = None;
+        self.import_pending_paths.clear();
+        self.import_password
+            .update(cx, |input, cx| input.set_text("", cx));
+        cx.notify();
+    }
+
+    fn select_import_source(&mut self, source: ImportSource, cx: &mut Context<Self>) {
+        self.import_source = source;
+        self.import_modal_step = ImportModalStep::Instructions;
+        self.import_feedback = None;
+        self.import_pending_paths.clear();
+        self.import_password
+            .update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
     }
 
@@ -1632,7 +1800,9 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.import_modal_open = false;
+        self.import_modal_step = ImportModalStep::SourcePicker;
         self.import_feedback = None;
+        self.import_pending_paths.clear();
         self.import_password
             .update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
@@ -1808,6 +1978,11 @@ impl RootView {
             return;
         }
 
+        if self.import_modal_open && self.import_modal_step == ImportModalStep::Password {
+            self.submit_import_password(cx);
+            return;
+        }
+
         if matches!(self.state.status, AppStatus::Locked) {
             self.submit_local_storage_unlock(cx);
         }
@@ -1857,7 +2032,7 @@ impl RootView {
                 self.export_password_confirmation.clone(),
             ];
         }
-        if self.import_modal_open {
+        if self.import_modal_open && self.import_modal_step == ImportModalStep::Password {
             return vec![self.import_password.clone()];
         }
         if self.sync_modal_open {
@@ -1924,6 +2099,11 @@ impl RootView {
     ) {
         if matches!(self.state.status, AppStatus::Ready) {
             self.import_modal_open = true;
+            self.import_modal_step = ImportModalStep::SourcePicker;
+            self.import_feedback = None;
+            self.import_pending_paths.clear();
+            self.import_password
+                .update(cx, |input, cx| input.set_text("", cx));
             cx.notify();
         }
     }
@@ -1998,6 +2178,11 @@ impl RootView {
         }
         if self.import_modal_open {
             self.import_modal_open = false;
+            self.import_modal_step = ImportModalStep::SourcePicker;
+            self.import_feedback = None;
+            self.import_pending_paths.clear();
+            self.import_password
+                .update(cx, |input, cx| input.set_text("", cx));
             cx.notify();
             return;
         }
@@ -2423,6 +2608,8 @@ impl RootView {
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.import_password
                         .update(cx, |input, cx| input.set_text("", cx));
+                    self.import_modal_step = ImportModalStep::SourcePicker;
+                    self.import_pending_paths.clear();
                     self.import_feedback = None;
                     self.export_password
                         .update(cx, |input, cx| input.set_text("", cx));
@@ -2790,17 +2977,15 @@ impl RootView {
 
     fn open_import_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.import_feedback = None;
-        if import_provider_requires_password(self.import_provider)
-            && self.import_password.read(cx).text().is_empty()
-        {
+        if !import_source_supported(self.import_source) {
             self.import_feedback = Some(format!(
-                "{} requires a password before choosing files.",
-                import_provider_label(self.import_provider)
+                "{} does not provide a supported import file.",
+                import_source_label(self.import_source)
             ));
             cx.notify();
             return;
         }
-        let multiple = import_provider_allows_multiple_files(self.import_provider);
+        let multiple = import_source_allows_multiple_files(self.import_source);
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -2814,7 +2999,7 @@ impl RootView {
                 let _ = cx.update(|_, cx| {
                     view.update(cx, |view, cx| match result {
                         Ok(Ok(Some(paths))) => {
-                            view.import_from_paths(paths, cx);
+                            view.import_from_paths(paths, None, cx);
                         }
                         Ok(Ok(None)) => {
                             cx.notify();
@@ -2834,14 +3019,37 @@ impl RootView {
             .detach();
     }
 
-    fn import_from_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn submit_import_password(&mut self, cx: &mut Context<Self>) {
+        let password = self.import_password.read(cx).text();
+        if password.is_empty() {
+            self.import_feedback = Some("Enter the file password to continue.".to_string());
+            cx.notify();
+            return;
+        }
+        let paths = self.import_pending_paths.clone();
+        if paths.is_empty() {
+            self.import_feedback = Some("Choose an import file again.".to_string());
+            self.import_modal_step = ImportModalStep::Instructions;
+            cx.notify();
+            return;
+        }
+        self.import_from_paths(paths, Some(password), cx);
+    }
+
+    fn import_from_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        password: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if paths.is_empty() {
             cx.notify();
             return;
         }
-        let password = self.import_password.read(cx).text();
-        let password = (!password.is_empty()).then_some(password);
-        let provider = self.import_provider;
+        let source = self.import_source;
+        let has_password = password
+            .as_deref()
+            .is_some_and(|password| !password.is_empty());
         let mut report = ImportRunReport {
             files: paths.len(),
             ..ImportRunReport::default()
@@ -2851,6 +3059,15 @@ impl RootView {
             Ok(service) if service.is_ready() => {
                 for path in paths {
                     let file_name = display_file_name(&path);
+                    let Some(provider) =
+                        import_source_provider_for_path(source, &path, has_password)
+                    else {
+                        report.failed_files.push(format!(
+                            "{file_name}: {} is not supported.",
+                            import_source_label(source)
+                        ));
+                        continue;
+                    };
                     match fs::read(&path) {
                         Ok(bytes) => match self.runtime.block_on(service.import_from_bytes(
                             provider,
@@ -2868,9 +3085,31 @@ impl RootView {
                             }
                             Err(err) => {
                                 let error = err.to_string();
+                                if has_password && import_error_bad_password(&error) {
+                                    let message =
+                                        "Failed to import due to wrong password. Please try again."
+                                            .to_string();
+                                    self.import_feedback = Some(message.clone());
+                                    self.state.notification = Some(message);
+                                    self.notification_lifetime = NotificationLifetime::default();
+                                    cx.notify();
+                                    return;
+                                }
+                                if !has_password
+                                    && import_error_needs_password(&error)
+                                    && import_source_can_retry_with_password(source)
+                                {
+                                    self.import_modal_step = ImportModalStep::Password;
+                                    self.import_pending_paths = vec![path];
+                                    self.import_feedback = None;
+                                    self.import_password
+                                        .update(cx, |input, cx| input.set_text("", cx));
+                                    cx.notify();
+                                    return;
+                                }
                                 report
                                     .failed_files
-                                    .push(import_failure_message(provider, &file_name, &error));
+                                    .push(import_failure_message(source, &file_name, &error));
                             }
                         },
                         Err(err) => report
@@ -2881,12 +3120,19 @@ impl RootView {
 
                 let detail = import_run_detail(&report);
                 self.import_feedback = Some(detail.clone());
+                let notification = import_result_notification(&report);
                 if report.imported > 0 {
+                    self.import_modal_open = false;
+                    self.import_modal_step = ImportModalStep::SourcePicker;
+                    self.import_feedback = None;
+                    self.import_pending_paths.clear();
                     self.import_password
                         .update(cx, |input, cx| input.set_text("", cx));
-                    self.reload_after_syncable_local_change(detail, cx);
+                    self.reload_after_syncable_local_change(notification, cx);
+                    self.notification_lifetime = NotificationLifetime::default();
                 } else {
-                    self.state.notification = Some("No entries were imported".to_string());
+                    self.state.notification = Some(notification);
+                    self.notification_lifetime = NotificationLifetime::default();
                 }
             }
             Ok(_) => self.import_feedback = Some("Storage is not ready".to_string()),
@@ -3755,7 +4001,8 @@ impl Render for RootView {
         let import_modal = self.import_modal_open.then(|| {
             import_modal(
                 theme,
-                self.import_provider,
+                self.import_source,
+                self.import_modal_step,
                 self.import_feedback.as_deref(),
                 self.import_password.clone(),
                 cx,
@@ -3869,7 +4116,6 @@ impl Render for RootView {
                             second_factor_code: self.proton_second_factor_code.clone(),
                             key_password: self.proton_key_password.clone(),
                         },
-                        import_provider: self.import_provider,
                         backup_directory: self.backup_directory.clone(),
                         last_backup_epoch: self.last_backup_epoch,
                         storage_key_source: self.storage_key_source,
@@ -3974,7 +4220,6 @@ struct MainContentProps<'a> {
 
 struct SettingsPageProps<'a> {
     proton: ProtonSyncPanelProps<'a>,
-    import_provider: ImportProvider,
     backup_directory: Option<PathBuf>,
     last_backup_epoch: Option<i64>,
     storage_key_source: Option<StorageKeySource>,
@@ -4479,7 +4724,7 @@ fn settings_page(
                         settings_row(
                             theme,
                             "Import",
-                            import_provider_label(props.import_provider).to_string(),
+                            "Choose an authenticator app export.".to_string(),
                             primary_button("Import", cx.listener(RootView::open_import_modal))
                                 .into_any_element(),
                         )
@@ -4694,24 +4939,68 @@ fn backup_modal(
 
 fn import_modal(
     theme: Theme,
-    import_provider: ImportProvider,
+    import_source: ImportSource,
+    step: ImportModalStep,
     import_feedback: Option<&str>,
     import_password: Entity<TextInput>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
+    let (title, width, body) = import_modal_body(
+        theme,
+        import_source,
+        step,
+        import_feedback,
+        import_password,
+        cx,
+    );
     modal_overlay(
         "import-modal-overlay",
         theme,
         modal_panel(
             "import-modal-panel",
             theme,
-            px(520.0),
-            "Import",
-            import_panel(theme, import_provider, import_feedback, import_password, cx)
-                .into_any_element(),
+            width,
+            title,
+            body,
             cx.listener(RootView::close_import_modal),
         ),
     )
+}
+
+fn import_modal_body(
+    theme: Theme,
+    import_source: ImportSource,
+    step: ImportModalStep,
+    import_feedback: Option<&str>,
+    import_password: Entity<TextInput>,
+    cx: &mut Context<RootView>,
+) -> (SharedString, gpui::Pixels, AnyElement) {
+    match step {
+        ImportModalStep::SourcePicker => (
+            SharedString::from("Import codes"),
+            px(360.0),
+            import_source_picker(theme, cx).into_any_element(),
+        ),
+        ImportModalStep::Instructions => {
+            let title = if import_source_supported(import_source) {
+                format!("Import codes from {}", import_source_label(import_source))
+            } else {
+                "No export available".to_string()
+            };
+            (
+                SharedString::from(title),
+                px(440.0),
+                import_instructions_panel(theme, import_source, import_feedback, cx)
+                    .into_any_element(),
+            )
+        }
+        ImportModalStep::Password => (
+            SharedString::from("Protected file"),
+            px(420.0),
+            import_password_panel(theme, import_source, import_feedback, import_password, cx)
+                .into_any_element(),
+        ),
+    }
 }
 
 fn export_modal(
@@ -5349,137 +5638,6 @@ fn app_lock_panel(
         )
 }
 
-fn import_provider_picker(
-    theme: Theme,
-    selected: ImportProvider,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(div().text_color(theme.text).child("Import source"))
-        .child(import_provider_group(
-            theme,
-            "Proton",
-            &[
-                ImportProvider::ProtonAuthenticatorJson,
-                ImportProvider::ProtonAuthenticatorEncryptedJson,
-                ImportProvider::ProtonPassZip,
-            ],
-            selected,
-            cx,
-        ))
-        .child(import_provider_group(
-            theme,
-            "Google",
-            &[
-                ImportProvider::GoogleAuthenticatorQrImage,
-                ImportProvider::GoogleAuthenticatorUri,
-            ],
-            selected,
-            cx,
-        ))
-        .child(import_provider_group(
-            theme,
-            "Other apps",
-            &[
-                ImportProvider::TwoFas,
-                ImportProvider::AegisJson,
-                ImportProvider::AegisTxt,
-                ImportProvider::BitwardenCsv,
-                ImportProvider::BitwardenJson,
-                ImportProvider::EnteTxt,
-                ImportProvider::EnteEncrypted,
-                ImportProvider::LastPassJson,
-            ],
-            selected,
-            cx,
-        ))
-        .child(unsupported_import_row(
-            theme,
-            "Authy",
-            "Authy does not expose a supported bulk export here. Add codes manually or migrate through a QR/URI if available.",
-        ))
-        .child(unsupported_import_row(
-            theme,
-            "Microsoft Authenticator",
-            "Microsoft Authenticator has no supported bulk export format. Add codes manually from each account.",
-        ))
-}
-
-fn import_provider_group(
-    theme: Theme,
-    title: &'static str,
-    providers: &'static [ImportProvider],
-    selected: ImportProvider,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    let mut row = div().flex().flex_wrap().gap_1();
-    for provider in providers.iter().copied() {
-        row = row.child(import_provider_button(
-            theme,
-            provider,
-            selected == provider,
-            cx,
-        ));
-    }
-
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.muted_text)
-                .child(title),
-        )
-        .child(row)
-}
-
-fn import_provider_button(
-    theme: Theme,
-    provider: ImportProvider,
-    selected: bool,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    choice_button(
-        theme,
-        import_provider_short_label(provider),
-        selected,
-        cx.listener(move |this, _, _, cx| {
-            this.import_provider = provider;
-            this.import_feedback = None;
-            cx.notify();
-        }),
-    )
-}
-
-fn unsupported_import_row(
-    theme: Theme,
-    title: &'static str,
-    detail: &'static str,
-) -> impl IntoElement {
-    div()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .px_2()
-        .py_1()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(title)
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.muted_text)
-                .child(detail),
-        )
-}
-
 fn import_feedback_panel(theme: Theme, feedback: &str) -> impl IntoElement {
     div()
         .rounded_md()
@@ -5492,9 +5650,101 @@ fn import_feedback_panel(theme: Theme, feedback: &str) -> impl IntoElement {
         .child(feedback.to_string())
 }
 
-fn import_panel(
+fn import_source_picker(theme: Theme, cx: &mut Context<RootView>) -> impl IntoElement {
+    let mut list = div().p(px(8.0)).flex().flex_col();
+    for source in IMPORT_SOURCE_ORDER {
+        list = list.child(import_source_row(theme, source, cx));
+    }
+    list
+}
+
+fn import_source_row(
     theme: Theme,
-    import_provider: ImportProvider,
+    source: ImportSource,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let supported = import_source_supported(source);
+    div()
+        .id(SharedString::from(format!(
+            "import-source-{}",
+            import_source_label(source)
+        )))
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(move |style| style.bg(theme.panel_hover))
+        .active(|style| style.opacity(0.85))
+        .flex()
+        .justify_between()
+        .items_center()
+        .gap_3()
+        .child(import_source_label(source))
+        .children((!supported).then(|| {
+            div()
+                .text_size(px(12.0))
+                .text_color(theme.muted_text)
+                .child("Not supported")
+        }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.select_import_source(source, cx);
+        }))
+}
+
+fn import_instructions_panel(
+    theme: Theme,
+    source: ImportSource,
+    import_feedback: Option<&str>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let available = import_source_supported(source);
+    div()
+        .p(px(18.0))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(import_source_instruction(source).iter().map(|line| {
+                    div()
+                        .text_color(theme.muted_text)
+                        .whitespace_normal()
+                        .child(*line)
+                }))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(theme.muted_text)
+                        .child(import_source_file_hint(source)),
+                ),
+        )
+        .children(import_feedback.map(|feedback| import_feedback_panel(theme, feedback)))
+        .child(
+            div()
+                .mt_2()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .children(
+                    available.then(|| {
+                        primary_button("Import", cx.listener(RootView::choose_import_file))
+                    }),
+                )
+                .child(secondary_button(
+                    "Close",
+                    cx.listener(RootView::close_import_modal),
+                )),
+        )
+}
+
+fn import_password_panel(
+    theme: Theme,
+    source: ImportSource,
     import_feedback: Option<&str>,
     import_password: Entity<TextInput>,
     cx: &mut Context<RootView>,
@@ -5504,36 +5754,16 @@ fn import_panel(
         .flex()
         .flex_col()
         .gap_3()
-        .child(import_provider_picker(theme, import_provider, cx))
         .child(
             div()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .p(px(12.0))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(import_provider_label(import_provider))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(theme.muted_text)
-                        .child(import_provider_instruction(import_provider)),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(theme.muted_text)
-                        .child(import_provider_file_hint(import_provider)),
-                ),
+                .text_color(theme.muted_text)
+                .whitespace_normal()
+                .child(format!(
+                    "Your {} import file is protected by a password. Enter it to continue.",
+                    import_source_label(source)
+                )),
         )
-        .child(labeled_input(
-            theme,
-            "Import password, if the file is encrypted",
-            import_password,
-        ))
+        .child(labeled_input(theme, "Password", import_password))
         .children(import_feedback.map(|feedback| import_feedback_panel(theme, feedback)))
         .child(
             div()
@@ -5541,16 +5771,15 @@ fn import_panel(
                 .justify_end()
                 .gap_2()
                 .child(secondary_button(
-                    "Cancel",
+                    "Close",
                     cx.listener(RootView::close_import_modal),
                 ))
                 .child(primary_button(
-                    if import_provider_allows_multiple_files(import_provider) {
-                        "Choose files"
-                    } else {
-                        "Choose file"
-                    },
-                    cx.listener(RootView::choose_import_file),
+                    "Import",
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.submit_import_password(cx);
+                    }),
                 )),
         )
 }
@@ -6768,16 +6997,19 @@ fn base_button(
 mod tests {
     use super::{
         AddFormValues, AutoProtonSyncAction, BARYON_APP_ICON_PNG, BARYON_ISSUES_URL,
-        BARYON_PROJECT_URL, DEFAULT_WINDOW_WIDTH, DigitStyle, ISSUER_FALLBACK_GRADIENT_SLICES,
-        ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportRunReport, NOTIFICATION_VISIBLE_TICKS,
-        NotificationLifetime, PROTON_SIGNUP_URL, ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab,
-        TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING,
+        BARYON_PROJECT_URL, DEFAULT_WINDOW_WIDTH, DigitStyle, IMPORT_SOURCE_ORDER,
+        ISSUER_FALLBACK_GRADIENT_SLICES, ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportRunReport,
+        ImportSource, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, PROTON_SIGNUP_URL,
+        ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS,
+        TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING,
         TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, about_baryon_unofficial_note,
         about_baryon_version_label, app_lock_detail, auto_proton_sync_action,
         backup_settings_detail, bool_from_setting, bool_setting_value, compact_notification_error,
         countdown_label, dismiss_open_item_menu, entry_form_payload_from_values,
-        import_failure_message, import_provider_allows_multiple_files, import_provider_file_hint,
-        import_provider_instruction, import_provider_requires_password, import_run_detail,
+        import_error_bad_password, import_error_needs_password, import_failure_message,
+        import_result_notification, import_run_detail, import_source_allows_multiple_files,
+        import_source_file_hint, import_source_instruction, import_source_label,
+        import_source_provider_for_path, import_source_supported,
         inferred_user_legacy_keyring_service_name, interpolate_rgba, issuer_fallback_background,
         issuer_fallback_border, issuer_fallback_gradient_color, issuer_fallback_warm_bottom,
         issuer_icon_url, issuer_initials, item_display_name, item_sync_indicator_enabled,
@@ -6960,21 +7192,70 @@ mod tests {
     }
 
     #[test]
-    fn import_provider_guidance_matches_provider_contracts() {
-        assert!(import_provider_allows_multiple_files(
-            ImportProvider::GoogleAuthenticatorQrImage
-        ));
-        assert!(!import_provider_allows_multiple_files(
-            ImportProvider::ProtonAuthenticatorJson
-        ));
-        assert!(import_provider_requires_password(
-            ImportProvider::ProtonAuthenticatorEncryptedJson
-        ));
-        assert!(
-            import_provider_instruction(ImportProvider::GoogleAuthenticatorQrImage)
-                .contains("one or more")
+    fn import_source_order_matches_original_dropdown() {
+        let labels = IMPORT_SOURCE_ORDER
+            .iter()
+            .copied()
+            .map(import_source_label)
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            labels,
+            vec![
+                "2FAS",
+                "Aegis",
+                "Authy",
+                "Bitwarden",
+                "Ente",
+                "Google",
+                "LastPass",
+                "Microsoft",
+                "Proton Authenticator",
+                "Proton Pass"
+            ]
         );
-        assert!(import_provider_file_hint(ImportProvider::ProtonPassZip).contains(".zip"));
+        assert!(!import_source_supported(ImportSource::Authy));
+        assert!(!import_source_supported(ImportSource::Microsoft));
+    }
+
+    #[test]
+    fn import_source_guidance_matches_provider_contracts() {
+        assert!(import_source_allows_multiple_files(ImportSource::Google));
+        assert!(!import_source_allows_multiple_files(
+            ImportSource::ProtonAuthenticator
+        ));
+        assert!(import_source_instruction(ImportSource::Google)[1].contains("QR codes"));
+        assert!(import_source_file_hint(ImportSource::ProtonPass).contains(".zip"));
+        assert_eq!(
+            import_source_provider_for_path(
+                ImportSource::Aegis,
+                &PathBuf::from("vault.txt"),
+                false
+            ),
+            Some(ImportProvider::AegisTxt)
+        );
+        assert_eq!(
+            import_source_provider_for_path(
+                ImportSource::Aegis,
+                &PathBuf::from("vault.json"),
+                false
+            ),
+            Some(ImportProvider::AegisJson)
+        );
+        assert_eq!(
+            import_source_provider_for_path(
+                ImportSource::ProtonAuthenticator,
+                &PathBuf::from("authenticator.json"),
+                true
+            ),
+            Some(ImportProvider::ProtonAuthenticatorEncryptedJson)
+        );
+        assert!(import_error_needs_password(
+            "provider parser failed: MissingPassword"
+        ));
+        assert!(import_error_bad_password(
+            "provider parser failed: BadPassword"
+        ));
     }
 
     #[test]
@@ -6994,11 +7275,44 @@ mod tests {
         assert!(detail.contains("row 4: missing secret"));
         assert_eq!(
             import_failure_message(
-                ImportProvider::ProtonAuthenticatorEncryptedJson,
+                ImportSource::ProtonAuthenticator,
                 "vault.json",
                 "password is required for this import"
             ),
-            "Proton Authenticator encrypted JSON needs a password. Enter it and choose the file again."
+            "Proton Authenticator needs a password. Enter it and choose the file again."
+        );
+    }
+
+    #[test]
+    fn import_result_notifications_match_original_style() {
+        assert_eq!(
+            import_result_notification(&ImportRunReport {
+                files: 1,
+                imported: 1,
+                ..ImportRunReport::default()
+            }),
+            "Imported 1 code"
+        );
+        assert_eq!(
+            import_result_notification(&ImportRunReport {
+                files: 2,
+                imported: 3,
+                skipped: 2,
+                ..ImportRunReport::default()
+            }),
+            "Imported 3 codes; 2 items skipped"
+        );
+        assert_eq!(
+            import_result_notification(&ImportRunReport::default()),
+            "Nothing to import"
+        );
+        assert_eq!(
+            import_result_notification(&ImportRunReport {
+                files: 1,
+                failed_files: vec!["bad.json: provider parser failed".to_string()],
+                ..ImportRunReport::default()
+            }),
+            "Codes from the selected file could not be imported"
         );
     }
 
