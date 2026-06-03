@@ -6,8 +6,8 @@
 
 use crate::secret::SessionSecretCache;
 use crate::session::ProtonAPISession;
-use crate::users::{DefaultUsersApiClient, UserResponse, UsersApiClient};
-use proton_rpgp::{DataEncoding, PrivateKey};
+use crate::users::{DefaultUsersApiClient, UserKeyDto, UserResponse, UsersApiClient};
+use proton_rpgp::{AccessKeyInfo, DataEncoding, LockedPrivateKey, PrivateKey};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -58,6 +58,7 @@ async fn unlock_user_keys_from_response(
 ) -> anyhow::Result<Vec<PrivateKey>> {
     let mut unlocked = Vec::new();
     let mut active_key_found = false;
+    let mut active_key_count = 0_usize;
 
     for key in response
         .user
@@ -69,26 +70,73 @@ async fn unlock_user_keys_from_response(
         }
 
         active_key_found = true;
+        active_key_count += 1;
 
-        if let Ok(unlocked_user_key) =
-            PrivateKey::import_unlocked(key.private_key.as_bytes(), DataEncoding::Auto)
-        {
-            unlocked.push(unlocked_user_key);
+        let locked_key = LockedPrivateKey::import(key.private_key.as_bytes(), DataEncoding::Auto)?;
+        if !locked_key.is_locked() {
+            unlocked.push(locked_key.unlock(&[])?);
             continue;
         }
 
-        let Some(passphrase) = session_secrets
-            .try_get_account_key_passphrase(&key.id)
+        let lookup_ids = user_key_passphrase_lookup_ids(&key, &locked_key);
+        let mut candidate_passphrases = Vec::new();
+        for lookup_id in &lookup_ids {
+            if let Some(passphrase) = session_secrets
+                .try_get_account_key_passphrase(lookup_id)
+                .await?
+            {
+                push_unique_passphrase(&mut candidate_passphrases, passphrase);
+            }
+        }
+        for passphrase in session_secrets
+            .try_get_all_account_key_passphrases()
             .await?
-        else {
-            log::warn!("unable to locate passphrase for user key {}", key.id);
-            continue;
-        };
+        {
+            push_unique_passphrase(&mut candidate_passphrases, passphrase);
+        }
+        if let Some(passphrase) = session_secrets
+            .try_get_fallback_account_key_passphrase()
+            .await?
+        {
+            push_unique_passphrase(&mut candidate_passphrases, passphrase);
+        }
 
-        let unlocked_user_key =
-            PrivateKey::import(key.private_key.as_bytes(), &passphrase, DataEncoding::Auto)?;
-        unlocked.push(unlocked_user_key);
+        if candidate_passphrases.is_empty() {
+            log::debug!("unable to locate passphrase for an active Proton user key");
+            continue;
+        }
+
+        let mut key_unlocked = false;
+        for passphrase in candidate_passphrases {
+            match locked_key.unlock(&passphrase) {
+                Ok(unlocked_user_key) => {
+                    for lookup_id in &lookup_ids {
+                        session_secrets
+                            .set_account_key_passphrase(lookup_id, &passphrase)
+                            .await?;
+                    }
+                    unlocked.push(unlocked_user_key);
+                    key_unlocked = true;
+                    break;
+                }
+                Err(error) => {
+                    log::debug!(
+                        "candidate passphrase did not unlock an active Proton user key: {error}"
+                    );
+                }
+            }
+        }
+
+        if !key_unlocked {
+            log::warn!("unable to unlock an active Proton user key with provided password");
+        }
     }
+
+    log::info!(
+        "unlocked {}/{} active Proton user key(s)",
+        unlocked.len(),
+        active_key_count
+    );
 
     if unlocked.is_empty() {
         anyhow::bail!(
@@ -104,11 +152,40 @@ async fn unlock_user_keys_from_response(
     Ok(unlocked)
 }
 
+fn user_key_passphrase_lookup_ids(key: &UserKeyDto, locked_key: &LockedPrivateKey) -> Vec<String> {
+    let mut ids = Vec::new();
+    push_unique_id(&mut ids, key.id.clone());
+    push_unique_id(&mut ids, locked_key.key_id().to_string());
+    push_unique_id(&mut ids, locked_key.fingerprint().to_string());
+    for key_id in locked_key.key_ids() {
+        push_unique_id(&mut ids, key_id.to_string());
+    }
+    for fingerprint in locked_key.fingerprints() {
+        push_unique_id(&mut ids, fingerprint.to_string());
+    }
+    for fingerprint in locked_key.fingerprints_sha256() {
+        push_unique_id(&mut ids, fingerprint.to_string());
+    }
+    ids
+}
+
+fn push_unique_id(ids: &mut Vec<String>, id: String) {
+    if !ids.contains(&id) {
+        ids.push(id);
+    }
+}
+
+fn push_unique_passphrase(passphrases: &mut Vec<Vec<u8>>, passphrase: Vec<u8>) {
+    if !passphrases.iter().any(|candidate| candidate == &passphrase) {
+        passphrases.push(passphrase);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::secret::InMemorySessionSecretCache;
-    use proton_rpgp::{KeyGenerationType, KeyGenerator};
+    use proton_rpgp::{KeyGenerationType, KeyGenerator, Profile};
 
     fn unlocked_private_key_armored() -> String {
         let key = KeyGenerator::default()
@@ -117,6 +194,19 @@ mod tests {
             .generate()
             .unwrap();
         String::from_utf8(key.export_unlocked(DataEncoding::Armored).unwrap()).unwrap()
+    }
+
+    fn locked_private_key_armored(passphrase: &[u8]) -> String {
+        let key = KeyGenerator::default()
+            .with_user_id("Test", "test@example.test")
+            .with_key_type(KeyGenerationType::ECC)
+            .generate()
+            .unwrap();
+        String::from_utf8(
+            key.export(&Profile::default(), passphrase, DataEncoding::Armored)
+                .unwrap(),
+        )
+        .unwrap()
     }
 
     #[tokio::test]
@@ -137,5 +227,75 @@ mod tests {
             .unwrap();
 
         assert_eq!(keys.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn user_keys_unlock_with_unsalted_fallback_passphrase() {
+        let cache = InMemorySessionSecretCache::new();
+        cache
+            .set_fallback_account_key_passphrase(b"raw-passphrase")
+            .await
+            .unwrap();
+        let response: UserResponse = serde_json::from_value(serde_json::json!({
+            "Code": 1000,
+            "User": {
+                "Keys": [
+                    {
+                        "ID": "active",
+                        "PrivateKey": locked_private_key_armored(b"raw-passphrase"),
+                        "Active": 1
+                    }
+                ]
+            }
+        }))
+        .unwrap();
+
+        let keys = unlock_user_keys_from_response(response, &cache)
+            .await
+            .unwrap();
+
+        assert_eq!(keys.len(), 1);
+        assert_eq!(
+            cache
+                .try_get_account_key_passphrase("active")
+                .await
+                .unwrap(),
+            Some(b"raw-passphrase".to_vec())
+        );
+    }
+
+    #[tokio::test]
+    async fn user_keys_unlock_with_unmatched_salt_id_passphrase() {
+        let cache = InMemorySessionSecretCache::new();
+        cache
+            .set_account_key_passphrase("salt-id-that-does-not-match-user-key", b"derived")
+            .await
+            .unwrap();
+        let response: UserResponse = serde_json::from_value(serde_json::json!({
+            "Code": 1000,
+            "User": {
+                "Keys": [
+                    {
+                        "ID": "active",
+                        "PrivateKey": locked_private_key_armored(b"derived"),
+                        "Active": 1
+                    }
+                ]
+            }
+        }))
+        .unwrap();
+
+        let keys = unlock_user_keys_from_response(response, &cache)
+            .await
+            .unwrap();
+
+        assert_eq!(keys.len(), 1);
+        assert_eq!(
+            cache
+                .try_get_account_key_passphrase("active")
+                .await
+                .unwrap(),
+            Some(b"derived".to_vec())
+        );
     }
 }

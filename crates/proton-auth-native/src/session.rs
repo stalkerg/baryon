@@ -10,6 +10,8 @@ use proton_srp::{RPGPVerifier, SRPAuth, SrpHashVersion};
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue};
 
+use crate::account::ProtonAccountClient;
+use crate::api::response::SessionInitiationResponse;
 use crate::keys::{DefaultKeysApiClient, KeysApiClient};
 use crate::secret::{InMemorySessionSecretCache, SessionSecretCache};
 use crate::ser::StoredCredentials;
@@ -146,6 +148,29 @@ impl ProtonAPISession {
         )))
     }
 
+    fn build_srp_client_proof(
+        username: Option<&str>,
+        password: &str,
+        srp_info: &SessionInitiationResponse,
+    ) -> anyhow::Result<proton_crypto::srp::ClientProof> {
+        let srp_version = u8::try_from(srp_info.version)
+            .ok()
+            .and_then(|version| SrpHashVersion::try_from(version).ok())
+            .ok_or_else(|| anyhow::anyhow!("unsupported SRP version {}", srp_info.version))?;
+
+        let client = SRPAuth::new(
+            &RPGPVerifier::default(),
+            username,
+            password,
+            srp_version,
+            &srp_info.salt,
+            &srp_info.modulus,
+            &srp_info.server_ephemeral,
+        )?;
+
+        Ok(client.generate_proofs()?.into())
+    }
+
     pub fn from_stored_credentials(
         cred: StoredCredentials,
         app_version: AppVersionConfiguration,
@@ -212,25 +237,8 @@ impl ProtonAPISession {
             session_init_resp.srp_session_id
         );
 
-        let srp_version = u8::try_from(session_init_resp.version)
-            .ok()
-            .and_then(|version| SrpHashVersion::try_from(version).ok())
-            .ok_or_else(|| {
-                anyhow::anyhow!("unsupported SRP version {}", session_init_resp.version)
-            })?;
-
-        let client = SRPAuth::new(
-            &RPGPVerifier::default(),
-            Some(&username),
-            password,
-            srp_version,
-            &session_init_resp.salt,
-            &session_init_resp.modulus,
-            &session_init_resp.server_ephemeral,
-        )?;
-
-        let proof = client.generate_proofs()?;
-        let client_proof: proton_crypto::srp::ClientProof = proof.into();
+        let client_proof =
+            Self::build_srp_client_proof(Some(&username), password, &session_init_resp)?;
 
         let auth_resp = auth_api_client
             .authenticate(session_init_resp, client_proof, username.clone())
@@ -267,8 +275,11 @@ impl ProtonAPISession {
             Arc::new(InMemorySessionSecretCache::new()),
         );
 
-        if !session.is_waiting_for_second_factor_code
-            && let Err(error) = session.apply_data_password(password).await
+        if matches!(session.password_mode, PasswordMode::Single)
+            && !session.is_waiting_for_second_factor_code
+            && let Err(error) = session
+                .apply_data_password_with_locked_scope(password)
+                .await
         {
             log::warn!("failed to apply data password: {error}");
         }
@@ -418,7 +429,10 @@ impl ProtonAPISession {
     pub async fn apply_data_password(&mut self, password: &str) -> anyhow::Result<()> {
         let response = self.keys_api()?.get_key_salts().await?;
 
-        log::debug!("key salts response: {} salts", response.key_salts.len());
+        log::info!(
+            "received {} Proton account key salt(s)",
+            response.key_salts.len()
+        );
         for salt in &response.key_salts {
             if salt.value.is_empty() {
                 continue;
@@ -430,6 +444,67 @@ impl ProtonAPISession {
                 .await?;
         }
         Ok(())
+    }
+
+    pub async fn apply_data_password_with_locked_scope(
+        &mut self,
+        password: &str,
+    ) -> anyhow::Result<()> {
+        if matches!(self.password_mode, PasswordMode::Single) {
+            self.unlock_locked_scope_with_password(password).await?;
+        }
+        self.apply_data_password(password).await
+    }
+
+    async fn unlock_locked_scope_with_password(&mut self, password: &str) -> anyhow::Result<()> {
+        log::info!("unlocking Proton session locked scope");
+        let (access_token, _) = self.token_credential.get_tokens().await?;
+        let authentication_api = self.authentication_api()?;
+        let srp_info = authentication_api
+            .initiate_reauthentication(self.session_id.clone(), access_token.clone(), "locked")
+            .await?;
+        let client_proof = Self::build_srp_client_proof(None, password, &srp_info)?;
+        let response = authentication_api
+            .unlock_user_with_srp(
+                self.session_id.clone(),
+                access_token,
+                srp_info.srp_session_id,
+                client_proof,
+            )
+            .await?;
+        if !response.scopes.is_empty() {
+            self.scopes = response.scopes;
+        }
+        Ok(())
+    }
+
+    pub async fn unlock_user_keys_with_password(&mut self, password: &str) -> anyhow::Result<()> {
+        log::info!(
+            "unlocking Proton account keys with provided data password; password_mode={:?}",
+            self.password_mode
+        );
+        self.apply_data_password_with_locked_scope(password).await?;
+        self.session_secret_cache
+            .set_fallback_account_key_passphrase(password.as_bytes())
+            .await?;
+
+        let result = ProtonAccountClient::new(self).get_user_keys().await;
+        let clear_result = self
+            .session_secret_cache
+            .clear_fallback_account_key_passphrase()
+            .await;
+        match (result, clear_result) {
+            (Ok(_), Ok(())) => Ok(()),
+            (Ok(_), Err(error)) => {
+                log::warn!("failed to clear temporary Proton key passphrase: {error}");
+                Err(error)
+            }
+            (Err(error), Ok(())) => Err(error),
+            (Err(error), Err(clear_error)) => {
+                log::warn!("failed to clear temporary Proton key passphrase: {clear_error}");
+                Err(error)
+            }
+        }
     }
 
     #[allow(dead_code)]
@@ -505,7 +580,10 @@ impl ProtonAPISession {
         }
 
         let auth_api_client = Self::create_authentication_api_client(&self.client_config)?;
-        let _ = auth_api_client.end_session().await?;
+        let (access_token, _) = self.token_credential.get_tokens().await?;
+        let _ = auth_api_client
+            .end_session_with_token(self.session_id.clone(), access_token)
+            .await?;
         self.is_ended = true;
         Ok(true)
     }

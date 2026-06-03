@@ -166,6 +166,16 @@ pub struct ScopesResponse {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct SrpUnlockResponse {
+    #[serde(rename = "ServerProof", alias = "server_proof", default)]
+    pub server_proof: Option<String>,
+    #[serde(rename = "Scopes", alias = "scopes", default)]
+    pub scopes: Vec<String>,
+    #[serde(flatten)]
+    pub response: ApiResponse,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct ModulusResponse {
     #[serde(rename = "Modulus", alias = "modulus")]
     pub modulus: String,

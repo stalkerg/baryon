@@ -2,7 +2,7 @@
 
 use authenticator_security::{SecretStore, keyring_store::SecretStoreError};
 use proton_auth_native::{
-    AppVersionConfiguration, client::ProtonClientOptions, ser::StoredCredentials,
+    AppVersionConfiguration, PasswordMode, client::ProtonClientOptions, ser::StoredCredentials,
     session::ProtonAPISession,
 };
 use thiserror::Error;
@@ -130,12 +130,24 @@ where
         code: String,
     ) -> Result<ProtonAPISession, ProtonSessionError> {
         pending.session.apply_second_factor_code(code).await?;
-        pending
-            .session
-            .apply_data_password(&pending.password)
-            .await?;
+        if matches!(pending.session.password_mode, PasswordMode::Single) {
+            pending
+                .session
+                .apply_data_password_with_locked_scope(&pending.password)
+                .await?;
+        }
         self.save_authenticated_session(&pending.session)?;
         Ok(pending.session.clone())
+    }
+
+    pub async fn unlock_account_keys(
+        &self,
+        session: &mut ProtonAPISession,
+        password: &str,
+    ) -> Result<(), ProtonSessionError> {
+        session.unlock_user_keys_with_password(password).await?;
+        self.save_authenticated_session(session)?;
+        Ok(())
     }
 
     pub fn save_authenticated_session(
@@ -164,20 +176,66 @@ where
 
         tokio::spawn(async move {
             while let Ok((access_token, refresh_token)) = refreshed.recv().await {
-                let credentials = StoredCredentials::new(
-                    session_id.clone(),
-                    username.clone(),
-                    user_id.clone(),
+                let current = store.load_credentials().ok().flatten();
+                let credentials = refreshed_stored_credentials(
+                    current,
+                    StoredCredentialSnapshot {
+                        session_id: &session_id,
+                        username: &username,
+                        user_id: &user_id,
+                        scopes: &scopes,
+                        is_waiting_for_second_factor_code,
+                        password_mode,
+                    },
                     access_token,
                     refresh_token,
-                    scopes.clone(),
-                    is_waiting_for_second_factor_code,
-                    password_mode,
                 );
                 let _ = store.save_credentials(&credentials);
             }
         });
     }
+}
+
+struct StoredCredentialSnapshot<'a> {
+    session_id: &'a str,
+    username: &'a str,
+    user_id: &'a str,
+    scopes: &'a [String],
+    is_waiting_for_second_factor_code: bool,
+    password_mode: PasswordMode,
+}
+
+fn refreshed_stored_credentials(
+    current: Option<StoredCredentials>,
+    fallback: StoredCredentialSnapshot<'_>,
+    access_token: String,
+    refresh_token: String,
+) -> StoredCredentials {
+    if let Some(current) = current
+        && current.session_id() == fallback.session_id
+    {
+        return StoredCredentials::new(
+            current.session_id().to_string(),
+            current.username().to_string(),
+            current.user_id().to_string(),
+            access_token,
+            refresh_token,
+            current.scopes().to_vec(),
+            current.is_waiting_for_second_factor_code(),
+            current.password_mode(),
+        );
+    }
+
+    StoredCredentials::new(
+        fallback.session_id.to_string(),
+        fallback.username.to_string(),
+        fallback.user_id.to_string(),
+        access_token,
+        refresh_token,
+        fallback.scopes.to_vec(),
+        fallback.is_waiting_for_second_factor_code,
+        fallback.password_mode,
+    )
 }
 
 pub enum ProtonLoginOutcome {
@@ -209,6 +267,17 @@ mod tests {
         )
     }
 
+    fn snapshot<'a>(scopes: &'a [String]) -> StoredCredentialSnapshot<'a> {
+        StoredCredentialSnapshot {
+            session_id: "session-id",
+            username: "alice@example.test",
+            user_id: "user-id",
+            scopes,
+            is_waiting_for_second_factor_code: false,
+            password_mode: PasswordMode::Single,
+        }
+    }
+
     #[test]
     fn session_store_round_trips_credentials_through_secret_store() {
         let store = ProtonSessionStore::new(MemorySecretStore::default());
@@ -233,5 +302,59 @@ mod tests {
         assert!(store.load_credentials().unwrap().is_some());
         store.delete_credentials().unwrap();
         assert!(store.load_credentials().unwrap().is_none());
+    }
+
+    #[test]
+    fn refreshed_credentials_preserve_latest_saved_scope_state() {
+        let latest = StoredCredentials::new(
+            "session-id".to_string(),
+            "alice@example.test".to_string(),
+            "user-id".to_string(),
+            "old-access".to_string(),
+            "old-refresh".to_string(),
+            vec!["full".to_string(), "locked".to_string()],
+            false,
+            PasswordMode::Single,
+        );
+        let stale_scopes = vec!["full".to_string()];
+
+        let refreshed = refreshed_stored_credentials(
+            Some(latest),
+            snapshot(&stale_scopes),
+            "new-access".to_string(),
+            "new-refresh".to_string(),
+        );
+
+        assert_eq!(refreshed.access_token(), "new-access");
+        assert_eq!(refreshed.refresh_token(), "new-refresh");
+        assert_eq!(
+            refreshed.scopes(),
+            &["full".to_string(), "locked".to_string()]
+        );
+    }
+
+    #[test]
+    fn refreshed_credentials_ignore_different_saved_session() {
+        let different = StoredCredentials::new(
+            "other-session".to_string(),
+            "alice@example.test".to_string(),
+            "user-id".to_string(),
+            "old-access".to_string(),
+            "old-refresh".to_string(),
+            vec!["locked".to_string()],
+            false,
+            PasswordMode::Single,
+        );
+        let fallback_scopes = vec!["full".to_string()];
+
+        let refreshed = refreshed_stored_credentials(
+            Some(different),
+            snapshot(&fallback_scopes),
+            "new-access".to_string(),
+            "new-refresh".to_string(),
+        );
+
+        assert_eq!(refreshed.session_id(), "session-id");
+        assert_eq!(refreshed.scopes(), &["full".to_string()]);
     }
 }

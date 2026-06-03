@@ -22,6 +22,7 @@ pub trait SecretStore: Send + Sync {
 #[derive(Clone, Debug)]
 pub struct KeyringSecretStore {
     service_name: String,
+    fallback_service_names: Vec<String>,
 }
 
 impl KeyringSecretStore {
@@ -37,29 +38,117 @@ impl KeyringSecretStore {
         }
         Self {
             service_name: service_name.into(),
+            fallback_service_names: Vec::new(),
         }
     }
 
-    fn entry(&self, key_id: &str) -> Result<Entry, SecretStoreError> {
-        Entry::new(&self.service_name, key_id).map_err(map_keyring_error)
+    pub fn with_fallback_service_names(
+        service_name: impl Into<String>,
+        fallback_service_names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        let mut store = Self::new(service_name);
+        store.fallback_service_names = fallback_service_names
+            .into_iter()
+            .map(Into::into)
+            .filter(|fallback| fallback != &store.service_name)
+            .fold(Vec::new(), |mut names, fallback| {
+                if !names.contains(&fallback) {
+                    names.push(fallback);
+                }
+                names
+            });
+        store
+    }
+
+    fn service_name_candidates(&self) -> Vec<&str> {
+        std::iter::once(self.service_name.as_str())
+            .chain(
+                self.fallback_service_names
+                    .iter()
+                    .map(std::string::String::as_str),
+            )
+            .collect()
+    }
+
+    fn entry_for_service(service_name: &str, key_id: &str) -> Result<Entry, SecretStoreError> {
+        Entry::new(service_name, key_id).map_err(map_keyring_error)
+    }
+
+    fn get_secret_from_service(
+        service_name: &str,
+        key_id: &str,
+    ) -> Result<Vec<u8>, SecretStoreError> {
+        Self::entry_for_service(service_name, key_id)?
+            .get_secret()
+            .map_err(map_keyring_error)
+    }
+
+    fn set_secret_in_service(
+        service_name: &str,
+        key_id: &str,
+        secret: &[u8],
+    ) -> Result<(), SecretStoreError> {
+        Self::entry_for_service(service_name, key_id)?
+            .set_secret(secret)
+            .map_err(map_keyring_error)
+    }
+
+    fn delete_secret_from_service(
+        service_name: &str,
+        key_id: &str,
+    ) -> Result<(), SecretStoreError> {
+        Self::entry_for_service(service_name, key_id)?
+            .delete_credential()
+            .map_err(map_keyring_error)
     }
 }
 
 impl SecretStore for KeyringSecretStore {
     fn set_secret(&self, key_id: &str, secret: &[u8]) -> Result<(), SecretStoreError> {
-        self.entry(key_id)?
-            .set_secret(secret)
-            .map_err(map_keyring_error)
+        Self::set_secret_in_service(&self.service_name, key_id, secret)
     }
 
     fn get_secret(&self, key_id: &str) -> Result<Vec<u8>, SecretStoreError> {
-        self.entry(key_id)?.get_secret().map_err(map_keyring_error)
+        match Self::get_secret_from_service(&self.service_name, key_id) {
+            Ok(secret) => Ok(secret),
+            Err(SecretStoreError::NotFound) => {
+                for fallback_service_name in &self.fallback_service_names {
+                    match Self::get_secret_from_service(fallback_service_name, key_id) {
+                        Ok(secret) => {
+                            Self::set_secret_in_service(&self.service_name, key_id, &secret)
+                                .map_err(|err| {
+                                    SecretStoreError::Keyring(format!(
+                                        "found secret in legacy keyring service `{fallback_service_name}`, but failed to migrate it to `{}`: {err}",
+                                        self.service_name
+                                    ))
+                                })?;
+                            return Ok(secret);
+                        }
+                        Err(SecretStoreError::NotFound) => {}
+                        Err(err) => return Err(err),
+                    }
+                }
+                Err(SecretStoreError::NotFound)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     fn delete_secret(&self, key_id: &str) -> Result<(), SecretStoreError> {
-        self.entry(key_id)?
-            .delete_credential()
-            .map_err(map_keyring_error)
+        let mut first_error = None;
+
+        for service_name in self.service_name_candidates() {
+            match Self::delete_secret_from_service(service_name, key_id) {
+                Ok(()) | Err(SecretStoreError::NotFound) => {}
+                Err(err) if first_error.is_none() => first_error = Some(err),
+                Err(_) => {}
+            }
+        }
+
+        match first_error {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 }
 
@@ -116,5 +205,28 @@ mod tests {
             store.get_secret("id"),
             Err(SecretStoreError::NotFound)
         ));
+    }
+
+    #[test]
+    fn keyring_store_tries_current_service_before_legacy_fallbacks() {
+        let store = KeyringSecretStore::with_fallback_service_names(
+            "current",
+            ["legacy-one", "legacy-two"],
+        );
+
+        assert_eq!(
+            store.service_name_candidates(),
+            vec!["current", "legacy-one", "legacy-two"]
+        );
+    }
+
+    #[test]
+    fn keyring_store_ignores_duplicate_and_current_fallback_names() {
+        let store = KeyringSecretStore::with_fallback_service_names(
+            "current",
+            ["legacy", "current", "legacy"],
+        );
+
+        assert_eq!(store.service_name_candidates(), vec!["current", "legacy"]);
     }
 }

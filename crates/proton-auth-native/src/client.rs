@@ -9,7 +9,7 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
 
-use crate::auth::TokenCredential;
+use crate::auth::{TokenCredential, redact_error_body, truncate_error_body};
 use crate::utils::AppVersionConfiguration;
 
 #[derive(Default)]
@@ -145,19 +145,48 @@ pub(crate) async fn send_get_with_token_refresh(
         .send()
         .await?;
 
+    log::debug!("Proton GET {} returned {}", url.path(), first.status());
     if first.status() == StatusCode::UNAUTHORIZED {
         let refreshed = token_credential
             .get_refreshed_access_token(access_token)
             .await?;
-        http_client
+        let refreshed = http_client
             .get(url)
             .bearer_auth(refreshed)
             .header("x-pm-uid", session_id.raw())
             .send()
-            .await?
-            .error_for_status()
-            .map_err(Into::into)
+            .await?;
+        log::debug!(
+            "refreshed Proton GET {} returned {}",
+            refreshed.url().path(),
+            refreshed.status()
+        );
+        error_for_status_with_body(refreshed).await
     } else {
-        first.error_for_status().map_err(Into::into)
+        error_for_status_with_body(first).await
+    }
+}
+
+async fn error_for_status_with_body(
+    response: reqwest::Response,
+) -> anyhow::Result<reqwest::Response> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+
+    let url = response.url().clone();
+    let body = response
+        .text()
+        .await
+        .unwrap_or_else(|error| format!("<failed to read response body: {error}>"));
+    let body = truncate_error_body(&redact_error_body(&body));
+
+    if status.is_client_error() {
+        anyhow::bail!("HTTP status client error ({status}) for url ({url}): {body}");
+    } else if status.is_server_error() {
+        anyhow::bail!("HTTP status server error ({status}) for url ({url}): {body}");
+    } else {
+        anyhow::bail!("HTTP status error ({status}) for url ({url}): {body}");
     }
 }

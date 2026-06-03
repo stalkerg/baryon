@@ -23,7 +23,7 @@ use gpui::{
 };
 use proton_authenticator::TOTPIssuerMapper;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::runtime::Runtime;
@@ -39,6 +39,7 @@ actions!(
         CopySelectedToken,
         DeleteSelectedToken,
         CancelUi,
+        SubmitActiveForm,
         FocusNextField,
         FocusPreviousField
     ]
@@ -57,6 +58,7 @@ fn bind_root_keys(cx: &mut App) {
         KeyBinding::new("escape", CancelUi, Some("Root")),
         KeyBinding::new("tab", FocusNextField, Some("Root")),
         KeyBinding::new("shift-tab", FocusPreviousField, Some("Root")),
+        KeyBinding::new("enter", SubmitActiveForm, Some("TextInput")),
         KeyBinding::new("tab", FocusNextField, Some("TextInput")),
         KeyBinding::new("shift-tab", FocusPreviousField, Some("TextInput")),
     ]);
@@ -142,6 +144,7 @@ pub fn run() {
                     window.set_window_title("Baryon");
                     view.observe_window_appearance(window, cx);
                     view.start_ticker(cx);
+                    view.start_initial_proton_sync(cx);
                 })
                 .expect("failed to start TOTP ticker");
             cx.activate(true);
@@ -167,7 +170,67 @@ fn app_secret_store() -> KeyringSecretStore {
     } else {
         KeyringSecretStore::SERVICE_NAME
     };
-    KeyringSecretStore::new(service_name)
+    let fallback_service_names = keyring_fallback_service_names(cfg!(debug_assertions));
+
+    if fallback_service_names.is_empty() {
+        KeyringSecretStore::new(service_name)
+    } else {
+        KeyringSecretStore::with_fallback_service_names(service_name, fallback_service_names)
+    }
+}
+
+fn keyring_fallback_service_names(debug_build: bool) -> Vec<String> {
+    let env_fallbacks = std::env::var("BARYON_KEYRING_FALLBACK_SERVICES")
+        .ok()
+        .map(|value| parse_keyring_fallback_service_names(&value))
+        .unwrap_or_default();
+    let inferred_legacy_fallback = std::env::var("USER")
+        .ok()
+        .and_then(|username| inferred_user_legacy_keyring_service_name(&username, debug_build));
+
+    deduplicate_keyring_service_names(
+        inferred_legacy_fallback
+            .into_iter()
+            .chain(env_fallbacks)
+            .collect(),
+    )
+}
+
+fn parse_keyring_fallback_service_names(value: &str) -> Vec<String> {
+    deduplicate_keyring_service_names(
+        value
+            .split(',')
+            .map(str::trim)
+            .filter(|service_name| !service_name.is_empty())
+            .map(ToOwned::to_owned)
+            .collect(),
+    )
+}
+
+fn deduplicate_keyring_service_names(service_names: Vec<String>) -> Vec<String> {
+    service_names.into_iter().fold(
+        Vec::new(),
+        |mut service_names: Vec<String>, service_name| {
+            if !service_names.contains(&service_name) {
+                service_names.push(service_name);
+            }
+            service_names
+        },
+    )
+}
+
+fn inferred_user_legacy_keyring_service_name(username: &str, debug_build: bool) -> Option<String> {
+    let username = username.trim();
+    if username.is_empty()
+        || username
+            .chars()
+            .any(|ch| ch == ',' || ch == '/' || ch.is_whitespace())
+    {
+        return None;
+    }
+
+    let suffix = if debug_build { ".dev" } else { "" };
+    Some(format!("dev.{username}.baryon{suffix}"))
 }
 
 fn database_path() -> Result<PathBuf, String> {
@@ -185,11 +248,6 @@ pub fn log_dir() -> Result<PathBuf, String> {
     let logs = base.join("logs");
     fs::create_dir_all(&logs).map_err(|e| format!("could not create log directory: {e}"))?;
     Ok(logs)
-}
-
-fn file_url_from_path(path: &Path) -> String {
-    let escaped = path.to_string_lossy().replace(' ', "%20");
-    format!("file://{escaped}")
 }
 
 fn default_dialog_dir() -> PathBuf {
@@ -447,8 +505,60 @@ fn requires_proton_key_unlock(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
     message.contains("no unlocked user keys")
         || message.contains("none could be unlocked")
+        || message.contains("unable to unlock")
         || message.contains("unable to locate passphrase")
         || message.contains("no passphrase found")
+}
+
+fn proton_key_unlock_failure_notification(message: &str) -> String {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("none could be unlocked")
+        || lower.contains("unable to unlock")
+        || lower.contains("passphrase")
+        || lower.contains("no unlocked user keys")
+    {
+        "Proton key unlock failed. Check the Proton mailbox password / second password and try again."
+            .to_string()
+    } else if lower.contains("incorrect login credentials") || lower.contains("\"code\":8002") {
+        "Proton password was not accepted. Try again.".to_string()
+    } else if lower.contains("missingscopes") && lower.contains("locked") {
+        "Proton requires account re-authentication before key sync. Sign in again if this keeps happening."
+            .to_string()
+    } else {
+        format!(
+            "Proton key unlock failed: {}",
+            compact_notification_error(message)
+        )
+    }
+}
+
+fn compact_notification_error(message: &str) -> String {
+    const MAX_LEN: usize = 180;
+    const MAX_TOKEN_LEN: usize = 72;
+
+    let mut compact = String::new();
+    for token in message.split_whitespace() {
+        let mut token = token.to_string();
+        if token.len() > MAX_TOKEN_LEN {
+            token.truncate(MAX_TOKEN_LEN);
+            token.push('…');
+        }
+        if !compact.is_empty() {
+            compact.push(' ');
+        }
+        compact.push_str(&token);
+    }
+
+    if compact.len() > MAX_LEN {
+        compact.truncate(MAX_LEN);
+        compact.push('…');
+    }
+
+    if compact.is_empty() {
+        "unknown Proton error".to_string()
+    } else {
+        compact
+    }
 }
 
 fn next_focus_index(len: usize, focused: Option<usize>, reverse: bool) -> Option<usize> {
@@ -819,6 +929,27 @@ fn proton_sync_toggle_loading(status: &ProtonAuthStatus, sync_in_progress: bool)
     sync_in_progress || matches!(status, ProtonAuthStatus::Busy { .. })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AutoProtonSyncAction {
+    Skip,
+    Start,
+    Queue,
+}
+
+fn auto_proton_sync_action(
+    has_session: bool,
+    service_ready: bool,
+    sync_in_progress: bool,
+) -> AutoProtonSyncAction {
+    if !has_session || !service_ready {
+        AutoProtonSyncAction::Skip
+    } else if sync_in_progress {
+        AutoProtonSyncAction::Queue
+    } else {
+        AutoProtonSyncAction::Start
+    }
+}
+
 enum ProtonSecondFactorTaskResult {
     Ready(ProtonAPISession),
     Failed {
@@ -945,6 +1076,7 @@ struct RootView {
     proton_pending_second_factor: Option<PendingSecondFactorSession>,
     proton_auth_status: ProtonAuthStatus,
     proton_sync_in_progress: bool,
+    proton_sync_queued: bool,
     proton_key_unlock_required: bool,
     loaded_items: Vec<AuthenticatorItem>,
     state: AuthenticatorAppState,
@@ -1068,15 +1200,18 @@ impl RootView {
                 )
             }
             Ok(None) => (None, ProtonAuthStatus::SignedOut, String::new()),
-            Err(err) => (
-                None,
-                ProtonAuthStatus::Error {
-                    message: err.to_string(),
-                },
-                format!(
-                    "Native GPUI app is using local libSQL storage; Proton session restore failed: {err}"
-                ),
-            ),
+            Err(err) => {
+                tracing::warn!("Proton session restore failed: {err}");
+                let message = "Proton session could not be restored. Sign in again to enable sync."
+                    .to_string();
+                (
+                    None,
+                    ProtonAuthStatus::Error {
+                        message: message.clone(),
+                    },
+                    message,
+                )
+            }
         };
         let mut this = Self {
             runtime,
@@ -1086,6 +1221,7 @@ impl RootView {
             proton_pending_second_factor: None,
             proton_auth_status,
             proton_sync_in_progress: false,
+            proton_sync_queued: false,
             proton_key_unlock_required: false,
             loaded_items: Vec::new(),
             state: AuthenticatorAppState::new(AppStatus::Launching),
@@ -1220,6 +1356,10 @@ impl RootView {
         .detach();
     }
 
+    fn start_initial_proton_sync(&mut self, cx: &mut Context<Self>) {
+        self.request_automatic_proton_sync(Some("Proton sync started"), cx);
+    }
+
     fn reload_current_items(&mut self, notification: String) {
         self.reload_current_items_with(Some(notification));
     }
@@ -1268,6 +1408,11 @@ impl RootView {
     fn reload_after_local_change(&mut self, notification: String) {
         let notification = self.backup_notification(notification);
         self.reload_current_items(notification);
+    }
+
+    fn reload_after_syncable_local_change(&mut self, notification: String, cx: &mut Context<Self>) {
+        self.reload_after_local_change(notification);
+        self.request_automatic_proton_sync(None, cx);
     }
 
     fn backup_notification(&mut self, notification: String) -> String {
@@ -1327,8 +1472,12 @@ impl RootView {
     ) {
         match self.service.as_mut() {
             Ok(service) => match self.runtime.block_on(service.accept_fallback_storage()) {
-                Ok(()) => self
-                    .reload_current_items("Fallback storage key accepted explicitly".to_string()),
+                Ok(()) => {
+                    self.reload_current_items(
+                        "Fallback storage key accepted explicitly".to_string(),
+                    );
+                    self.request_automatic_proton_sync(Some("Proton sync started"), cx);
+                }
                 Err(err) => {
                     self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
                 }
@@ -1454,8 +1603,7 @@ impl RootView {
     ) {
         match log_dir() {
             Ok(path) => {
-                let url = file_url_from_path(&path);
-                cx.open_url(&url);
+                cx.reveal_path(&path);
                 self.state.notification = Some(format!("Opened log folder: {}", path.display()));
             }
             Err(err) => {
@@ -1636,6 +1784,33 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.focus_text_field(true, window, cx);
+    }
+
+    fn shortcut_submit_active_form(
+        &mut self,
+        _event: &SubmitActiveForm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sync_modal_open {
+            match self.proton_auth_status {
+                ProtonAuthStatus::SignedOut | ProtonAuthStatus::Error { .. } => {
+                    self.submit_proton_sign_in(window, cx);
+                }
+                ProtonAuthStatus::AwaitingSecondFactor { .. } => {
+                    self.submit_proton_second_factor(window, cx);
+                }
+                ProtonAuthStatus::Authenticated { .. } if self.proton_key_unlock_required => {
+                    self.submit_proton_key_unlock(window, cx);
+                }
+                ProtonAuthStatus::Busy { .. } | ProtonAuthStatus::Authenticated { .. } => {}
+            }
+            return;
+        }
+
+        if matches!(self.state.status, AppStatus::Locked) {
+            self.submit_local_storage_unlock(cx);
+        }
     }
 
     fn focus_text_field(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -2146,7 +2321,10 @@ impl RootView {
                 match result {
                     Ok(_) => {
                         self.add_form = None;
-                        self.reload_after_local_change("Saved local entry".to_string());
+                        self.reload_after_syncable_local_change(
+                            "Saved local entry".to_string(),
+                            cx,
+                        );
                     }
                     Err(err) => {
                         if let Some(form) = self.add_form.as_mut() {
@@ -2186,7 +2364,10 @@ impl RootView {
                 match self.runtime.block_on(service.delete_item(&id)) {
                     Ok(()) => {
                         self.pending_delete = None;
-                        self.reload_after_local_change("Deleted local entry".to_string());
+                        self.reload_after_syncable_local_change(
+                            "Deleted local entry".to_string(),
+                            cx,
+                        );
                     }
                     Err(err) => {
                         self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
@@ -2438,6 +2619,10 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.submit_local_storage_unlock(cx);
+    }
+
+    fn submit_local_storage_unlock(&mut self, cx: &mut Context<Self>) {
         let password = self.unlock_password.read(cx).text();
         if password.is_empty() {
             self.state.notification = Some("Enter the app-lock password".to_string());
@@ -2467,6 +2652,7 @@ impl RootView {
                 self.refresh_security_state();
                 self.refresh_backup_state();
                 self.reload_current_items("Storage unlocked".to_string());
+                self.request_automatic_proton_sync(Some("Proton sync started"), cx);
             }
             Ok((Err(authenticator_app::AppError::TooManyFailedUnlockAttempts), _, _, _)) => {
                 self.unlock_password
@@ -2698,7 +2884,7 @@ impl RootView {
                 if report.imported > 0 {
                     self.import_password
                         .update(cx, |input, cx| input.set_text("", cx));
-                    self.reload_after_local_change(detail);
+                    self.reload_after_syncable_local_change(detail, cx);
                 } else {
                     self.state.notification = Some("No entries were imported".to_string());
                 }
@@ -2986,6 +3172,10 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.submit_proton_sign_in(window, cx);
+    }
+
+    fn submit_proton_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let username = self.proton_username.read(cx).text().trim().to_string();
         let password = self.proton_password.read(cx).text();
 
@@ -3078,6 +3268,10 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.submit_proton_second_factor(window, cx);
+    }
+
+    fn submit_proton_second_factor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut pending) = self.proton_pending_second_factor.take() else {
             self.state.notification = Some("Start Proton sign-in first".to_string());
             cx.notify();
@@ -3241,6 +3435,7 @@ impl RootView {
 
         self.proton_pending_second_factor = None;
         self.proton_key_unlock_required = false;
+        self.proton_sync_queued = false;
         self.proton_auth_status = ProtonAuthStatus::Busy {
             message: "Disabling device sync…".to_string(),
         };
@@ -3284,7 +3479,39 @@ impl RootView {
         cx.notify();
     }
 
+    fn local_service_ready(&self) -> bool {
+        matches!(self.service.as_ref(), Ok(service) if service.is_ready())
+    }
+
+    fn request_automatic_proton_sync(
+        &mut self,
+        started_notification: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        match auto_proton_sync_action(
+            self.proton_session.is_some(),
+            self.local_service_ready(),
+            self.proton_sync_in_progress,
+        ) {
+            AutoProtonSyncAction::Skip => {}
+            AutoProtonSyncAction::Start => {
+                self.start_proton_sync_with_notification(started_notification, cx);
+            }
+            AutoProtonSyncAction::Queue => {
+                self.proton_sync_queued = true;
+            }
+        }
+    }
+
     fn start_proton_sync(&mut self, cx: &mut Context<Self>) {
+        self.start_proton_sync_with_notification(Some("Proton sync started"), cx);
+    }
+
+    fn start_proton_sync_with_notification(
+        &mut self,
+        started_notification: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
         if self.proton_sync_in_progress {
             self.state.notification = Some("Proton sync is already running".to_string());
             return;
@@ -3307,7 +3534,9 @@ impl RootView {
 
         self.proton_sync_in_progress = true;
         self.state.status = AppStatus::Syncing;
-        self.state.notification = Some("Proton sync started".to_string());
+        if let Some(notification) = started_notification {
+            self.state.notification = Some(notification.to_string());
+        }
 
         let task = self.runtime.spawn(async move {
             let mut session = session;
@@ -3340,12 +3569,13 @@ impl RootView {
 
     fn finish_proton_sync(&mut self, result: Result<SyncSummary, String>, cx: &mut Context<Self>) {
         self.proton_sync_in_progress = false;
-        match result {
+        let run_queued_sync = match result {
             Ok(summary) => {
                 self.proton_key_unlock_required = false;
                 self.sync_modal_open = false;
                 self.ready_tab = ReadyTab::Tokens;
                 self.reload_current_items(sync_summary_message(&summary));
+                true
             }
             Err(message) => {
                 if requires_proton_key_unlock(&message) {
@@ -3360,6 +3590,14 @@ impl RootView {
                 } else {
                     self.refresh_codes(Some(format!("Proton sync failed: {message}")));
                 }
+                false
+            }
+        };
+
+        if self.proton_sync_queued {
+            self.proton_sync_queued = false;
+            if run_queued_sync {
+                self.request_automatic_proton_sync(None, cx);
             }
         }
         cx.notify();
@@ -3371,6 +3609,10 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.submit_proton_key_unlock(window, cx);
+    }
+
+    fn submit_proton_key_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut session) = self.proton_session.clone() else {
             self.state.notification = Some("Sign in to Proton before unlocking keys".to_string());
             cx.notify();
@@ -3390,9 +3632,10 @@ impl RootView {
         self.proton_key_password
             .update(cx, |input, cx| input.set_text("", cx));
 
+        let service = self.proton_session_service.clone();
         let task = self.runtime.spawn(async move {
-            session
-                .apply_data_password(&password)
+            service
+                .unlock_account_keys(&mut session, &password)
                 .await
                 .map(|_| session)
                 .map_err(|err| err.to_string())
@@ -3430,6 +3673,7 @@ impl RootView {
                 self.start_proton_sync(cx);
             }
             Err(message) => {
+                tracing::warn!("Proton key unlock failed: {message}");
                 let username = self
                     .proton_session
                     .as_ref()
@@ -3437,7 +3681,7 @@ impl RootView {
                     .unwrap_or_else(|| "Proton account".to_string());
                 self.proton_key_unlock_required = true;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
-                self.state.notification = Some(format!("Proton key unlock failed: {message}"));
+                self.state.notification = Some(proton_key_unlock_failure_notification(&message));
             }
         }
         cx.notify();
@@ -3658,7 +3902,14 @@ impl Render for RootView {
                 .flex()
                 .items_start()
                 .gap_2()
-                .child(div().flex_1().child(message.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_normal()
+                        .child(message.clone()),
+                )
                 .child(
                     div()
                         .id("dismiss-notification")
@@ -3685,6 +3936,7 @@ impl Render for RootView {
             .on_action(cx.listener(Self::shortcut_copy_selected_token))
             .on_action(cx.listener(Self::shortcut_delete_selected_token))
             .on_action(cx.listener(Self::shortcut_cancel))
+            .on_action(cx.listener(Self::shortcut_submit_active_form))
             .on_action(cx.listener(Self::shortcut_focus_next_field))
             .on_action(cx.listener(Self::shortcut_focus_previous_field))
             .bg(theme.background)
@@ -4037,6 +4289,7 @@ fn modal_panel(
         .id(id)
         .w_full()
         .max_w(width)
+        .min_w_0()
         .rounded_md()
         .bg(theme.panel)
         .border_1()
@@ -4056,10 +4309,11 @@ fn modal_panel(
                 .border_color(theme.border)
                 .px_4()
                 .py_3()
-                .child(div().text_xl().child(title))
+                .gap_3()
+                .child(div().flex_1().min_w_0().text_xl().truncate().child(title))
                 .child(secondary_button("×", close)),
         )
-        .child(body)
+        .child(div().min_w_0().child(body))
         .into_any_element()
 }
 
@@ -4317,8 +4571,12 @@ fn sync_auth_modal(
         modal_panel(
             "sync-modal-panel",
             theme,
-            px(560.0),
-            "Device sync",
+            px(600.0),
+            if props.key_unlock_required {
+                "Unlock Proton keys"
+            } else {
+                "Device sync"
+            },
             proton_sync_panel(theme, props, cx).into_any_element(),
             cx.listener(RootView::close_sync_modal),
         ),
@@ -4823,6 +5081,7 @@ fn proton_sync_panel(
     props: ProtonSyncPanelProps<'_>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
+    let show_intro = proton_sync_intro_visible(props.status, props.key_unlock_required);
     let body = match props.status {
         ProtonAuthStatus::SignedOut => proton_sign_in_controls(
             theme,
@@ -4884,7 +5143,6 @@ fn proton_sync_panel(
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(div().text_color(theme.muted_text).child(signed_in_message))
                     .child(
                         div()
                             .rounded_md()
@@ -4895,19 +5153,20 @@ fn proton_sync_panel(
                             .flex()
                             .flex_col()
                             .gap_3()
-                            .child(div().text_color(theme.muted_text).child(
-                                "Baryon needs your Proton password to unlock account keys for sync. The password is used in memory and is not stored.",
-                            ))
+                            .child(
+                                div()
+                                    .text_color(theme.muted_text)
+                                    .whitespace_normal()
+                                    .child(proton_key_unlock_help()),
+                            )
                             .child(labeled_input(
                                 theme,
                                 "Proton password / mailbox password",
                                 props.key_password.clone(),
                             ))
-                            .children(
-                                props
-                                    .sync_in_progress
-                                    .then(|| div().text_color(theme.muted_text).child("Sync is running…")),
-                            )
+                            .children(props.sync_in_progress.then(|| {
+                                div().text_color(theme.muted_text).child("Sync is running…")
+                            }))
                             .child(
                                 div()
                                     .flex()
@@ -4977,8 +5236,16 @@ fn proton_sync_panel(
                         .child(props.status.badge_label()),
                 ),
         )
-        .child(device_sync_intro(theme))
+        .children(show_intro.then(|| device_sync_intro(theme)))
         .child(body)
+}
+
+fn proton_sync_intro_visible(status: &ProtonAuthStatus, key_unlock_required: bool) -> bool {
+    !matches!(status, ProtonAuthStatus::Authenticated { .. } if key_unlock_required)
+}
+
+fn proton_key_unlock_help() -> &'static str {
+    "Enter your Proton password to unlock account keys for sync. It is kept only in memory for this session."
 }
 
 fn proton_sign_in_controls(
@@ -4994,11 +5261,14 @@ fn proton_sign_in_controls(
         .flex_col()
         .gap_3()
         .child(div().text_color(theme.muted_text).child(help))
-        .children(
-            error
-                .into_iter()
-                .map(|message| div().text_color(theme.danger).child(message)),
-        )
+        .children(error.into_iter().map(|message| {
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_normal()
+                .text_color(theme.danger)
+                .child(message)
+        }))
         .child(labeled_input(theme, "Username or email", username))
         .child(labeled_input(theme, "Password", password))
         .child(
@@ -6469,32 +6739,33 @@ fn base_button(
 #[cfg(test)]
 mod tests {
     use super::{
-        AddFormValues, BARYON_APP_ICON_PNG, BARYON_ISSUES_URL, BARYON_PROJECT_URL,
-        DEFAULT_WINDOW_WIDTH, DigitStyle, ISSUER_FALLBACK_GRADIENT_SLICES,
+        AddFormValues, AutoProtonSyncAction, BARYON_APP_ICON_PNG, BARYON_ISSUES_URL,
+        BARYON_PROJECT_URL, DEFAULT_WINDOW_WIDTH, DigitStyle, ISSUER_FALLBACK_GRADIENT_SLICES,
         ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportRunReport, NOTIFICATION_VISIBLE_TICKS,
         NotificationLifetime, PROTON_SIGNUP_URL, ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab,
         TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING,
         TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, about_baryon_unofficial_note,
-        about_baryon_version_label, app_lock_detail, backup_settings_detail, bool_from_setting,
-        bool_setting_value, countdown_label, dismiss_open_item_menu,
-        entry_form_payload_from_values, file_url_from_path, import_failure_message,
-        import_provider_allows_multiple_files, import_provider_file_hint,
+        about_baryon_version_label, app_lock_detail, auto_proton_sync_action,
+        backup_settings_detail, bool_from_setting, bool_setting_value, compact_notification_error,
+        countdown_label, dismiss_open_item_menu, entry_form_payload_from_values,
+        import_failure_message, import_provider_allows_multiple_files, import_provider_file_hint,
         import_provider_instruction, import_provider_requires_password, import_run_detail,
-        interpolate_rgba, issuer_fallback_background, issuer_fallback_border,
-        issuer_fallback_gradient_color, issuer_fallback_warm_bottom, issuer_icon_url,
-        issuer_initials, item_display_name, item_sync_indicator_enabled,
+        inferred_user_legacy_keyring_service_name, interpolate_rgba, issuer_fallback_background,
+        issuer_fallback_border, issuer_fallback_gradient_color, issuer_fallback_warm_bottom,
+        issuer_icon_url, issuer_initials, item_display_name, item_sync_indicator_enabled,
         last_backup_relative_label, looks_like_supported_authenticator_uri, next_focus_index,
-        ordered_ids_after_drag_drop, ordered_ids_after_move, proton_sync_toggle_checked,
-        proton_sync_toggle_loading, requires_proton_key_unlock, selected_token_index,
-        settings_row_has_separator, sync_summary_message, text_input_theme, theme_is_light,
-        token_drag_autoscroll_delta,
+        ordered_ids_after_drag_drop, ordered_ids_after_move, parse_keyring_fallback_service_names,
+        proton_key_unlock_failure_notification, proton_key_unlock_help, proton_sync_intro_visible,
+        proton_sync_toggle_checked, proton_sync_toggle_loading, requires_proton_key_unlock,
+        selected_token_index, settings_row_has_separator, sync_summary_message, text_input_theme,
+        theme_is_light, token_drag_autoscroll_delta,
     };
     use crate::state::AuthenticatorItemViewModel;
     use authenticator_app::{ImportProvider, SyncSummary};
     use authenticator_domain::{EntryType, OtpAlgorithm};
     use authenticator_security::StorageKeySource;
     use gpui::{Bounds, point, px, rgb, rgba};
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     #[test]
     fn issuer_initials_match_original_otp_logo_fallback() {
@@ -6588,16 +6859,36 @@ mod tests {
     }
 
     #[test]
-    fn support_links_and_log_file_url_are_stable() {
+    fn support_links_are_stable() {
         assert!(BARYON_PROJECT_URL.contains("rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt"));
         assert_eq!(
             BARYON_ISSUES_URL,
             "https://radicle.network/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt/issues"
         );
         assert_eq!(PROTON_SIGNUP_URL, "https://account.proton.me/signup");
+    }
+
+    #[test]
+    fn keyring_fallback_service_names_parse_comma_separated_env_value() {
         assert_eq!(
-            file_url_from_path(Path::new("/tmp/Baryon Logs")),
-            "file:///tmp/Baryon%20Logs"
+            parse_keyring_fallback_service_names(" legacy.one,legacy.two, legacy.one ,, "),
+            vec!["legacy.one".to_string(), "legacy.two".to_string()]
+        );
+    }
+
+    #[test]
+    fn inferred_legacy_keyring_service_name_matches_old_local_namespace() {
+        assert_eq!(
+            inferred_user_legacy_keyring_service_name("alice", true),
+            Some("dev.alice.baryon.dev".to_string())
+        );
+        assert_eq!(
+            inferred_user_legacy_keyring_service_name("alice", false),
+            Some("dev.alice.baryon".to_string())
+        );
+        assert_eq!(
+            inferred_user_legacy_keyring_service_name("bad/user", true),
+            None
         );
     }
 
@@ -6789,6 +7080,42 @@ mod tests {
             &ProtonAuthStatus::SignedOut,
             true
         ));
+    }
+
+    #[test]
+    fn proton_key_unlock_copy_stays_compact_for_modal_layout() {
+        assert!(!proton_sync_intro_visible(
+            &ProtonAuthStatus::Authenticated {
+                username: "alice@example.test".to_string()
+            },
+            true
+        ));
+        assert!(proton_sync_intro_visible(
+            &ProtonAuthStatus::SignedOut,
+            false
+        ));
+        assert!(proton_key_unlock_help().len() < 120);
+        assert!(!proton_key_unlock_help().contains('\n'));
+    }
+
+    #[test]
+    fn automatic_proton_sync_starts_only_when_session_and_storage_are_ready() {
+        assert_eq!(
+            auto_proton_sync_action(true, true, false),
+            AutoProtonSyncAction::Start
+        );
+        assert_eq!(
+            auto_proton_sync_action(true, true, true),
+            AutoProtonSyncAction::Queue
+        );
+        assert_eq!(
+            auto_proton_sync_action(false, true, false),
+            AutoProtonSyncAction::Skip
+        );
+        assert_eq!(
+            auto_proton_sync_action(true, false, false),
+            AutoProtonSyncAction::Skip
+        );
     }
 
     #[test]
@@ -7025,6 +7352,40 @@ mod tests {
         assert!(requires_proton_key_unlock(
             "No passphrase found for address key EXconz8a"
         ));
+        assert!(requires_proton_key_unlock(
+            "unable to unlock an active Proton user key with provided password"
+        ));
         assert!(!requires_proton_key_unlock("network timeout"));
+    }
+
+    #[test]
+    fn key_unlock_failure_notification_hides_technical_key_ids() {
+        let message = proton_key_unlock_failure_notification(
+            "unable to locate passphrase for user key EXconz8aLRZhGm2wIInMhWSRjxuG8nddol3rW-WYltPOdKnKZLd8jKQ5saS5YVskokX0i0g-KOfFjNcrVrD1DQ==",
+        );
+
+        assert!(message.contains("Proton key unlock failed"));
+        assert!(message.contains("mailbox password"));
+        assert!(!message.contains("EXconz8a"));
+        assert!(message.len() < 120);
+    }
+
+    #[test]
+    fn key_unlock_failure_notification_preserves_http_errors_compactly() {
+        let raw = "HTTP status client error (422 Unprocessable Entity) for url (https://drive-api.proton.me/core/v4/keys/salts): {\"Code\":1234,\"Error\":\"Example\"}";
+        let message = proton_key_unlock_failure_notification(raw);
+
+        assert!(message.contains("422"));
+        assert!(message.contains("core/v4/keys/salts"));
+        assert!(message.len() < 230);
+        assert!(compact_notification_error("").contains("unknown Proton error"));
+    }
+
+    #[test]
+    fn key_unlock_failure_notification_names_wrong_proton_password() {
+        let raw = "HTTP status client error (422 Unprocessable Entity) for url (https://drive-api.proton.me/core/v4/users/unlock): {\"Code\":8002,\"Error\":\"Incorrect login credentials\"}";
+        let message = proton_key_unlock_failure_notification(raw);
+
+        assert_eq!(message, "Proton password was not accepted. Try again.");
     }
 }

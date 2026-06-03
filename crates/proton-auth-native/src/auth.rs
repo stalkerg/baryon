@@ -20,7 +20,7 @@ use crate::{
         ApiResponse,
         response::{
             AuthenticationResponse, ModulusResponse, RefreshSessionResponse, ScopesResponse,
-            SessionInitiationResponse,
+            SessionInitiationResponse, SrpUnlockResponse,
         },
     },
     utils::endpoint,
@@ -218,6 +218,27 @@ pub trait AuthenticationApiClient: Send + Sync {
 
     async fn get_scopes(&self) -> anyhow::Result<ScopesResponse>;
 
+    async fn initiate_reauthentication(
+        &self,
+        session_id: SessionId,
+        access_token: String,
+        scope: &str,
+    ) -> anyhow::Result<SessionInitiationResponse> {
+        let _ = (session_id, access_token, scope);
+        anyhow::bail!("authenticated SRP info is not implemented for this client")
+    }
+
+    async fn unlock_user_with_srp(
+        &self,
+        session_id: SessionId,
+        access_token: String,
+        srp_session_id: String,
+        client_proof: proton_crypto::srp::ClientProof,
+    ) -> anyhow::Result<SrpUnlockResponse> {
+        let _ = (session_id, access_token, srp_session_id, client_proof);
+        anyhow::bail!("authenticated SRP unlock is not implemented for this client")
+    }
+
     #[allow(dead_code)]
     async fn get_random_srp_modulus(&self) -> anyhow::Result<ModulusResponse>;
 }
@@ -274,7 +295,7 @@ impl DefaultAuthenticationApiClient {
     }
 }
 
-fn truncate_error_body(body: &str) -> String {
+pub(crate) fn truncate_error_body(body: &str) -> String {
     const MAX_ERROR_BODY_LEN: usize = 2048;
     if body.len() <= MAX_ERROR_BODY_LEN {
         return body.to_string();
@@ -291,7 +312,7 @@ fn truncate_error_body(body: &str) -> String {
     truncated
 }
 
-fn redact_error_body(body: &str) -> String {
+pub(crate) fn redact_error_body(body: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(body) {
         Ok(mut value) => {
             redact_json_value(&mut value);
@@ -367,6 +388,24 @@ struct AuthenticationRequest {
     srp_session_id: String,
     #[serde(rename = "Username")]
     username: String,
+}
+
+#[derive(Serialize)]
+struct ReauthenticationInfoRequest {
+    #[serde(rename = "Intent")]
+    intent: String,
+    #[serde(rename = "ReauthScope")]
+    reauth_scope: String,
+}
+
+#[derive(Serialize)]
+struct SrpUnlockRequest {
+    #[serde(rename = "ClientEphemeral")]
+    client_ephemeral: String,
+    #[serde(rename = "ClientProof")]
+    client_proof: String,
+    #[serde(rename = "SRPSession")]
+    srp_session_id: String,
 }
 
 #[derive(Serialize)]
@@ -447,8 +486,8 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
                 second_factor_code,
             })?)
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        let response = Self::error_for_status_with_body(response).await?;
 
         crate::utils::decode_json::<ScopesResponse>(response).await
     }
@@ -458,8 +497,8 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
             .http_client
             .delete(self.endpoint("auth/v4")?)
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        let response = Self::error_for_status_with_body(response).await?;
         crate::utils::decode_json::<ApiResponse>(response).await
     }
 
@@ -473,8 +512,8 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
             .delete(self.endpoint("auth/v4")?)
             .headers(Self::auth_headers(&session_id, &access_token)?)
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        let response = Self::error_for_status_with_body(response).await?;
         crate::utils::decode_json::<ApiResponse>(response).await
     }
 
@@ -498,8 +537,8 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
             .header("content-type", "application/json")
             .body(serde_json::to_vec(&request)?)
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        let response = Self::error_for_status_with_body(response).await?;
 
         crate::utils::decode_json::<RefreshSessionResponse>(response).await
     }
@@ -509,9 +548,66 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
             .http_client
             .get(self.endpoint("auth/v4/scopes")?)
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        let response = Self::error_for_status_with_body(response).await?;
         crate::utils::decode_json::<ScopesResponse>(response).await
+    }
+
+    async fn initiate_reauthentication(
+        &self,
+        session_id: SessionId,
+        access_token: String,
+        scope: &str,
+    ) -> anyhow::Result<SessionInitiationResponse> {
+        let request = ReauthenticationInfoRequest {
+            intent: "Auto".to_string(),
+            reauth_scope: scope.to_string(),
+        };
+
+        let response = self
+            .http_client
+            .post(self.endpoint("core/v4/auth/info")?)
+            .headers(Self::auth_headers(&session_id, &access_token)?)
+            .header("content-type", "application/json")
+            .body(serde_json::to_vec(&request)?)
+            .send()
+            .await?;
+        let response = Self::error_for_status_with_body(response).await?;
+        crate::utils::decode_json::<SessionInitiationResponse>(response).await
+    }
+
+    async fn unlock_user_with_srp(
+        &self,
+        session_id: SessionId,
+        access_token: String,
+        srp_session_id: String,
+        client_proof: proton_crypto::srp::ClientProof,
+    ) -> anyhow::Result<SrpUnlockResponse> {
+        let request = SrpUnlockRequest {
+            client_ephemeral: client_proof.ephemeral.clone(),
+            client_proof: client_proof.proof.clone(),
+            srp_session_id,
+        };
+
+        let response = self
+            .http_client
+            .put(self.endpoint("core/v4/users/unlock")?)
+            .headers(Self::auth_headers(&session_id, &access_token)?)
+            .header("content-type", "application/json")
+            .body(serde_json::to_vec(&request)?)
+            .send()
+            .await?;
+        let response = Self::error_for_status_with_body(response).await?;
+        let response = crate::utils::decode_json::<SrpUnlockResponse>(response).await?;
+
+        let Some(server_proof) = response.server_proof.as_deref() else {
+            anyhow::bail!("Proton SRP unlock response did not include a server proof");
+        };
+        if !client_proof.compare_server_proof(server_proof) {
+            anyhow::bail!("unexpected Proton SRP server proof");
+        }
+
+        Ok(response)
     }
 
     async fn get_random_srp_modulus(&self) -> anyhow::Result<ModulusResponse> {
@@ -519,8 +615,8 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
             .http_client
             .get(self.endpoint("auth/v4/modulus")?)
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        let response = Self::error_for_status_with_body(response).await?;
         crate::utils::decode_json::<ModulusResponse>(response).await
     }
 }
