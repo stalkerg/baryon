@@ -67,7 +67,7 @@ fn bind_root_keys(cx: &mut App) {
 const NOTIFICATION_VISIBLE_TICKS: u8 = 6;
 const DEFAULT_WINDOW_WIDTH: f32 = 800.0;
 const DEFAULT_WINDOW_HEIGHT: f32 = 600.0;
-const READY_SIDEBAR_WIDTH: f32 = 88.0;
+const READY_SIDEBAR_WIDTH: f32 = 56.0;
 const TOKEN_GRID_LEFT_PADDING: f32 = 24.0;
 const TOKEN_GRID_SCROLLBAR_WIDTH: f32 = 8.0;
 const TOKEN_GRID_RIGHT_PADDING: f32 = TOKEN_GRID_LEFT_PADDING - TOKEN_GRID_SCROLLBAR_WIDTH;
@@ -4026,9 +4026,10 @@ fn left_sidebar(
         .border_r_1()
         .border_color(theme.border)
         .bg(theme.panel)
-        .p(px(8.0))
+        .p(px(6.0))
         .flex()
         .flex_col()
+        .items_center()
         .gap_2()
         .child(sidebar_button(
             theme,
@@ -4053,6 +4054,7 @@ fn sidebar_button(
     selected: bool,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let label = tab.label();
     let background = if selected {
         theme.background
     } else {
@@ -4066,24 +4068,50 @@ fn sidebar_button(
     };
 
     div()
-        .id(SharedString::from(format!("sidebar-{}", tab.label())))
-        .w_full()
+        .id(SharedString::from(format!("sidebar-{label}")))
+        .w(px(40.0))
+        .h(px(40.0))
         .rounded_md()
         .border_1()
         .border_color(border)
         .bg(background)
         .text_color(text)
         .cursor_pointer()
-        .px_2()
-        .py_2()
         .flex()
-        .flex_col()
         .items_center()
-        .gap_1()
+        .justify_center()
+        .hover(move |style| {
+            style.bg(if selected {
+                theme.background
+            } else {
+                theme.panel_hover
+            })
+        })
         .active(|style| style.opacity(0.85))
-        .child(div().text_size(px(18.0)).child(icon))
-        .child(div().text_size(px(11.0)).child(tab.label()))
+        .child(div().text_size(px(19.0)).line_height(px(19.0)).child(icon))
+        .tooltip(move |_window, cx| cx.new(|_| SidebarTooltip { theme, label }).into())
         .on_click(listener)
+}
+
+struct SidebarTooltip {
+    theme: Theme,
+    label: &'static str,
+}
+
+impl Render for SidebarTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .rounded_md()
+            .border_1()
+            .border_color(self.theme.border)
+            .bg(self.theme.panel_hover)
+            .text_color(self.theme.text)
+            .px_2()
+            .py_1()
+            .text_size(px(12.0))
+            .line_height(px(16.0))
+            .child(self.label)
+    }
 }
 
 fn tokens_page(
