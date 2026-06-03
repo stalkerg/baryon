@@ -109,7 +109,8 @@ Proton Sync.
 - Linux Secret Service is used for storage keys when available.
 - Proton session credentials are stored only through Secret Service/keyring; there is no plaintext
   session fallback.
-- Proton passwords are used only for native login or key unlock and are not persisted.
+- Proton passwords are used only for native login or key unlock and are not persisted. Derived
+  Proton key-unlock material is stored in Secret Service so sync can resume after restart.
 - Import/export/backup operations avoid logging secrets and keep password prompts local to the
   relevant flow.
 

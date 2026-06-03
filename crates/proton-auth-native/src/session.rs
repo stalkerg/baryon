@@ -221,6 +221,12 @@ impl ProtonAPISession {
         ))
     }
 
+    pub async fn account_key_passphrases(&self) -> anyhow::Result<Vec<Vec<u8>>> {
+        self.session_secret_cache
+            .try_get_all_account_key_passphrases()
+            .await
+    }
+
     pub async fn begin(
         username: impl Into<String>,
         password: &str,

@@ -685,6 +685,7 @@ name = "authenticator-sync"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "authenticator-domain",
  "authenticator-security",
  "base64",

@@ -1,13 +1,162 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use authenticator_security::{SecretStore, keyring_store::SecretStoreError};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use proton_auth_native::{
-    AppVersionConfiguration, PasswordMode, client::ProtonClientOptions, ser::StoredCredentials,
+    AppVersionConfiguration, PasswordMode, SessionId, UserId,
+    client::ProtonClientOptions,
+    secret::{InMemorySessionSecretCache, SessionSecretCache},
+    ser::StoredCredentials,
     session::ProtonAPISession,
 };
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use thiserror::Error;
 
 const PROTON_SESSION_KEY_ID: &str = "adapter::proton-session::current";
+const PROTON_ACCOUNT_KEY_PASSPHRASES_PREFIX: &str =
+    "adapter::proton-session::account-key-passphrases::";
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+struct StoredAccountKeyPassphrases {
+    version: u8,
+    user_id: String,
+    passphrases: Vec<Vec<u8>>,
+}
+
+impl StoredAccountKeyPassphrases {
+    fn new(user_id: &str) -> Self {
+        Self {
+            version: 1,
+            user_id: user_id.to_string(),
+            passphrases: Vec::new(),
+        }
+    }
+
+    fn add_passphrase(&mut self, passphrase: &[u8]) {
+        if !self
+            .passphrases
+            .iter()
+            .any(|candidate| candidate.as_slice() == passphrase)
+        {
+            self.passphrases.push(passphrase.to_vec());
+        }
+    }
+}
+
+struct PersistentSessionSecretCache<S>
+where
+    S: SecretStore,
+{
+    secret_store: S,
+    user_id: String,
+    storage_key_id: String,
+    memory: InMemorySessionSecretCache,
+}
+
+impl<S> PersistentSessionSecretCache<S>
+where
+    S: SecretStore,
+{
+    fn new(secret_store: S, user_id: impl Into<String>) -> Self {
+        let user_id = user_id.into();
+        let storage_key_id = account_key_passphrases_key_id(&user_id);
+        Self {
+            secret_store,
+            user_id,
+            storage_key_id,
+            memory: InMemorySessionSecretCache::new(),
+        }
+    }
+
+    fn load_persisted(&self) -> Result<StoredAccountKeyPassphrases, ProtonSessionError> {
+        match self.secret_store.get_secret(&self.storage_key_id) {
+            Ok(bytes) => {
+                let persisted: StoredAccountKeyPassphrases = serde_json::from_slice(&bytes)?;
+                if persisted.version == 1 && persisted.user_id == self.user_id {
+                    Ok(persisted)
+                } else {
+                    Ok(StoredAccountKeyPassphrases::new(&self.user_id))
+                }
+            }
+            Err(SecretStoreError::NotFound) => Ok(StoredAccountKeyPassphrases::new(&self.user_id)),
+            Err(err) => Err(ProtonSessionError::SecretStore(err)),
+        }
+    }
+
+    fn save_persisted(
+        &self,
+        persisted: &StoredAccountKeyPassphrases,
+    ) -> Result<(), ProtonSessionError> {
+        let bytes = serde_json::to_vec(persisted)?;
+        self.secret_store
+            .set_secret(&self.storage_key_id, &bytes)
+            .map_err(ProtonSessionError::from)
+    }
+
+    fn persist_passphrase(&self, passphrase: &[u8]) -> Result<(), ProtonSessionError> {
+        let mut persisted = self.load_persisted()?;
+        persisted.add_passphrase(passphrase);
+        self.save_persisted(&persisted)
+    }
+}
+
+#[async_trait::async_trait]
+impl<S> SessionSecretCache for PersistentSessionSecretCache<S>
+where
+    S: SecretStore + 'static,
+{
+    async fn set_account_key_passphrase(
+        &self,
+        key_id: &str,
+        passphrase: &[u8],
+    ) -> anyhow::Result<()> {
+        self.memory
+            .set_account_key_passphrase(key_id, passphrase)
+            .await?;
+        self.persist_passphrase(passphrase)?;
+        Ok(())
+    }
+
+    async fn try_get_account_key_passphrase(
+        &self,
+        key_id: &str,
+    ) -> anyhow::Result<Option<Vec<u8>>> {
+        self.memory.try_get_account_key_passphrase(key_id).await
+    }
+
+    async fn try_get_all_account_key_passphrases(&self) -> anyhow::Result<Vec<Vec<u8>>> {
+        let mut passphrases = self.memory.try_get_all_account_key_passphrases().await?;
+        for passphrase in self.load_persisted()?.passphrases {
+            if !passphrases.iter().any(|candidate| candidate == &passphrase) {
+                passphrases.push(passphrase);
+            }
+        }
+        Ok(passphrases)
+    }
+
+    async fn set_fallback_account_key_passphrase(&self, passphrase: &[u8]) -> anyhow::Result<()> {
+        self.memory
+            .set_fallback_account_key_passphrase(passphrase)
+            .await
+    }
+
+    async fn try_get_fallback_account_key_passphrase(&self) -> anyhow::Result<Option<Vec<u8>>> {
+        self.memory.try_get_fallback_account_key_passphrase().await
+    }
+
+    async fn clear_fallback_account_key_passphrase(&self) -> anyhow::Result<()> {
+        self.memory.clear_fallback_account_key_passphrase().await
+    }
+}
+
+fn account_key_passphrases_key_id(user_id: &str) -> String {
+    format!(
+        "{}{}",
+        PROTON_ACCOUNT_KEY_PASSPHRASES_PREFIX,
+        URL_SAFE_NO_PAD.encode(user_id)
+    )
+}
 
 #[derive(Debug, Error)]
 pub enum ProtonSessionError {
@@ -29,7 +178,7 @@ where
 
 impl<S> ProtonSessionStore<S>
 where
-    S: SecretStore,
+    S: SecretStore + Clone,
 {
     pub fn new(secret_store: S) -> Self {
         Self { secret_store }
@@ -49,6 +198,33 @@ where
         match self.secret_store.get_secret(PROTON_SESSION_KEY_ID) {
             Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
             Err(SecretStoreError::NotFound) => Ok(None),
+            Err(err) => Err(ProtonSessionError::SecretStore(err)),
+        }
+    }
+
+    pub fn save_account_key_passphrases(
+        &self,
+        user_id: &str,
+        passphrases: &[Vec<u8>],
+    ) -> Result<(), ProtonSessionError> {
+        if passphrases.is_empty() {
+            return Ok(());
+        }
+
+        let cache = PersistentSessionSecretCache::new(self.secret_store.clone(), user_id);
+        let mut persisted = cache.load_persisted()?;
+        for passphrase in passphrases {
+            persisted.add_passphrase(passphrase);
+        }
+        cache.save_persisted(&persisted)
+    }
+
+    pub fn delete_account_key_passphrases(&self, user_id: &str) -> Result<(), ProtonSessionError> {
+        match self
+            .secret_store
+            .delete_secret(&account_key_passphrases_key_id(user_id))
+        {
+            Ok(()) | Err(SecretStoreError::NotFound) => Ok(()),
             Err(err) => Err(ProtonSessionError::SecretStore(err)),
         }
     }
@@ -89,9 +265,21 @@ where
         let Some(credentials) = self.store.load_credentials()? else {
             return Ok(None);
         };
-        let session = ProtonAPISession::from_stored_credentials(
-            credentials,
+        let session_secret_cache = Arc::new(PersistentSessionSecretCache::new(
+            self.store.secret_store.clone(),
+            credentials.user_id().to_string(),
+        ));
+        let session = ProtonAPISession::resume_with_options(
+            SessionId::new(credentials.session_id().to_string()),
+            credentials.username(),
+            UserId::new(credentials.user_id().to_string()),
+            credentials.access_token().to_string(),
+            credentials.refresh_token().to_string(),
+            credentials.scopes().to_vec(),
+            credentials.is_waiting_for_second_factor_code(),
+            credentials.password_mode(),
             self.app_version.clone(),
+            session_secret_cache,
             ProtonClientOptions::default(),
         );
         self.persist_session_tokens_on_refresh(&session);
@@ -119,7 +307,7 @@ where
                 },
             })
         } else {
-            self.save_authenticated_session(&session)?;
+            self.save_authenticated_session(&session).await?;
             Ok(ProtonLoginOutcome::Ready { session })
         }
     }
@@ -136,7 +324,7 @@ where
                 .apply_data_password_with_locked_scope(&pending.password)
                 .await?;
         }
-        self.save_authenticated_session(&pending.session)?;
+        self.save_authenticated_session(&pending.session).await?;
         Ok(pending.session.clone())
     }
 
@@ -146,14 +334,18 @@ where
         password: &str,
     ) -> Result<(), ProtonSessionError> {
         session.unlock_user_keys_with_password(password).await?;
-        self.save_authenticated_session(session)?;
+        self.save_authenticated_session(session).await?;
         Ok(())
     }
 
-    pub fn save_authenticated_session(
+    pub async fn save_authenticated_session(
         &self,
         session: &ProtonAPISession,
     ) -> Result<(), ProtonSessionError> {
+        self.store.save_account_key_passphrases(
+            session.user_id.raw(),
+            &session.account_key_passphrases().await?,
+        )?;
         self.store
             .save_credentials(&session.to_stored_credentials())?;
         self.persist_session_tokens_on_refresh(session);
@@ -161,7 +353,13 @@ where
     }
 
     pub fn sign_out(&self) -> Result<(), ProtonSessionError> {
-        self.store.delete_credentials()
+        let credentials = self.store.load_credentials()?;
+        self.store.delete_credentials()?;
+        if let Some(credentials) = credentials {
+            self.store
+                .delete_account_key_passphrases(credentials.user_id())?;
+        }
+        Ok(())
     }
 
     fn persist_session_tokens_on_refresh(&self, session: &ProtonAPISession) {
@@ -251,7 +449,7 @@ pub struct PendingSecondFactorSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use authenticator_security::MemorySecretStore;
+    use authenticator_security::{MemorySecretStore, SecretStore};
     use proton_auth_native::PasswordMode;
 
     fn credentials() -> StoredCredentials {
@@ -302,6 +500,73 @@ mod tests {
         assert!(store.load_credentials().unwrap().is_some());
         store.delete_credentials().unwrap();
         assert!(store.load_credentials().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn persistent_session_secret_cache_restores_passphrases_from_secret_store() {
+        let secret_store = MemorySecretStore::default();
+        let cache = PersistentSessionSecretCache::new(secret_store.clone(), "user-id");
+
+        cache
+            .set_account_key_passphrase("salt-id", b"derived-key-password")
+            .await
+            .unwrap();
+
+        let restored = PersistentSessionSecretCache::new(secret_store, "user-id");
+        assert_eq!(
+            restored
+                .try_get_all_account_key_passphrases()
+                .await
+                .unwrap(),
+            vec![b"derived-key-password".to_vec()]
+        );
+        assert!(
+            restored
+                .try_get_fallback_account_key_passphrase()
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_saved_session_hydrates_key_passphrase_cache() {
+        let secret_store = MemorySecretStore::default();
+        let service = ProtonSessionService::new(secret_store);
+        service.store.save_credentials(&credentials()).unwrap();
+        service
+            .store
+            .save_account_key_passphrases("user-id", &[b"persisted-passphrase".to_vec()])
+            .unwrap();
+
+        let session = service.restore_saved_session().unwrap().unwrap();
+
+        assert_eq!(
+            session.account_key_passphrases().await.unwrap(),
+            vec![b"persisted-passphrase".to_vec()]
+        );
+    }
+
+    #[test]
+    fn proton_sign_out_deletes_session_and_key_passphrases() {
+        let secret_store = MemorySecretStore::default();
+        let service = ProtonSessionService::new(secret_store.clone());
+        service.store.save_credentials(&credentials()).unwrap();
+        service
+            .store
+            .save_account_key_passphrases("user-id", &[b"persisted-passphrase".to_vec()])
+            .unwrap();
+
+        service.sign_out().unwrap();
+
+        assert!(matches!(
+            secret_store.get_secret(PROTON_SESSION_KEY_ID),
+            Err(SecretStoreError::NotFound)
+        ));
+        assert!(matches!(
+            secret_store.get_secret(&account_key_passphrases_key_id("user-id")),
+            Err(SecretStoreError::NotFound)
+        ));
     }
 
     #[test]
