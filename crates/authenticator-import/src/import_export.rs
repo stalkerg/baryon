@@ -172,6 +172,13 @@ mod tests {
     use super::*;
     use authenticator_domain::{EntryType, NewItem, OtpAlgorithm};
 
+    struct RealImportFixture {
+        name: &'static str,
+        provider: ImportProvider,
+        bytes: &'static [u8],
+        password: Option<&'static str>,
+    }
+
     fn item() -> AuthenticatorItem {
         NewItem {
             entry_type: EntryType::Totp,
@@ -187,6 +194,30 @@ mod tests {
         .unwrap()
     }
 
+    fn assert_imported_items_are_usable(name: &str, summary: ImportSummary) {
+        assert!(
+            !summary.imported.is_empty(),
+            "{name} should import at least one item"
+        );
+        for item in &summary.imported {
+            assert!(!item.secret.is_empty(), "{name}: {:?}", item);
+            assert!(
+                !item.issuer.is_empty() || !item.name.is_empty(),
+                "{name}: {:?}",
+                item
+            );
+            assert!(item.period > 0, "{name}: {:?}", item);
+            assert!(item.digits > 0, "{name}: {:?}", item);
+        }
+    }
+
+    fn assert_fixture_imports(fixture: RealImportFixture) {
+        let imported = import_items(fixture.provider, fixture.bytes, fixture.password)
+            .unwrap_or_else(|err| panic!("{} should import: {err}", fixture.name));
+
+        assert_imported_items_are_usable(fixture.name, imported);
+    }
+
     #[test]
     fn proton_export_round_trips() {
         let exported = export_items(&[item()]).unwrap();
@@ -199,6 +230,19 @@ mod tests {
         assert_eq!(imported.imported.len(), 1);
         assert_eq!(imported.imported[0].issuer, "Example");
         assert_eq!(imported.imported[0].secret, "JBSWY3DPEHPK3PXP");
+    }
+
+    #[test]
+    fn proton_authenticator_json_imports_real_export_shape() {
+        let exported = export_items(&[item()]).unwrap();
+        let imported = import_items(
+            ImportProvider::ProtonAuthenticatorJson,
+            exported.as_bytes(),
+            None,
+        )
+        .unwrap();
+
+        assert_imported_items_are_usable("Proton Authenticator JSON", imported);
     }
 
     #[test]
@@ -219,6 +263,99 @@ mod tests {
         )
         .unwrap();
         assert_eq!(imported.imported.len(), 1);
+    }
+
+    #[test]
+    fn encrypted_proton_authenticator_json_imports_real_export_shape() {
+        let exported = export_items_with_password(&[item()], "passphrase").unwrap();
+        let imported = import_items(
+            ImportProvider::ProtonAuthenticatorEncryptedJson,
+            exported.as_bytes(),
+            Some("passphrase"),
+        )
+        .unwrap();
+
+        assert_imported_items_are_usable("Proton Authenticator encrypted JSON", imported);
+    }
+
+    #[test]
+    fn real_supported_import_fixtures_import_items() {
+        for fixture in [
+            RealImportFixture {
+                name: "2FAS",
+                provider: ImportProvider::TwoFas,
+                bytes: include_bytes!(
+                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/2fas/decrypted.2fas"
+                ),
+                password: None,
+            },
+            RealImportFixture {
+                name: "Aegis JSON",
+                provider: ImportProvider::AegisJson,
+                bytes: include_bytes!(
+                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/aegis/aegis-json-unencrypted.json"
+                ),
+                password: None,
+            },
+            RealImportFixture {
+                name: "Aegis TXT",
+                provider: ImportProvider::AegisTxt,
+                bytes: include_bytes!(
+                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/aegis/aegis-txt.txt"
+                ),
+                password: None,
+            },
+            RealImportFixture {
+                name: "Bitwarden JSON",
+                provider: ImportProvider::BitwardenJson,
+                bytes: include_bytes!(
+                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/bitwarden/bitwarden.json"
+                ),
+                password: None,
+            },
+            RealImportFixture {
+                name: "Bitwarden CSV",
+                provider: ImportProvider::BitwardenCsv,
+                bytes: include_bytes!(
+                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/bitwarden/bitwarden.csv"
+                ),
+                password: None,
+            },
+            RealImportFixture {
+                name: "Ente TXT",
+                provider: ImportProvider::EnteTxt,
+                bytes: include_bytes!(
+                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/ente/plain.txt"
+                ),
+                password: None,
+            },
+            RealImportFixture {
+                name: "Google Authenticator QR image",
+                provider: ImportProvider::GoogleAuthenticatorQrImage,
+                bytes: include_bytes!(
+                    "../../../../proton-pass-common/proton-authenticator/test_data/qr/GoogleAuthenticatorExport_1.png"
+                ),
+                password: None,
+            },
+            RealImportFixture {
+                name: "LastPass JSON",
+                provider: ImportProvider::LastPassJson,
+                bytes: include_bytes!(
+                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/lastpass/lastpass.json"
+                ),
+                password: None,
+            },
+            RealImportFixture {
+                name: "Proton Pass ZIP",
+                provider: ImportProvider::ProtonPassZip,
+                bytes: include_bytes!(
+                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/pass/PassExport.zip"
+                ),
+                password: None,
+            },
+        ] {
+            assert_fixture_imports(fixture);
+        }
     }
 
     #[test]

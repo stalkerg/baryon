@@ -340,6 +340,14 @@ const MICROSOFT_IMPORT_LINES: &[&str] = &[
     "Microsoft Authenticator does not currently provide a supported bulk export.",
     "Import your codes manually for now.",
 ];
+const IMPORT_EXT_2FAS: &[&str] = &["2fas"];
+const IMPORT_EXT_AEGIS: &[&str] = &["json", "txt"];
+const IMPORT_EXT_BITWARDEN: &[&str] = &["json", "csv"];
+const IMPORT_EXT_ENTE: &[&str] = &["txt"];
+const IMPORT_EXT_GOOGLE: &[&str] = &["png", "jpg", "jpeg"];
+const IMPORT_EXT_LASTPASS: &[&str] = &["json"];
+const IMPORT_EXT_PROTON_AUTHENTICATOR: &[&str] = &["json"];
+const IMPORT_EXT_PROTON_PASS: &[&str] = &["zip"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ImportModalStep {
@@ -411,6 +419,58 @@ fn import_source_file_hint(source: ImportSource) -> &'static str {
     }
 }
 
+fn import_source_allowed_extensions(source: ImportSource) -> &'static [&'static str] {
+    match source {
+        ImportSource::TwoFas => IMPORT_EXT_2FAS,
+        ImportSource::Aegis => IMPORT_EXT_AEGIS,
+        ImportSource::Authy | ImportSource::Microsoft => &[],
+        ImportSource::Bitwarden => IMPORT_EXT_BITWARDEN,
+        ImportSource::Ente => IMPORT_EXT_ENTE,
+        ImportSource::Google => IMPORT_EXT_GOOGLE,
+        ImportSource::LastPass => IMPORT_EXT_LASTPASS,
+        ImportSource::ProtonAuthenticator => IMPORT_EXT_PROTON_AUTHENTICATOR,
+        ImportSource::ProtonPass => IMPORT_EXT_PROTON_PASS,
+    }
+}
+
+fn import_source_extension_label(source: ImportSource) -> String {
+    import_source_allowed_extensions(source)
+        .iter()
+        .map(|extension| format!(".{extension}"))
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+fn import_source_has_valid_extension(source: ImportSource, path: &Path) -> bool {
+    let allowed = import_source_allowed_extensions(source);
+    !allowed.is_empty()
+        && file_extension(path)
+            .as_deref()
+            .is_some_and(|extension| allowed.contains(&extension))
+}
+
+fn import_source_extension_error(source: ImportSource, path: &Path) -> Option<String> {
+    if import_source_has_valid_extension(source, path) {
+        return None;
+    }
+
+    let expected = import_source_extension_label(source);
+    if expected.is_empty() {
+        return Some(format!(
+            "{}: {} import is not supported.",
+            display_file_name(path),
+            import_source_label(source)
+        ));
+    }
+
+    Some(format!(
+        "{}: {} import expects {}.",
+        display_file_name(path),
+        import_source_label(source),
+        expected
+    ))
+}
+
 fn import_source_provider_for_path(
     source: ImportSource,
     path: &Path,
@@ -469,6 +529,16 @@ fn import_run_detail(report: &ImportRunReport) -> String {
     );
     if !report.failed_files.is_empty() {
         detail.push_str(&format!(" Failed files: {}.", report.failed_files.len()));
+        detail.push_str(" Details: ");
+        detail.push_str(
+            &report
+                .failed_files
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; "),
+        );
     }
     if !report.skipped_examples.is_empty() {
         detail.push_str(" Examples: ");
@@ -3059,6 +3129,10 @@ impl RootView {
             Ok(service) if service.is_ready() => {
                 for path in paths {
                     let file_name = display_file_name(&path);
+                    if let Some(error) = import_source_extension_error(source, &path) {
+                        report.failed_files.push(error);
+                        continue;
+                    }
                     let Some(provider) =
                         import_source_provider_for_path(source, &path, has_password)
                     else {
@@ -7008,13 +7082,14 @@ mod tests {
         countdown_label, dismiss_open_item_menu, entry_form_payload_from_values,
         import_error_bad_password, import_error_needs_password, import_failure_message,
         import_result_notification, import_run_detail, import_source_allows_multiple_files,
-        import_source_file_hint, import_source_instruction, import_source_label,
-        import_source_provider_for_path, import_source_supported,
-        inferred_user_legacy_keyring_service_name, interpolate_rgba, issuer_fallback_background,
-        issuer_fallback_border, issuer_fallback_gradient_color, issuer_fallback_warm_bottom,
-        issuer_icon_url, issuer_initials, item_display_name, item_sync_indicator_enabled,
-        last_backup_relative_label, looks_like_supported_authenticator_uri, next_focus_index,
-        ordered_ids_after_drag_drop, ordered_ids_after_move, parse_keyring_fallback_service_names,
+        import_source_extension_error, import_source_file_hint, import_source_has_valid_extension,
+        import_source_instruction, import_source_label, import_source_provider_for_path,
+        import_source_supported, inferred_user_legacy_keyring_service_name, interpolate_rgba,
+        issuer_fallback_background, issuer_fallback_border, issuer_fallback_gradient_color,
+        issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
+        item_sync_indicator_enabled, last_backup_relative_label,
+        looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
+        ordered_ids_after_move, parse_keyring_fallback_service_names,
         proton_key_unlock_failure_notification, proton_key_unlock_help, proton_sync_intro_visible,
         proton_sync_toggle_checked, proton_sync_toggle_loading, requires_proton_key_unlock,
         selected_token_index, settings_row_has_separator, sync_summary_message, text_input_theme,
@@ -7259,6 +7334,63 @@ mod tests {
     }
 
     #[test]
+    fn import_source_validates_file_extensions_before_parsing() {
+        assert!(import_source_has_valid_extension(
+            ImportSource::Aegis,
+            &PathBuf::from("vault.json")
+        ));
+        assert!(import_source_has_valid_extension(
+            ImportSource::Aegis,
+            &PathBuf::from("vault.TXT")
+        ));
+        assert!(import_source_has_valid_extension(
+            ImportSource::Bitwarden,
+            &PathBuf::from("export.csv")
+        ));
+        assert!(import_source_has_valid_extension(
+            ImportSource::Bitwarden,
+            &PathBuf::from("export.json")
+        ));
+        assert!(import_source_has_valid_extension(
+            ImportSource::ProtonPass,
+            &PathBuf::from("pass.zip")
+        ));
+        assert!(import_source_has_valid_extension(
+            ImportSource::Google,
+            &PathBuf::from("qr.png")
+        ));
+        assert!(import_source_has_valid_extension(
+            ImportSource::Google,
+            &PathBuf::from("qr.jpg")
+        ));
+        assert!(import_source_has_valid_extension(
+            ImportSource::Google,
+            &PathBuf::from("qr.JPEG")
+        ));
+
+        assert!(!import_source_has_valid_extension(
+            ImportSource::Aegis,
+            &PathBuf::from("vault.csv")
+        ));
+        assert!(!import_source_has_valid_extension(
+            ImportSource::Bitwarden,
+            &PathBuf::from("export.txt")
+        ));
+        assert!(!import_source_has_valid_extension(
+            ImportSource::ProtonPass,
+            &PathBuf::from("pass.json")
+        ));
+        assert!(!import_source_has_valid_extension(
+            ImportSource::Google,
+            &PathBuf::from("qr.webp")
+        ));
+        assert_eq!(
+            import_source_extension_error(ImportSource::Aegis, &PathBuf::from("vault.csv")),
+            Some("vault.csv: Aegis import expects .json or .txt.".to_string())
+        );
+    }
+
+    #[test]
     fn import_report_detail_keeps_modal_retry_information() {
         let report = ImportRunReport {
             files: 2,
@@ -7272,6 +7404,7 @@ mod tests {
         assert!(detail.contains("Imported 3 entries from 2 file(s)."));
         assert!(detail.contains("Skipped 1."));
         assert!(detail.contains("Failed files: 1."));
+        assert!(detail.contains("bad.png: QR code was not found"));
         assert!(detail.contains("row 4: missing secret"));
         assert_eq!(
             import_failure_message(
