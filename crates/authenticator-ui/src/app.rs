@@ -5859,7 +5859,7 @@ fn import_password_panel(
 }
 
 fn export_panel(
-    theme: Theme,
+    _theme: Theme,
     export_password: Entity<TextInput>,
     export_password_confirmation: Entity<TextInput>,
     cx: &mut Context<RootView>,
@@ -5869,37 +5869,22 @@ fn export_panel(
         .flex()
         .flex_col()
         .gap_3()
-        .child(
-            div()
-                .text_color(theme.muted_text)
-                .child("Exports use the Proton Authenticator JSON format. Use a password for an encrypted export, or explicitly export without one."),
-        )
-        .child(labeled_input(
-            theme,
-            "Export password",
-            export_password,
-        ))
-        .child(labeled_input(
-            theme,
-            "Confirm export password",
-            export_password_confirmation,
-        ))
+        .min_w_0()
+        .child(div().min_w_0().child(export_password))
+        .child(div().min_w_0().child(export_password_confirmation))
         .child(
             div()
                 .flex()
-                .justify_end()
+                .flex_col()
+                .items_center()
                 .gap_2()
-                .child(secondary_button(
-                    "Cancel",
-                    cx.listener(RootView::close_export_modal),
+                .child(primary_button(
+                    "Use this password",
+                    cx.listener(RootView::choose_export_path),
                 ))
                 .child(danger_button(
                     "Export without password",
                     cx.listener(RootView::choose_export_without_password),
-                ))
-                .child(primary_button(
-                    "Use this password",
-                    cx.listener(RootView::choose_export_path),
                 )),
         )
 }
