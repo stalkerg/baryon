@@ -1840,6 +1840,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        cx.stop_propagation();
         self.state.notification = None;
         self.notification_lifetime = NotificationLifetime::default();
         cx.notify();
@@ -4267,6 +4268,7 @@ impl Render for RootView {
         };
         let notification_toast = self.state.notification.as_ref().map(|message| {
             div()
+                .id("notification-toast")
                 .absolute()
                 .right_0()
                 .bottom_0()
@@ -4283,6 +4285,10 @@ impl Render for RootView {
                 .flex()
                 .items_start()
                 .gap_2()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .flex_1()
@@ -4481,6 +4487,7 @@ struct SidebarTooltip {
 impl Render for SidebarTooltip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("sidebar-tooltip")
             .rounded_md()
             .border_1()
             .border_color(self.theme.border)
@@ -4490,6 +4497,10 @@ impl Render for SidebarTooltip {
             .py_1()
             .text_size(px(12.0))
             .line_height(px(16.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
             .child(self.label)
     }
 }
