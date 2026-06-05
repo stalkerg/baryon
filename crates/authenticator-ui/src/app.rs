@@ -21,7 +21,9 @@ use gpui::{
     Timer, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, actions, canvas, div,
     ease_out_quint, img, point, prelude::*, px, rgb, rgba, size,
 };
+use lucide_icons::{Icon as LucideIcon, LUCIDE_FONT_BYTES};
 use proton_authenticator::TOTPIssuerMapper;
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -109,6 +111,12 @@ pub fn run() {
     Application::new()
         .with_http_client(Arc::new(http_client))
         .run(move |cx: &mut App| {
+            if let Err(error) = cx
+                .text_system()
+                .add_fonts(vec![Cow::Borrowed(LUCIDE_FONT_BYTES)])
+            {
+                tracing::warn!(%error, "failed to load Lucide icon font");
+            }
             bind_text_input_keys(cx);
             bind_root_keys(cx);
             let bounds = Bounds::centered(
@@ -1380,8 +1388,10 @@ struct RootView {
     import_pending_paths: Vec<PathBuf>,
     import_feedback: Option<String>,
     import_password: Entity<TextInput>,
+    import_password_visible: bool,
     export_password: Entity<TextInput>,
     export_password_confirmation: Entity<TextInput>,
+    export_passwords_visible: bool,
     backup_password: Entity<TextInput>,
     backup_password_confirmation: Entity<TextInput>,
     backup_directory: Option<PathBuf>,
@@ -1527,8 +1537,10 @@ impl RootView {
             import_pending_paths: Vec::new(),
             import_feedback: None,
             import_password,
+            import_password_visible: false,
             export_password,
             export_password_confirmation,
+            export_passwords_visible: false,
             backup_password,
             backup_password_confirmation,
             backup_directory,
@@ -1912,6 +1924,7 @@ impl RootView {
         self.import_pending_paths.clear();
         self.import_password
             .update(cx, |input, cx| input.set_text("", cx));
+        self.set_import_password_visible(false, cx);
         cx.notify();
     }
 
@@ -1922,6 +1935,7 @@ impl RootView {
         self.import_pending_paths.clear();
         self.import_password
             .update(cx, |input, cx| input.set_text("", cx));
+        self.set_import_password_visible(false, cx);
         cx.notify();
     }
 
@@ -1937,6 +1951,7 @@ impl RootView {
         self.import_pending_paths.clear();
         self.import_password
             .update(cx, |input, cx| input.set_text("", cx));
+        self.set_import_password_visible(false, cx);
         cx.notify();
     }
 
@@ -1948,6 +1963,7 @@ impl RootView {
     ) {
         self.item_menu_open = None;
         self.export_modal_open = true;
+        self.set_export_passwords_visible(false, cx);
         cx.notify();
     }
 
@@ -1962,6 +1978,43 @@ impl RootView {
             .update(cx, |input, cx| input.set_text("", cx));
         self.export_password_confirmation
             .update(cx, |input, cx| input.set_text("", cx));
+        self.set_export_passwords_visible(false, cx);
+        cx.notify();
+    }
+
+    fn set_import_password_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.import_password_visible = visible;
+        self.import_password
+            .update(cx, |input, cx| input.set_secure_visible(visible, cx));
+    }
+
+    fn toggle_import_password_visibility(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_import_password_visible(!self.import_password_visible, cx);
+        cx.notify();
+    }
+
+    fn set_export_passwords_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.export_passwords_visible = visible;
+        for input in [
+            self.export_password.clone(),
+            self.export_password_confirmation.clone(),
+        ] {
+            input.update(cx, |input, cx| input.set_secure_visible(visible, cx));
+        }
+    }
+
+    fn toggle_export_password_visibility(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_export_passwords_visible(!self.export_passwords_visible, cx);
         cx.notify();
     }
 
@@ -2236,6 +2289,7 @@ impl RootView {
             self.import_pending_paths.clear();
             self.import_password
                 .update(cx, |input, cx| input.set_text("", cx));
+            self.set_import_password_visible(false, cx);
             cx.notify();
         }
     }
@@ -2261,6 +2315,7 @@ impl RootView {
     ) {
         if matches!(self.state.status, AppStatus::Ready) {
             self.export_modal_open = true;
+            self.set_export_passwords_visible(false, cx);
             cx.notify();
         }
     }
@@ -2315,11 +2370,17 @@ impl RootView {
             self.import_pending_paths.clear();
             self.import_password
                 .update(cx, |input, cx| input.set_text("", cx));
+            self.set_import_password_visible(false, cx);
             cx.notify();
             return;
         }
         if self.export_modal_open {
             self.export_modal_open = false;
+            self.export_password
+                .update(cx, |input, cx| input.set_text("", cx));
+            self.export_password_confirmation
+                .update(cx, |input, cx| input.set_text("", cx));
+            self.set_export_passwords_visible(false, cx);
             cx.notify();
             return;
         }
@@ -2740,11 +2801,15 @@ impl RootView {
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.import_password
                         .update(cx, |input, cx| input.set_text("", cx));
+                    self.set_import_password_visible(false, cx);
                     self.import_modal_step = ImportModalStep::SourcePicker;
                     self.import_pending_paths.clear();
                     self.import_feedback = None;
                     self.export_password
                         .update(cx, |input, cx| input.set_text("", cx));
+                    self.export_password_confirmation
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    self.set_export_passwords_visible(false, cx);
                     self.reload_current_items("Local app data reset".to_string());
                 }
                 Err(err) => {
@@ -3240,6 +3305,7 @@ impl RootView {
                                     self.import_feedback = None;
                                     self.import_password
                                         .update(cx, |input, cx| input.set_text("", cx));
+                                    self.set_import_password_visible(false, cx);
                                     cx.notify();
                                     return;
                                 }
@@ -3264,6 +3330,7 @@ impl RootView {
                     self.import_pending_paths.clear();
                     self.import_password
                         .update(cx, |input, cx| input.set_text("", cx));
+                    self.set_import_password_visible(false, cx);
                     self.reload_after_syncable_local_change(notification, cx);
                     self.notification_lifetime = NotificationLifetime::default();
                 } else {
@@ -3310,6 +3377,7 @@ impl RootView {
             .update(cx, |input, cx| input.set_text("", cx));
         self.export_password_confirmation
             .update(cx, |input, cx| input.set_text("", cx));
+        self.set_export_passwords_visible(false, cx);
         self.open_export_dialog(window, cx);
     }
 
@@ -3360,6 +3428,7 @@ impl RootView {
                                 .update(cx, |input, cx| input.set_text("", cx));
                             self.export_password_confirmation
                                 .update(cx, |input, cx| input.set_text("", cx));
+                            self.set_export_passwords_visible(false, cx);
                             self.state.notification =
                                 Some(format!("Exported entries to {}", display_file_name(&path)));
                         }
@@ -4141,6 +4210,7 @@ impl Render for RootView {
                 self.import_modal_step,
                 self.import_feedback.as_deref(),
                 self.import_password.clone(),
+                self.import_password_visible,
                 cx,
             )
             .into_any_element()
@@ -4150,6 +4220,7 @@ impl Render for RootView {
                 theme,
                 self.export_password.clone(),
                 self.export_password_confirmation.clone(),
+                self.export_passwords_visible,
                 cx,
             )
             .into_any_element()
@@ -4305,7 +4376,7 @@ impl Render for RootView {
                         .cursor_pointer()
                         .hover(move |style| style.bg(theme.panel_hover))
                         .text_color(theme.muted_text)
-                        .child("×")
+                        .child(lucide_icon(LucideIcon::X, 14.0))
                         .on_click(cx.listener(Self::dismiss_notification)),
                 )
         });
@@ -4420,14 +4491,14 @@ fn left_sidebar(
         .child(sidebar_button(
             theme,
             ReadyTab::Tokens,
-            "◫",
+            LucideIcon::KeyRound,
             active_tab == ReadyTab::Tokens,
             cx.listener(RootView::select_tokens),
         ))
         .child(sidebar_button(
             theme,
             ReadyTab::Settings,
-            "⚙",
+            LucideIcon::Settings,
             active_tab == ReadyTab::Settings,
             cx.listener(RootView::select_settings),
         ))
@@ -4436,7 +4507,7 @@ fn left_sidebar(
 fn sidebar_button(
     theme: Theme,
     tab: ReadyTab,
-    icon: &'static str,
+    icon: LucideIcon,
     selected: bool,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -4474,7 +4545,7 @@ fn sidebar_button(
             })
         })
         .active(|style| style.opacity(0.85))
-        .child(div().text_size(px(19.0)).line_height(px(19.0)).child(icon))
+        .child(lucide_icon(icon, 18.0))
         .tooltip(move |_window, cx| cx.new(|_| SidebarTooltip { theme, label }).into())
         .on_click(listener)
 }
@@ -4564,11 +4635,14 @@ fn tokens_page(
                         .min_w_0()
                         .child(props.search_input.clone()),
                 )
-                .children(
-                    search_active.then(|| {
-                        icon_button("×", "Clear search", cx.listener(RootView::clear_search))
-                    }),
-                )
+                .children(search_active.then(|| {
+                    icon_button(
+                        theme,
+                        LucideIcon::X,
+                        "Clear search",
+                        cx.listener(RootView::clear_search),
+                    )
+                }))
                 .children(nav_status.map(|status| {
                     div()
                         .text_color(theme.muted_text)
@@ -4730,7 +4804,7 @@ fn modal_panel(
                 .py_3()
                 .gap_3()
                 .child(div().flex_1().min_w_0().text_xl().truncate().child(title))
-                .child(secondary_button("×", close)),
+                .child(icon_button(theme, LucideIcon::X, "Close", close)),
         )
         .child(div().min_w_0().child(body))
         .into_any_element()
@@ -5101,6 +5175,7 @@ fn import_modal(
     step: ImportModalStep,
     import_feedback: Option<&str>,
     import_password: Entity<TextInput>,
+    import_password_visible: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let (title, width, body) = import_modal_body(
@@ -5109,6 +5184,7 @@ fn import_modal(
         step,
         import_feedback,
         import_password,
+        import_password_visible,
         cx,
     );
     modal_overlay(
@@ -5131,6 +5207,7 @@ fn import_modal_body(
     step: ImportModalStep,
     import_feedback: Option<&str>,
     import_password: Entity<TextInput>,
+    import_password_visible: bool,
     cx: &mut Context<RootView>,
 ) -> (SharedString, gpui::Pixels, AnyElement) {
     match step {
@@ -5155,8 +5232,15 @@ fn import_modal_body(
         ImportModalStep::Password => (
             SharedString::from("Protected file"),
             px(420.0),
-            import_password_panel(theme, import_source, import_feedback, import_password, cx)
-                .into_any_element(),
+            import_password_panel(
+                theme,
+                import_source,
+                import_feedback,
+                import_password,
+                import_password_visible,
+                cx,
+            )
+            .into_any_element(),
         ),
     }
 }
@@ -5165,6 +5249,7 @@ fn export_modal(
     theme: Theme,
     export_password: Entity<TextInput>,
     export_password_confirmation: Entity<TextInput>,
+    export_passwords_visible: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     modal_overlay(
@@ -5175,8 +5260,14 @@ fn export_modal(
             theme,
             px(460.0),
             "Set export password",
-            export_panel(theme, export_password, export_password_confirmation, cx)
-                .into_any_element(),
+            export_panel(
+                theme,
+                export_password,
+                export_password_confirmation,
+                export_passwords_visible,
+                cx,
+            )
+            .into_any_element(),
             cx.listener(RootView::close_export_modal),
         ),
     )
@@ -5905,6 +5996,7 @@ fn import_password_panel(
     source: ImportSource,
     import_feedback: Option<&str>,
     import_password: Entity<TextInput>,
+    import_password_visible: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -5921,7 +6013,18 @@ fn import_password_panel(
                     import_source_label(source)
                 )),
         )
-        .child(labeled_input(theme, "Password", import_password))
+        .child(labeled_input_with_action(
+            theme,
+            "Password",
+            import_password,
+            password_visibility_button(
+                theme,
+                "import-password-visibility",
+                import_password_visible,
+                cx.listener(RootView::toggle_import_password_visibility),
+            )
+            .into_any_element(),
+        ))
         .children(import_feedback.map(|feedback| import_feedback_panel(theme, feedback)))
         .child(
             div()
@@ -5943,9 +6046,10 @@ fn import_password_panel(
 }
 
 fn export_panel(
-    _theme: Theme,
+    theme: Theme,
     export_password: Entity<TextInput>,
     export_password_confirmation: Entity<TextInput>,
+    export_passwords_visible: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -5954,8 +6058,32 @@ fn export_panel(
         .flex_col()
         .gap_3()
         .min_w_0()
-        .child(div().min_w_0().child(export_password))
-        .child(div().min_w_0().child(export_password_confirmation))
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.muted_text)
+                .whitespace_normal()
+                .child(
+                    "This password protects only this export file. It is separate from your Proton password and app unlock password.",
+                ),
+        )
+        .child(labeled_input_with_action(
+            theme,
+            "Export password",
+            export_password,
+            password_visibility_button(
+                theme,
+                "export-password-visibility",
+                export_passwords_visible,
+                cx.listener(RootView::toggle_export_password_visibility),
+            )
+            .into_any_element(),
+        ))
+        .child(labeled_input(
+            theme,
+            "Confirm password",
+            export_password_confirmation,
+        ))
         .child(
             div()
                 .flex()
@@ -7097,7 +7225,8 @@ fn danger_button(
 }
 
 fn icon_button(
-    label: &'static str,
+    theme: Theme,
+    icon: LucideIcon,
     accessibility_label: &'static str,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -7106,14 +7235,60 @@ fn icon_button(
         .w(px(34.0))
         .h(px(34.0))
         .rounded_md()
-        .bg(rgb(0x2a2538))
-        .text_color(rgb(0xf4f0ff))
+        .bg(theme.panel_hover)
+        .text_color(theme.muted_text)
         .cursor_pointer()
         .flex()
         .items_center()
         .justify_center()
+        .hover(move |style| style.text_color(theme.text))
         .active(|style| style.opacity(0.85))
-        .child(label)
+        .child(lucide_icon(icon, 16.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            listener(event, window, cx);
+        })
+}
+
+fn lucide_icon(icon: LucideIcon, size: f32) -> impl IntoElement {
+    div()
+        .font_family("lucide")
+        .text_size(px(size))
+        .line_height(px(size))
+        .child(char::from(icon).to_string())
+}
+
+fn password_visibility_button(
+    theme: Theme,
+    id: &'static str,
+    visible: bool,
+    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(id))
+        .w(px(28.0))
+        .h(px(24.0))
+        .rounded_md()
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |style| style.bg(theme.panel_hover))
+        .active(|style| style.opacity(0.85))
+        .text_color(if visible {
+            theme.text
+        } else {
+            theme.muted_text
+        })
+        .child(lucide_icon(
+            if visible {
+                LucideIcon::EyeOff
+            } else {
+                LucideIcon::Eye
+            },
+            16.0,
+        ))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |event, window, cx| {
             cx.stop_propagation();

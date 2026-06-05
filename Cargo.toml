@@ -30,6 +30,7 @@ proton-authenticator = { path = "../proton-pass-common/proton-authenticator" }
 proton-auth-native = { path = "crates/proton-auth-native" }
 
 gpui = "0.2.2"
+lucide-icons = "1.17.0"
 libsql = { version = "0.9", default-features = false, features = ["core"] }
 keyring = "4"
 keyring-core = "1"

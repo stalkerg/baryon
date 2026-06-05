@@ -32,6 +32,16 @@ Not imported:
 - Drive cache/storage APIs;
 - CLI storage code.
 
+## Lucide icons
+
+- Project: https://lucide.dev/
+- Crate: `lucide-icons`
+- Donor release: crates.io `lucide-icons` version `1.17.0`
+- License: MIT AND ISC
+- Local license text: `LICENSES/MIT.txt` and `LICENSES/ISC.txt`
+
+Used for UI icon glyphs through the bundled Lucide icon font.
+
 ## GPUI
 
 - Repository: https://github.com/zed-industries/zed

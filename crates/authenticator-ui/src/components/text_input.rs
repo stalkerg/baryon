@@ -90,6 +90,7 @@ pub struct TextInput {
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     secure: bool,
+    secure_visible: bool,
     theme: TextInputTheme,
 }
 
@@ -106,6 +107,7 @@ impl TextInput {
             last_bounds: None,
             is_selecting: false,
             secure: false,
+            secure_visible: false,
             theme: TextInputTheme::dark(),
         }
     }
@@ -130,6 +132,13 @@ impl TextInput {
     pub fn set_theme(&mut self, theme: TextInputTheme, cx: &mut Context<Self>) {
         self.theme = theme;
         cx.notify();
+    }
+
+    pub fn set_secure_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.secure_visible != visible {
+            self.secure_visible = visible;
+            cx.notify();
+        }
     }
 
     pub fn is_focused(&self, window: &Window) -> bool {
@@ -361,7 +370,7 @@ impl TextInput {
     }
 
     fn display_text(&self) -> SharedString {
-        if self.secure {
+        if self.secure && !self.secure_visible {
             secure_display_text(&self.content).into()
         } else {
             self.content.clone()
@@ -369,7 +378,7 @@ impl TextInput {
     }
 
     fn display_offset_for_content_offset(&self, content_offset: usize) -> usize {
-        if self.secure {
+        if self.secure && !self.secure_visible {
             secure_display_offset(&self.content, content_offset)
         } else {
             content_offset
@@ -377,7 +386,7 @@ impl TextInput {
     }
 
     fn content_offset_for_display_offset(&self, display_offset: usize) -> usize {
-        if self.secure {
+        if self.secure && !self.secure_visible {
             secure_content_offset(&self.content, display_offset)
         } else {
             display_offset
@@ -774,7 +783,6 @@ impl Focusable for TextInput {
 #[cfg(test)]
 mod tests {
     use super::{secure_content_offset, secure_display_offset, secure_display_text};
-
     #[test]
     fn secure_display_masks_graphemes_and_preserves_offset_mapping() {
         let content = "aé🦀";
