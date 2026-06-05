@@ -10,7 +10,7 @@ cargo run
 
 The app stores its local libSQL database under the platform-specific user data directory for
 `app/baryon/Baryon`. It also writes native logs to the platform-specific state directory under
-`app/baryon/Baryon/logs/baryon.log`; Settings → Support → View logs opens that folder.
+`app/baryon/Baryon/logs/baryon.log`.
 
 For KDE/other desktop shells to show Baryon's icon for `cargo run`, install the development
 desktop entry and hicolor icons into your user icon theme once:

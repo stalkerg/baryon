@@ -4842,14 +4842,6 @@ fn settings_page(
                                 .into_any_element(),
                         )
                         .into_any_element(),
-                        settings_row(
-                            theme,
-                            "View logs",
-                            "Open the native log folder containing baryon.log.".to_string(),
-                            secondary_button("Open", cx.listener(RootView::open_logs_folder))
-                                .into_any_element(),
-                        )
-                        .into_any_element(),
                     ],
                 ))
                 .child(about_baryon_section(theme)),
