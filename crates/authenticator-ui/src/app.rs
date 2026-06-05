@@ -1827,7 +1827,7 @@ impl RootView {
     ) {
         match log_dir() {
             Ok(path) => {
-                cx.reveal_path(&path);
+                cx.open_with_system(&path);
                 self.state.notification = Some(format!("Opened log folder: {}", path.display()));
             }
             Err(err) => {
@@ -4839,6 +4839,14 @@ fn settings_page(
                             "Report an issue",
                             "Open the Baryon Radicle issue tracker.".to_string(),
                             secondary_button("Open", cx.listener(RootView::open_report_issue))
+                                .into_any_element(),
+                        )
+                        .into_any_element(),
+                        settings_row(
+                            theme,
+                            "View logs",
+                            "Open the native log folder containing baryon.log.".to_string(),
+                            secondary_button("Open", cx.listener(RootView::open_logs_folder))
                                 .into_any_element(),
                         )
                         .into_any_element(),
