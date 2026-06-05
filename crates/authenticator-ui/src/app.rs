@@ -273,6 +273,65 @@ fn display_file_name(path: &std::path::Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+#[cfg(target_os = "linux")]
+fn open_log_folder(path: PathBuf) {
+    std::thread::spawn(move || {
+        const OPENERS: &[(&str, &[&str])] = &[
+            ("xdg-open", &[]),
+            ("kde-open5", &[]),
+            ("kde-open", &[]),
+            ("kioclient5", &["exec"]),
+            ("kioclient", &["exec"]),
+            ("gio", &["open"]),
+        ];
+
+        for (program, args) in OPENERS {
+            tracing::info!(
+                program,
+                args = ?args,
+                path = %path.display(),
+                "trying log folder opener"
+            );
+            match std::process::Command::new(program)
+                .args(*args)
+                .arg(&path)
+                .output()
+            {
+                Ok(output) if output.status.success() => {
+                    tracing::info!(
+                        program,
+                        status = %output.status,
+                        "log folder opener succeeded"
+                    );
+                    return;
+                }
+                Ok(output) => {
+                    tracing::warn!(
+                        program,
+                        status = %output.status,
+                        stdout = %String::from_utf8_lossy(&output.stdout).trim(),
+                        stderr = %String::from_utf8_lossy(&output.stderr).trim(),
+                        "log folder opener failed"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(program, error = %error, "failed to start log folder opener");
+                }
+            }
+        }
+
+        tracing::warn!(path = %path.display(), "all log folder openers failed");
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_log_folder(path: PathBuf) {
+    tracing::warn!(
+        path = %path.display(),
+        "log folder opening is currently implemented only on Linux"
+    );
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ImportSource {
     TwoFas,
@@ -1827,10 +1886,12 @@ impl RootView {
     ) {
         match log_dir() {
             Ok(path) => {
-                cx.open_with_system(&path);
+                tracing::info!(path = %path.display(), "opening log folder requested");
+                open_log_folder(path.clone());
                 self.state.notification = Some(format!("Opened log folder: {}", path.display()));
             }
             Err(err) => {
+                tracing::warn!(error = %err, "could not resolve log folder");
                 self.state.notification = Some(format!("Could not open log folder: {err}"));
             }
         }
@@ -4830,24 +4891,36 @@ fn settings_page(
                             theme,
                             "How to use",
                             "Open the Baryon project page and documentation.".to_string(),
-                            secondary_button("Open", cx.listener(RootView::open_how_to_use))
-                                .into_any_element(),
+                            secondary_button_with_id(
+                                "support-how-to-use-open",
+                                "Open",
+                                cx.listener(RootView::open_how_to_use),
+                            )
+                            .into_any_element(),
                         )
                         .into_any_element(),
                         settings_row(
                             theme,
                             "Report an issue",
                             "Open the Baryon Radicle issue tracker.".to_string(),
-                            secondary_button("Open", cx.listener(RootView::open_report_issue))
-                                .into_any_element(),
+                            secondary_button_with_id(
+                                "support-report-issue-open",
+                                "Open",
+                                cx.listener(RootView::open_report_issue),
+                            )
+                            .into_any_element(),
                         )
                         .into_any_element(),
                         settings_row(
                             theme,
                             "View logs",
                             "Open the native log folder containing baryon.log.".to_string(),
-                            secondary_button("Open", cx.listener(RootView::open_logs_folder))
-                                .into_any_element(),
+                            secondary_button_with_id(
+                                "support-view-logs-open",
+                                "Open",
+                                cx.listener(RootView::open_logs_folder),
+                            )
+                            .into_any_element(),
                         )
                         .into_any_element(),
                     ],
@@ -6987,21 +7060,29 @@ fn primary_button(
     label: &'static str,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    base_button(label, rgb(0x6d4aff), rgb(0xffffff), listener)
+    base_button(label, label, rgb(0x6d4aff), rgb(0xffffff), listener)
 }
 
 fn secondary_button(
     label: &'static str,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    base_button(label, rgb(0x2a2538), rgb(0xf4f0ff), listener)
+    base_button(label, label, rgb(0x2a2538), rgb(0xf4f0ff), listener)
+}
+
+fn secondary_button_with_id(
+    id: &'static str,
+    label: &'static str,
+    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    base_button(id, label, rgb(0x2a2538), rgb(0xf4f0ff), listener)
 }
 
 fn danger_button(
     label: &'static str,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    base_button(label, rgb(0x40202a), rgb(0xffb6c5), listener)
+    base_button(label, label, rgb(0x40202a), rgb(0xffb6c5), listener)
 }
 
 fn icon_button(
@@ -7030,13 +7111,14 @@ fn icon_button(
 }
 
 fn base_button(
+    id: &'static str,
     label: &'static str,
     background: gpui::Rgba,
     text: gpui::Rgba,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     div()
-        .id(SharedString::from(label))
+        .id(SharedString::from(id))
         .px_3()
         .py_1()
         .rounded_md()
