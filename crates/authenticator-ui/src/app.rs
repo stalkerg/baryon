@@ -6968,32 +6968,22 @@ fn item_card(
         .cursor_pointer()
         .hover(move |style| style.bg(theme.panel_hover))
         .when(props.drag_enabled, |this| {
-            this.cursor_move()
-                .on_drag(drag_info, move |info, position, _, cx| {
-                    cx.new(|_| {
-                        TokenDragPreview::new(
-                            info.display_name.clone(),
-                            position,
-                            drag_preview_theme,
-                        )
-                    })
-                })
-                .drag_over::<TokenDragInfo>(move |style, info, _, _| {
-                    if info.id == drop_target_for_style {
-                        style.opacity(0.72)
-                    } else {
-                        style.bg(theme.panel_hover).border_color(theme.accent)
-                    }
-                })
-                .on_drop(cx.listener(move |this, info: &TokenDragInfo, window, cx| {
-                    cx.stop_propagation();
-                    this.drop_token_on_target(
-                        info.id.clone(),
-                        drop_target_for_drop.clone(),
-                        window,
-                        cx,
-                    );
-                }))
+            this.drag_over::<TokenDragInfo>(move |style, info, _, _| {
+                if info.id == drop_target_for_style {
+                    style.opacity(0.72)
+                } else {
+                    style.bg(theme.panel_hover).border_color(theme.accent)
+                }
+            })
+            .on_drop(cx.listener(move |this, info: &TokenDragInfo, window, cx| {
+                cx.stop_propagation();
+                this.drop_token_on_target(
+                    info.id.clone(),
+                    drop_target_for_drop.clone(),
+                    window,
+                    cx,
+                );
+            }))
         })
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
@@ -7013,6 +7003,11 @@ fn item_card(
                 .flex()
                 .items_start()
                 .gap_2()
+                .children(
+                    props
+                        .drag_enabled
+                        .then(|| token_drag_handle(theme, drag_info.clone(), drag_preview_theme)),
+                )
                 .child(otp_logo(theme, &item.issuer, props.syncing))
                 .child(
                     div()
@@ -7101,6 +7096,38 @@ fn item_card(
                 ),
         )
         .children(props.menu_open.then(|| item_action_menu(item, theme, cx)))
+}
+
+fn token_drag_handle(
+    theme: Theme,
+    drag_info: TokenDragInfo,
+    drag_preview_theme: Theme,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!(
+            "item-drag-handle-{}",
+            drag_info.id
+        )))
+        .w(px(22.0))
+        .h(px(36.0))
+        .flex_shrink_0()
+        .rounded_md()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(theme.muted_text)
+        .cursor_move()
+        .hover(move |style| style.bg(theme.panel_hover).text_color(theme.text))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .on_drag(drag_info, move |info, position, _, cx| {
+            cx.new(|_| {
+                TokenDragPreview::new(info.display_name.clone(), position, drag_preview_theme)
+            })
+        })
+        .child(lucide_icon(LucideIcon::GripVertical, 16.0))
 }
 
 fn otp_logo(theme: Theme, issuer: &str, syncing: bool) -> impl IntoElement {
