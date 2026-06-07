@@ -26,7 +26,7 @@ license = "GPL-3.0-only"
 lto = "thin"
 
 [workspace.dependencies]
-proton-authenticator = { path = "../proton-pass-common/proton-authenticator" }
+proton-authenticator = { path = "third_party/proton-pass-common/proton-authenticator" }
 proton-auth-native = { path = "crates/proton-auth-native" }
 
 gpui = "0.2.2"

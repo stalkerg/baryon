@@ -56,14 +56,9 @@ Current packaging support is limited to the development Flatpak manifest; AppIma
 
 ## Quick start
 
-This checkout is expected to live next to `proton-pass-common`, which provides the shared
-Proton Authenticator Rust core through a sibling path dependency:
-
-```text
-proton/
-  baryon/
-  proton-pass-common/
-```
+This checkout is self-contained. The shared Proton Authenticator Rust core used by the
+app is vendored under `third_party/proton-pass-common/` and wired through workspace
+path dependencies.
 
 Run locally:
 

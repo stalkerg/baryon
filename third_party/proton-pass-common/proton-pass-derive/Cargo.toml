@@ -1,0 +1,12 @@
+[package]
+name = "proton-pass-derive"
+version = "1.5.1"
+edition = "2021"
+
+[lib]
+doctest = false
+proc-macro = true
+
+[dependencies]
+quote = "1.0"
+syn = { version = "2.0", features = ["full"] }

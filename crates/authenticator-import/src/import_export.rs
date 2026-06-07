@@ -2,11 +2,11 @@
 
 use authenticator_domain::{AuthenticatorItem, DomainError};
 use proton_authenticator::{
-    AuthenticatorClient, ImportResult as ProtonImportResult, parse_2fas_file, parse_aegis_json,
-    parse_aegis_txt, parse_bitwarden_csv, parse_bitwarden_json, parse_ente_encrypted,
-    parse_ente_txt, parse_google_authenticator_totp, parse_lastpass_json, parse_pass_zip,
-    parse_proton_authenticator_export, parse_proton_authenticator_export_with_password,
-    qr::parse_qr_code,
+    AuthenticatorClient, AuthenticatorEntry, ImportResult as ProtonImportResult, parse_2fas_file,
+    parse_aegis_json, parse_aegis_txt, parse_bitwarden_csv, parse_bitwarden_json,
+    parse_ente_encrypted, parse_ente_txt, parse_google_authenticator_totp, parse_lastpass_json,
+    parse_pass_zip, parse_proton_authenticator_export,
+    parse_proton_authenticator_export_with_password, qr::parse_qr_code,
 };
 use thiserror::Error;
 
@@ -63,17 +63,39 @@ pub fn import_items(
     let result = match provider {
         ImportProvider::GoogleAuthenticatorQrImage => {
             let input = parse_qr_code(bytes).ok_or(ImportError::QrCodeNotFound)?;
-            parse_google_authenticator_totp(&input)
-                .map_err(|e| ImportError::Parser(format!("{e:?}")))?
+            return import_authenticator_uri(&input);
         }
         ImportProvider::ProtonPassZip => {
             parse_pass_zip(bytes).map_err(|e| ImportError::Parser(format!("{e:?}")))?
+        }
+        ImportProvider::GoogleAuthenticatorUri => {
+            let input = std::str::from_utf8(bytes).map_err(|_| ImportError::InvalidUtf8)?;
+            return import_authenticator_uri(input);
         }
         _ => {
             let input = std::str::from_utf8(bytes).map_err(|_| ImportError::InvalidUtf8)?;
             parse_text_provider(provider, input, password)?
         }
     };
+    to_summary(result)
+}
+
+fn import_authenticator_uri(input: &str) -> Result<ImportSummary, ImportError> {
+    let trimmed = input.trim();
+    let lower = trimmed.to_ascii_lowercase();
+
+    if lower.starts_with("otpauth://") {
+        let entry = AuthenticatorEntry::from_uri(trimmed, None)
+            .map_err(|e| ImportError::Parser(format!("{e:?}")))?;
+        let item = AuthenticatorItem::from_entry(entry, 0.0, None)?;
+        return Ok(ImportSummary {
+            imported: vec![item],
+            skipped: Vec::new(),
+        });
+    }
+
+    let result = parse_google_authenticator_totp(trimmed)
+        .map_err(|e| ImportError::Parser(format!("{e:?}")))?;
     to_summary(result)
 }
 
@@ -284,73 +306,79 @@ mod tests {
             RealImportFixture {
                 name: "2FAS",
                 provider: ImportProvider::TwoFas,
-                bytes: include_bytes!(
-                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/2fas/decrypted.2fas"
-                ),
+                bytes: include_bytes!("../test_data/authenticator/2fas/decrypted.2fas"),
                 password: None,
+            },
+            RealImportFixture {
+                name: "2FAS encrypted",
+                provider: ImportProvider::TwoFas,
+                bytes: include_bytes!("../test_data/authenticator/2fas/encrypted.2fas"),
+                password: Some("test"),
             },
             RealImportFixture {
                 name: "Aegis JSON",
                 provider: ImportProvider::AegisJson,
                 bytes: include_bytes!(
-                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/aegis/aegis-json-unencrypted.json"
+                    "../test_data/authenticator/aegis/aegis-json-unencrypted.json"
                 ),
                 password: None,
             },
             RealImportFixture {
+                name: "Aegis encrypted JSON",
+                provider: ImportProvider::AegisJson,
+                bytes: include_bytes!(
+                    "../test_data/authenticator/aegis/aegis-json-encrypted-test.json"
+                ),
+                password: Some("test"),
+            },
+            RealImportFixture {
                 name: "Aegis TXT",
                 provider: ImportProvider::AegisTxt,
-                bytes: include_bytes!(
-                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/aegis/aegis-txt.txt"
-                ),
+                bytes: include_bytes!("../test_data/authenticator/aegis/aegis-txt.txt"),
                 password: None,
             },
             RealImportFixture {
                 name: "Bitwarden JSON",
                 provider: ImportProvider::BitwardenJson,
-                bytes: include_bytes!(
-                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/bitwarden/bitwarden.json"
-                ),
+                bytes: include_bytes!("../test_data/authenticator/bitwarden/bitwarden.json"),
                 password: None,
             },
             RealImportFixture {
                 name: "Bitwarden CSV",
                 provider: ImportProvider::BitwardenCsv,
-                bytes: include_bytes!(
-                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/bitwarden/bitwarden.csv"
-                ),
+                bytes: include_bytes!("../test_data/authenticator/bitwarden/bitwarden.csv"),
                 password: None,
             },
             RealImportFixture {
                 name: "Ente TXT",
                 provider: ImportProvider::EnteTxt,
-                bytes: include_bytes!(
-                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/ente/plain.txt"
-                ),
+                bytes: include_bytes!("../test_data/authenticator/ente/plain.txt"),
                 password: None,
+            },
+            RealImportFixture {
+                name: "Ente encrypted",
+                provider: ImportProvider::EnteEncrypted,
+                bytes: include_bytes!(
+                    "../test_data/authenticator/ente/encrypted.lowcomplexity.txt"
+                ),
+                password: Some("password"),
             },
             RealImportFixture {
                 name: "Google Authenticator QR image",
                 provider: ImportProvider::GoogleAuthenticatorQrImage,
-                bytes: include_bytes!(
-                    "../../../../proton-pass-common/proton-authenticator/test_data/qr/GoogleAuthenticatorExport_1.png"
-                ),
+                bytes: include_bytes!("../test_data/qr/GoogleAuthenticatorExport_1.png"),
                 password: None,
             },
             RealImportFixture {
                 name: "LastPass JSON",
                 provider: ImportProvider::LastPassJson,
-                bytes: include_bytes!(
-                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/lastpass/lastpass.json"
-                ),
+                bytes: include_bytes!("../test_data/authenticator/lastpass/lastpass.json"),
                 password: None,
             },
             RealImportFixture {
                 name: "Proton Pass ZIP",
                 provider: ImportProvider::ProtonPassZip,
-                bytes: include_bytes!(
-                    "../../../../proton-pass-common/proton-authenticator/test_data/authenticator/pass/PassExport.zip"
-                ),
+                bytes: include_bytes!("../test_data/authenticator/pass/PassExport.zip"),
                 password: None,
             },
         ] {
@@ -359,10 +387,68 @@ mod tests {
     }
 
     #[test]
+    fn google_authenticator_uri_imports_migration_uri() {
+        let uri = b"otpauth-migration://offline?data=CjUKBWYkQUSTEgdNWUxBQkVMGghNWUlTU1VFUiACKAIwAkITNjE5NGJjMTczNzcyNzc5ODc5MxACGAEgAA%3D%3D";
+
+        let imported = import_items(ImportProvider::GoogleAuthenticatorUri, uri, None)
+            .expect("Google Authenticator migration URI should import");
+
+        assert_eq!(imported.imported.len(), 1);
+        assert_eq!(imported.imported[0].issuer, "MYISSUER");
+        assert_eq!(imported.imported[0].name, "MYLABEL");
+        assert!(!imported.imported[0].secret.is_empty());
+    }
+
+    #[test]
+    fn google_authenticator_uri_imports_plain_otpauth_uri() {
+        let uri = b"otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example&algorithm=SHA1&digits=6&period=30";
+
+        let imported = import_items(ImportProvider::GoogleAuthenticatorUri, uri, None)
+            .expect("plain otpauth URI should import");
+
+        assert_eq!(imported.imported.len(), 1);
+        assert_eq!(imported.imported[0].issuer, "Example");
+        assert_eq!(imported.imported[0].name, "alice");
+        assert_eq!(imported.imported[0].secret, "JBSWY3DPEHPK3PXP");
+    }
+
+    #[test]
+    fn encrypted_import_providers_require_or_validate_passwords() {
+        let ente = include_bytes!("../test_data/authenticator/ente/encrypted.lowcomplexity.txt");
+        assert!(matches!(
+            import_items(ImportProvider::EnteEncrypted, ente, None),
+            Err(ImportError::MissingPassword)
+        ));
+        assert!(matches!(
+            import_items(ImportProvider::EnteEncrypted, ente, Some("wrong-password")),
+            Err(ImportError::Parser(message)) if message.contains("BadPassword")
+        ));
+
+        let twofas = include_bytes!("../test_data/authenticator/2fas/encrypted.2fas");
+        assert!(matches!(
+            import_items(ImportProvider::TwoFas, twofas, None),
+            Err(ImportError::Parser(message)) if message.contains("MissingPassword")
+        ));
+        assert!(matches!(
+            import_items(ImportProvider::TwoFas, twofas, Some("wrong-password")),
+            Err(ImportError::Parser(_))
+        ));
+
+        let aegis =
+            include_bytes!("../test_data/authenticator/aegis/aegis-json-encrypted-test.json");
+        assert!(matches!(
+            import_items(ImportProvider::AegisJson, aegis, None),
+            Err(ImportError::Parser(message)) if message.contains("EncryptedBackupWithNoPassword")
+        ));
+        assert!(matches!(
+            import_items(ImportProvider::AegisJson, aegis, Some("wrong-password")),
+            Err(ImportError::Parser(message)) if message.contains("BadPassword")
+        ));
+    }
+
+    #[test]
     fn google_authenticator_qr_image_import_uses_core_qr_parser() {
-        let image = include_bytes!(
-            "../../../../proton-pass-common/proton-authenticator/test_data/qr/GoogleAuthenticatorExport_1.png"
-        );
+        let image = include_bytes!("../test_data/qr/GoogleAuthenticatorExport_1.png");
 
         let imported = import_items(ImportProvider::GoogleAuthenticatorQrImage, image, None)
             .expect("Google Authenticator QR image should import");

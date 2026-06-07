@@ -46,14 +46,6 @@ modules:
           - target
           - .flatpak-builder
           - build-dir
-      # The shared Rust authenticator core is provided as a sibling source for the
-      # workspace path dependency.
-      - type: dir
-        path: ../../../proton-pass-common
-        dest: proton-pass-common
-        skip:
-          - .git
-          - target
       - type: file
         path: app.baryon.Baryon.desktop
       - type: file

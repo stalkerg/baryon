@@ -53,15 +53,9 @@ The current supported package target is Flatpak. The development manifest is:
 packaging/flatpak/app.baryon.Baryon.yml
 ```
 
-It expects this checkout to live next to `proton-pass-common`, which provides the shared Proton
-Rust authenticator core through a sibling path dependency. The Proton auth/session layer is
-vendored into this workspace as `crates/proton-auth-native` with MIT notices preserved.
-
-```text
-proton/
-  baryon/
-  proton-pass-common/
-```
+This checkout is self-contained. The shared Proton Authenticator Rust core is vendored
+under `third_party/proton-pass-common/`, and the Proton auth/session layer is vendored
+as `crates/proton-auth-native` with MIT notices preserved.
 
 Install the Freedesktop runtime, SDK, and build-tool extensions used by the manifest:
 

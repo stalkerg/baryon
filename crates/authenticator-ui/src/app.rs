@@ -5098,6 +5098,7 @@ fn modal_panel(
     close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let title = title.into();
+    let close_id = SharedString::from(format!("{id}-close"));
     div()
         .id(id)
         .w_full()
@@ -5124,7 +5125,7 @@ fn modal_panel(
                 .py_3()
                 .gap_3()
                 .child(div().flex_1().min_w_0().text_xl().truncate().child(title))
-                .child(icon_button(theme, LucideIcon::X, "Close", close)),
+                .child(icon_button(theme, LucideIcon::X, close_id, close)),
         )
         .child(div().min_w_0().child(body))
         .into_any_element()
@@ -6351,7 +6352,8 @@ fn import_instructions_panel(
                         primary_button("Import", cx.listener(RootView::choose_import_file))
                     }),
                 )
-                .child(secondary_button(
+                .child(secondary_button_with_id(
+                    "import-instructions-close",
                     "Close",
                     cx.listener(RootView::close_import_modal),
                 )),
@@ -6415,7 +6417,8 @@ fn google_import_panel(
                     "Import QR image",
                     cx.listener(RootView::choose_import_file),
                 ))
-                .child(secondary_button(
+                .child(secondary_button_with_id(
+                    "google-import-close",
                     "Close",
                     cx.listener(RootView::close_import_modal),
                 )),
@@ -6493,7 +6496,8 @@ fn import_password_panel(
                 .flex()
                 .justify_end()
                 .gap_2()
-                .child(secondary_button(
+                .child(secondary_button_with_id(
+                    "import-password-close",
                     "Close",
                     cx.listener(RootView::close_import_modal),
                 ))
@@ -7703,11 +7707,12 @@ fn danger_button(
 fn icon_button(
     theme: Theme,
     icon: LucideIcon,
-    accessibility_label: &'static str,
+    id: impl Into<SharedString>,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let id = id.into();
     div()
-        .id(SharedString::from(accessibility_label))
+        .id(id)
         .w(px(34.0))
         .h(px(34.0))
         .rounded_md()
@@ -7811,14 +7816,14 @@ mod tests {
         countdown_label, dismiss_open_item_menu, entry_form_payload_from_values,
         import_error_bad_password, import_error_needs_password, import_failure_message,
         import_result_notification, import_run_detail, import_source_allows_multiple_files,
-        import_source_extension_error, import_source_file_hint, import_source_has_valid_extension,
-        import_source_instruction, import_source_label, import_source_provider_for_path,
-        import_source_supported, inferred_user_legacy_keyring_service_name, interpolate_rgba,
-        issuer_fallback_background, issuer_fallback_border, issuer_fallback_gradient_color,
-        issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
-        item_sync_indicator_enabled, last_backup_relative_label,
-        looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
-        ordered_ids_after_move, parse_keyring_fallback_service_names,
+        import_source_can_retry_with_password, import_source_extension_error,
+        import_source_file_hint, import_source_has_valid_extension, import_source_instruction,
+        import_source_label, import_source_provider_for_path, import_source_supported,
+        inferred_user_legacy_keyring_service_name, interpolate_rgba, issuer_fallback_background,
+        issuer_fallback_border, issuer_fallback_gradient_color, issuer_fallback_warm_bottom,
+        issuer_icon_url, issuer_initials, item_display_name, item_sync_indicator_enabled,
+        last_backup_relative_label, looks_like_supported_authenticator_uri, next_focus_index,
+        ordered_ids_after_drag_drop, ordered_ids_after_move, parse_keyring_fallback_service_names,
         proton_key_unlock_failure_notification, proton_key_unlock_help, proton_sync_intro_visible,
         proton_sync_toggle_checked, proton_sync_toggle_loading, requires_proton_key_unlock,
         selected_token_index, settings_row_has_separator, sync_summary_message, text_input_theme,
@@ -8031,6 +8036,15 @@ mod tests {
         assert!(import_source_instruction(ImportSource::Google)[1].contains("QR codes"));
         assert!(import_source_file_hint(ImportSource::Google).contains("camera"));
         assert!(import_source_file_hint(ImportSource::ProtonPass).contains(".zip"));
+        assert!(import_source_can_retry_with_password(ImportSource::TwoFas));
+        assert!(import_source_can_retry_with_password(ImportSource::Aegis));
+        assert!(import_source_can_retry_with_password(ImportSource::Ente));
+        assert!(import_source_can_retry_with_password(
+            ImportSource::ProtonAuthenticator
+        ));
+        assert!(!import_source_can_retry_with_password(
+            ImportSource::Bitwarden
+        ));
         assert_eq!(
             import_source_provider_for_path(
                 ImportSource::Aegis,
@@ -8064,7 +8078,112 @@ mod tests {
     }
 
     #[test]
+    fn import_source_provider_mapping_covers_supported_sources() {
+        for (source, path, has_password, provider) in [
+            (
+                ImportSource::TwoFas,
+                "backup.2fas",
+                false,
+                ImportProvider::TwoFas,
+            ),
+            (
+                ImportSource::Aegis,
+                "vault.json",
+                false,
+                ImportProvider::AegisJson,
+            ),
+            (
+                ImportSource::Aegis,
+                "vault.txt",
+                false,
+                ImportProvider::AegisTxt,
+            ),
+            (
+                ImportSource::Bitwarden,
+                "export.json",
+                false,
+                ImportProvider::BitwardenJson,
+            ),
+            (
+                ImportSource::Bitwarden,
+                "export.csv",
+                false,
+                ImportProvider::BitwardenCsv,
+            ),
+            (
+                ImportSource::Ente,
+                "ente.txt",
+                false,
+                ImportProvider::EnteTxt,
+            ),
+            (
+                ImportSource::Ente,
+                "ente.txt",
+                true,
+                ImportProvider::EnteEncrypted,
+            ),
+            (
+                ImportSource::Google,
+                "qr.png",
+                false,
+                ImportProvider::GoogleAuthenticatorQrImage,
+            ),
+            (
+                ImportSource::LastPass,
+                "lastpass.json",
+                false,
+                ImportProvider::LastPassJson,
+            ),
+            (
+                ImportSource::ProtonAuthenticator,
+                "authenticator.json",
+                false,
+                ImportProvider::ProtonAuthenticatorJson,
+            ),
+            (
+                ImportSource::ProtonAuthenticator,
+                "authenticator.json",
+                true,
+                ImportProvider::ProtonAuthenticatorEncryptedJson,
+            ),
+            (
+                ImportSource::ProtonPass,
+                "pass.zip",
+                false,
+                ImportProvider::ProtonPassZip,
+            ),
+        ] {
+            assert_eq!(
+                import_source_provider_for_path(source, &PathBuf::from(path), has_password),
+                Some(provider),
+                "{source:?} should map {path} to {provider:?}"
+            );
+        }
+
+        assert_eq!(
+            import_source_provider_for_path(
+                ImportSource::Authy,
+                &PathBuf::from("authy.json"),
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            import_source_provider_for_path(
+                ImportSource::Microsoft,
+                &PathBuf::from("microsoft.json"),
+                false
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn import_source_validates_file_extensions_before_parsing() {
+        assert!(import_source_has_valid_extension(
+            ImportSource::TwoFas,
+            &PathBuf::from("backup.2fas")
+        ));
         assert!(import_source_has_valid_extension(
             ImportSource::Aegis,
             &PathBuf::from("vault.json")
@@ -8082,6 +8201,10 @@ mod tests {
             &PathBuf::from("export.json")
         ));
         assert!(import_source_has_valid_extension(
+            ImportSource::Ente,
+            &PathBuf::from("ente.txt")
+        ));
+        assert!(import_source_has_valid_extension(
             ImportSource::ProtonPass,
             &PathBuf::from("pass.zip")
         ));
@@ -8097,7 +8220,19 @@ mod tests {
             ImportSource::Google,
             &PathBuf::from("qr.JPEG")
         ));
+        assert!(import_source_has_valid_extension(
+            ImportSource::LastPass,
+            &PathBuf::from("lastpass.json")
+        ));
+        assert!(import_source_has_valid_extension(
+            ImportSource::ProtonAuthenticator,
+            &PathBuf::from("authenticator.json")
+        ));
 
+        assert!(!import_source_has_valid_extension(
+            ImportSource::TwoFas,
+            &PathBuf::from("backup.json")
+        ));
         assert!(!import_source_has_valid_extension(
             ImportSource::Aegis,
             &PathBuf::from("vault.csv")
@@ -8105,6 +8240,10 @@ mod tests {
         assert!(!import_source_has_valid_extension(
             ImportSource::Bitwarden,
             &PathBuf::from("export.txt")
+        ));
+        assert!(!import_source_has_valid_extension(
+            ImportSource::Ente,
+            &PathBuf::from("ente.json")
         ));
         assert!(!import_source_has_valid_extension(
             ImportSource::ProtonPass,
@@ -8117,6 +8256,10 @@ mod tests {
         assert_eq!(
             import_source_extension_error(ImportSource::Aegis, &PathBuf::from("vault.csv")),
             Some("vault.csv: Aegis import expects .json or .txt.".to_string())
+        );
+        assert_eq!(
+            import_source_extension_error(ImportSource::Authy, &PathBuf::from("authy.json")),
+            Some("authy.json: Authy import is not supported.".to_string())
         );
     }
 
