@@ -26,6 +26,7 @@ modules:
     buildsystem: simple
     build-options:
       append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/golang/bin:/usr/lib/sdk/llvm21/bin
+      strip: true
       # Build-time network is used by this development manifest so Cargo can fetch crates.
       # Release packaging should replace this with generated cargo-sources.json for fully
       # offline/reproducible Flatpak builds. Runtime network access remains required for
