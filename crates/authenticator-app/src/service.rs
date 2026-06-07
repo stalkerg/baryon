@@ -30,6 +30,8 @@ const BACKUP_DIRECTORY_KEY: &str = "backupDirectory";
 const LEGACY_BACKUP_DIRECTORY_KEY: &str = "directory";
 const BACKUP_PASSWORD_KEY: &str = "password";
 const LAST_BACKUP_EPOCH_KEY: &str = "lastBackupEpoch";
+const FAILED_UNLOCK_ATTEMPTS_KEY: &str = "failedUnlockAttempts";
+const MAX_FAILED_UNLOCK_ATTEMPTS: u8 = 10;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StartupStatus {
@@ -180,9 +182,10 @@ where
             startup_status: StartupStatus::Ready,
             password_verifier: PasswordVerifier::new(password_kdf),
             failed_unlock_attempts: 0,
-            max_failed_unlock_attempts: 5,
+            max_failed_unlock_attempts: MAX_FAILED_UNLOCK_ATTEMPTS,
         };
         service.resolve_storage_key(allow_fallback_creation).await?;
+        service.failed_unlock_attempts = service.load_failed_unlock_attempts().await?;
         Ok(service)
     }
 
@@ -200,6 +203,39 @@ where
 
     pub fn max_failed_unlock_attempts(&self) -> u8 {
         self.max_failed_unlock_attempts
+    }
+
+    async fn load_failed_unlock_attempts(&self) -> Result<u8, AppError> {
+        let Some(value) = self
+            .repository
+            .get_setting(FAILED_UNLOCK_ATTEMPTS_KEY)
+            .await?
+        else {
+            return Ok(0);
+        };
+
+        Ok(value
+            .parse::<u8>()
+            .ok()
+            .unwrap_or_default()
+            .min(self.max_failed_unlock_attempts))
+    }
+
+    async fn set_failed_unlock_attempts(&mut self, attempts: u8) -> Result<(), AppError> {
+        self.failed_unlock_attempts = attempts.min(self.max_failed_unlock_attempts);
+        if self.failed_unlock_attempts == 0 {
+            self.repository
+                .delete_setting(FAILED_UNLOCK_ATTEMPTS_KEY)
+                .await?;
+        } else {
+            self.repository
+                .put_setting(
+                    FAILED_UNLOCK_ATTEMPTS_KEY,
+                    &self.failed_unlock_attempts.to_string(),
+                )
+                .await?;
+        }
+        Ok(())
     }
 
     pub fn repository(&self) -> &LibsqlItemRepository {
@@ -248,7 +284,7 @@ where
             .await?;
         self.storage_key = Some(new_key);
         self.startup_status = StartupStatus::Ready;
-        self.failed_unlock_attempts = 0;
+        self.set_failed_unlock_attempts(0).await?;
         Ok(())
     }
 
@@ -258,7 +294,7 @@ where
         }
         self.rotate_current_storage_key_to_keyring().await?;
         self.startup_status = StartupStatus::Ready;
-        self.failed_unlock_attempts = 0;
+        self.set_failed_unlock_attempts(0).await?;
         Ok(())
     }
 
@@ -286,11 +322,12 @@ where
             Ok(key) => {
                 self.storage_key = Some(key);
                 self.startup_status = StartupStatus::Ready;
-                self.failed_unlock_attempts = 0;
+                self.set_failed_unlock_attempts(0).await?;
                 Ok(())
             }
             Err(err) => {
-                self.failed_unlock_attempts = self.failed_unlock_attempts.saturating_add(1);
+                self.set_failed_unlock_attempts(self.failed_unlock_attempts.saturating_add(1))
+                    .await?;
                 if self.failed_unlock_attempts >= self.max_failed_unlock_attempts {
                     self.reset_local_data().await?;
                     Err(AppError::TooManyFailedUnlockAttempts)
@@ -1513,6 +1550,68 @@ mod tests {
         let restored = locked.list_items().await.unwrap();
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].id, item.id);
+    }
+
+    #[tokio::test]
+    async fn password_lock_allows_ten_failed_attempts_like_original_client() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let service = LocalAuthenticatorService::open_with_password_kdf(
+            repo,
+            MemorySecretStore::default(),
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(service.max_failed_unlock_attempts(), 10);
+    }
+
+    #[tokio::test]
+    async fn password_lock_failed_attempts_persist_until_success() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let mut service = LocalAuthenticatorService::open_with_password_kdf(
+            repo.clone(),
+            store.clone(),
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+        service.enable_password_lock("correct").await.unwrap();
+
+        let mut locked = LocalAuthenticatorService::open_with_password_kdf(
+            repo.clone(),
+            store.clone(),
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+        assert!(locked.unlock_with_password("wrong").await.is_err());
+        assert_eq!(locked.failed_unlock_attempts(), 1);
+
+        let mut reopened = LocalAuthenticatorService::open_with_password_kdf(
+            repo.clone(),
+            store.clone(),
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reopened.failed_unlock_attempts(), 1);
+
+        reopened.unlock_with_password("correct").await.unwrap();
+        let reopened_again = LocalAuthenticatorService::open_with_password_kdf(
+            repo,
+            store,
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reopened_again.failed_unlock_attempts(), 0);
     }
 
     #[tokio::test]

@@ -1398,6 +1398,7 @@ struct RootView {
     proton_second_factor_code: Entity<TextInput>,
     proton_key_password: Entity<TextInput>,
     unlock_password: Entity<TextInput>,
+    unlock_password_visible: bool,
     lock_password: Entity<TextInput>,
     lock_password_confirmation: Entity<TextInput>,
     import_source: ImportSource,
@@ -1551,6 +1552,7 @@ impl RootView {
             proton_second_factor_code,
             proton_key_password,
             unlock_password,
+            unlock_password_visible: false,
             lock_password,
             lock_password_confirmation,
             import_source: ImportSource::ProtonAuthenticator,
@@ -2027,6 +2029,22 @@ impl RootView {
         self.export_password_confirmation
             .update(cx, |input, cx| input.set_text("", cx));
         self.set_export_passwords_visible(false, cx);
+        cx.notify();
+    }
+
+    fn set_unlock_password_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.unlock_password_visible = visible;
+        self.unlock_password
+            .update(cx, |input, cx| input.set_secure_visible(visible, cx));
+    }
+
+    fn toggle_unlock_password_visibility(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_unlock_password_visible(!self.unlock_password_visible, cx);
         cx.notify();
     }
 
@@ -2847,6 +2865,7 @@ impl RootView {
         match self.service.as_mut() {
             Ok(service) => match self.runtime.block_on(service.reset_local_data()) {
                 Ok(()) => {
+                    let reset_from_locked_storage = matches!(self.state.status, AppStatus::Locked);
                     self.pending_reset = false;
                     self.loaded_items.clear();
                     self.selected_item_id = None;
@@ -2855,6 +2874,7 @@ impl RootView {
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.unlock_password
                         .update(cx, |input, cx| input.set_text("", cx));
+                    self.set_unlock_password_visible(false, cx);
                     self.lock_password
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.lock_password_confirmation
@@ -2871,7 +2891,11 @@ impl RootView {
                     self.export_password_confirmation
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.set_export_passwords_visible(false, cx);
-                    self.reload_current_items("Local app data reset".to_string());
+                    let mut notification = "Local app data reset".to_string();
+                    if reset_from_locked_storage {
+                        notification = self.drop_proton_session_after_local_wipe(notification, cx);
+                    }
+                    self.reload_current_items(notification);
                 }
                 Err(err) => {
                     self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
@@ -3067,6 +3091,56 @@ impl RootView {
         self.submit_local_storage_unlock(cx);
     }
 
+    fn drop_proton_session_after_local_wipe(
+        &mut self,
+        notification: String,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let had_local_session = self.proton_session.is_some();
+        let session_user_id = self
+            .proton_session
+            .as_ref()
+            .map(|session| session.user_id.raw().to_string());
+
+        self.proton_session = None;
+        self.proton_pending_second_factor = None;
+        self.proton_key_unlock_required = false;
+        self.proton_sync_queued = false;
+        self.proton_auth_status = ProtonAuthStatus::SignedOut;
+        self.proton_password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.proton_second_factor_code
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.proton_key_password
+            .update(cx, |input, cx| input.set_text("", cx));
+
+        let sign_out_result = self.proton_session_service.sign_out();
+        if let Some(user_id) = session_user_id.as_deref() {
+            if let Err(err) = self
+                .proton_session_service
+                .store()
+                .delete_account_key_passphrases(user_id)
+            {
+                tracing::warn!(
+                    %err,
+                    "failed to clear Proton account key passphrases after local storage wipe"
+                );
+            }
+        }
+
+        match sign_out_result {
+            Ok(()) if had_local_session => {
+                tracing::info!("cleared Proton session after local storage wipe");
+                format!("{notification}; Proton session cleared. Sign in again to sync.")
+            }
+            Ok(()) => notification,
+            Err(err) => {
+                tracing::warn!(%err, "failed to clear Proton session after local storage wipe");
+                format!("{notification}; Proton session clear failed: {err}")
+            }
+        }
+    }
+
     fn submit_local_storage_unlock(&mut self, cx: &mut Context<Self>) {
         let password = self.unlock_password.read(cx).text();
         if password.is_empty() {
@@ -3094,6 +3168,7 @@ impl RootView {
             Ok((Ok(()), _, _, _)) => {
                 self.unlock_password
                     .update(cx, |input, cx| input.set_text("", cx));
+                self.set_unlock_password_visible(false, cx);
                 self.refresh_security_state();
                 self.refresh_backup_state();
                 self.reload_current_items("Storage unlocked".to_string());
@@ -3102,11 +3177,14 @@ impl RootView {
             Ok((Err(authenticator_app::AppError::TooManyFailedUnlockAttempts), _, _, _)) => {
                 self.unlock_password
                     .update(cx, |input, cx| input.set_text("", cx));
+                self.set_unlock_password_visible(false, cx);
                 self.loaded_items.clear();
                 self.state.search_query.clear();
-                self.reload_current_items(
-                    "Maximum unlock attempts reached; local app data was reset.".to_string(),
+                let notification = self.drop_proton_session_after_local_wipe(
+                    "Maximum unlock attempts reached; local app data was reset".to_string(),
+                    cx,
                 );
+                self.reload_current_items(notification);
             }
             Ok((Err(err), attempts, max_attempts, startup_status)) => {
                 self.state = AuthenticatorAppState::new(AppStatus::from(&startup_status));
@@ -4527,6 +4605,7 @@ impl Render for RootView {
                     unlock_panel(
                         theme,
                         self.unlock_password.clone(),
+                        self.unlock_password_visible,
                         failed_attempts,
                         max_attempts,
                         cx,
@@ -5827,6 +5906,7 @@ fn digit_style_selector(
 fn unlock_panel(
     theme: Theme,
     password: Entity<TextInput>,
+    password_visible: bool,
     failed_attempts: u8,
     max_attempts: u8,
     cx: &mut Context<RootView>,
@@ -5846,11 +5926,30 @@ fn unlock_panel(
                 .text_color(theme.muted_text)
                 .child("Enter the password used to derive the local storage key."),
         )
-        .child(labeled_input(theme, "Password", password))
+        .child(labeled_input_with_action(
+            theme,
+            "Password",
+            password,
+            password_visibility_button(
+                theme,
+                "unlock-password-visibility",
+                password_visible,
+                cx.listener(RootView::toggle_unlock_password_visibility),
+            )
+            .into_any_element(),
+        ))
         .children((failed_attempts > 0).then(|| {
+            let remaining_attempts = max_attempts.saturating_sub(failed_attempts);
+            let attempt_word = if remaining_attempts == 1 {
+                "attempt"
+            } else {
+                "attempts"
+            };
             div()
                 .text_color(theme.danger)
-                .child(format!("Failed attempts: {failed_attempts}/{max_attempts}"))
+                .child(format!(
+                    "Wrong password. {remaining_attempts} {attempt_word} left; at the limit, local data and the saved Proton session are cleared."
+                ))
         }))
         .child(
             div()
