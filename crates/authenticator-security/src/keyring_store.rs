@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use keyring_core::Entry;
+use keyring_core::{Entry, set_default_store};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
@@ -34,7 +34,9 @@ impl KeyringSecretStore {
         {
             // Prefer Secret Service on Linux as required by the plan. If this fails, calls below
             // will return a real keyring error and the caller can offer explicit fallback mode.
-            let _ = keyring::use_named_store("secret-service");
+            if let Ok(store) = zbus_secret_service_keyring_store::Store::new() {
+                set_default_store(store);
+            }
         }
         Self {
             service_name: service_name.into(),
