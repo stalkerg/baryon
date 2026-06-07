@@ -16,6 +16,7 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
+  # Webcam QR import uses the xdg-desktop-portal Camera portal and PipeWire.
   # Linux Secret Service keyring access.
   - --talk-name=org.freedesktop.secrets
   # File chooser portals for import/export/backups.

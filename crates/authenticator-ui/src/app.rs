@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::camera_import::{CameraScanEvent, scan_google_authenticator_qr_from_camera};
 use crate::components::text_input::{TextInput, TextInputTheme, bind_keys as bind_text_input_keys};
 use crate::gpui_http::BaryonGpuiHttpClient;
 use crate::state::{AppStatus, AuthenticatorAppState, AuthenticatorItemViewModel, unix_now};
 use crate::theme::{Theme, ThemeMode};
 use authenticator_app::{
-    ImportProvider, LocalAuthenticatorService, PendingOrderReplay, SyncSummary,
+    ImportProvider, ImportSummary, LocalAuthenticatorService, PendingOrderReplay, SyncSummary,
 };
 use authenticator_domain::{AuthenticatorItem, EntryType, ItemUpdate, NewItem, OtpAlgorithm};
 use authenticator_security::{KeyringSecretStore, StorageKeySource};
@@ -26,7 +27,10 @@ use proton_authenticator::TOTPIssuerMapper;
 use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 use tokio::runtime::Runtime;
 
@@ -67,6 +71,7 @@ fn bind_root_keys(cx: &mut App) {
 }
 
 const NOTIFICATION_VISIBLE_TICKS: u8 = 6;
+const CAMERA_SCAN_TIMEOUT: Duration = Duration::from_secs(18);
 const DEFAULT_WINDOW_WIDTH: f32 = 800.0;
 const DEFAULT_WINDOW_HEIGHT: f32 = 600.0;
 const READY_SIDEBAR_WIDTH: f32 = 56.0;
@@ -478,7 +483,7 @@ fn import_source_file_hint(source: ImportSource) -> &'static str {
         ImportSource::Authy => "No supported export format.",
         ImportSource::Bitwarden => "Expected file: .json or .csv.",
         ImportSource::Ente => "Expected file: .txt.",
-        ImportSource::Google => "Expected files: PNG or JPEG QR images.",
+        ImportSource::Google => "Use the camera or select PNG/JPEG QR images.",
         ImportSource::LastPass => "Expected file: .json.",
         ImportSource::Microsoft => "No supported export format.",
         ImportSource::ProtonAuthenticator => "Expected file: .json.",
@@ -587,6 +592,18 @@ struct ImportRunReport {
     skipped: usize,
     failed_files: Vec<String>,
     skipped_examples: Vec<String>,
+}
+
+fn apply_import_summary_to_report(report: &mut ImportRunReport, summary: ImportSummary) {
+    report.imported += summary.imported.len();
+    report.skipped += summary.skipped.len();
+    report.skipped_examples.extend(
+        summary
+            .skipped
+            .into_iter()
+            .take(3)
+            .map(|failure| format!("{}: {}", failure.context, failure.message)),
+    );
 }
 
 fn import_run_detail(report: &ImportRunReport) -> String {
@@ -1389,6 +1406,10 @@ struct RootView {
     import_feedback: Option<String>,
     import_password: Entity<TextInput>,
     import_password_visible: bool,
+    import_camera_scanning: bool,
+    import_camera_scan_id: u64,
+    import_camera_cancel: Option<Arc<AtomicBool>>,
+    import_camera_preview: Option<Arc<Image>>,
     export_password: Entity<TextInput>,
     export_password_confirmation: Entity<TextInput>,
     export_passwords_visible: bool,
@@ -1538,6 +1559,10 @@ impl RootView {
             import_feedback: None,
             import_password,
             import_password_visible: false,
+            import_camera_scanning: false,
+            import_camera_scan_id: 0,
+            import_camera_cancel: None,
+            import_camera_preview: None,
             export_password,
             export_password_confirmation,
             export_passwords_visible: false,
@@ -1925,6 +1950,7 @@ impl RootView {
         self.import_password
             .update(cx, |input, cx| input.set_text("", cx));
         self.set_import_password_visible(false, cx);
+        self.cancel_import_camera_scan();
         cx.notify();
     }
 
@@ -1936,6 +1962,7 @@ impl RootView {
         self.import_password
             .update(cx, |input, cx| input.set_text("", cx));
         self.set_import_password_visible(false, cx);
+        self.cancel_import_camera_scan();
         cx.notify();
     }
 
@@ -1945,6 +1972,10 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        tracing::debug!(
+            camera_scanning = self.import_camera_scanning,
+            "closing import modal"
+        );
         self.import_modal_open = false;
         self.import_modal_step = ImportModalStep::SourcePicker;
         self.import_feedback = None;
@@ -1952,6 +1983,23 @@ impl RootView {
         self.import_password
             .update(cx, |input, cx| input.set_text("", cx));
         self.set_import_password_visible(false, cx);
+        self.cancel_import_camera_scan();
+        cx.notify();
+    }
+
+    fn cancel_import_camera_scan_from_ui(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.import_camera_scanning {
+            tracing::debug!("cancelling camera QR scan from import modal");
+            self.cancel_import_camera_scan();
+            self.import_feedback = Some("Camera scan cancelled.".to_string());
+            self.state.notification = Some("Camera scan cancelled.".to_string());
+            self.notification_lifetime = NotificationLifetime::default();
+        }
         cx.notify();
     }
 
@@ -1986,6 +2034,15 @@ impl RootView {
         self.import_password_visible = visible;
         self.import_password
             .update(cx, |input, cx| input.set_secure_visible(visible, cx));
+    }
+
+    fn cancel_import_camera_scan(&mut self) {
+        if let Some(cancelled) = self.import_camera_cancel.take() {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+        self.import_camera_scanning = false;
+        self.import_camera_preview = None;
+        self.import_camera_scan_id = self.import_camera_scan_id.wrapping_add(1);
     }
 
     fn toggle_import_password_visibility(
@@ -2287,9 +2344,11 @@ impl RootView {
             self.import_modal_step = ImportModalStep::SourcePicker;
             self.import_feedback = None;
             self.import_pending_paths.clear();
+            self.import_camera_preview = None;
             self.import_password
                 .update(cx, |input, cx| input.set_text("", cx));
             self.set_import_password_visible(false, cx);
+            self.cancel_import_camera_scan();
             cx.notify();
         }
     }
@@ -2371,6 +2430,7 @@ impl RootView {
             self.import_password
                 .update(cx, |input, cx| input.set_text("", cx));
             self.set_import_password_visible(false, cx);
+            self.cancel_import_camera_scan();
             cx.notify();
             return;
         }
@@ -2802,6 +2862,7 @@ impl RootView {
                     self.import_password
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.set_import_password_visible(false, cx);
+                    self.cancel_import_camera_scan();
                     self.import_modal_step = ImportModalStep::SourcePicker;
                     self.import_pending_paths.clear();
                     self.import_feedback = None;
@@ -3172,6 +3233,120 @@ impl RootView {
         self.open_import_dialog(window, cx);
     }
 
+    fn choose_import_camera(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.import_source != ImportSource::Google {
+            self.import_feedback =
+                Some("Camera import is available for Google Authenticator QR codes.".to_string());
+            cx.notify();
+            return;
+        }
+        match self.service.as_ref() {
+            Ok(service) if service.is_ready() => {
+                let service = service.clone();
+                self.cancel_import_camera_scan();
+                let scan_id = self.import_camera_scan_id;
+                let cancelled = Arc::new(AtomicBool::new(false));
+                self.import_camera_cancel = Some(cancelled.clone());
+                self.import_camera_scanning = true;
+                self.import_camera_preview = None;
+                self.import_feedback =
+                    Some("Point the camera at the Google Authenticator QR code.".to_string());
+                self.state.notification = Some("Scanning camera for QR code…".to_string());
+                self.notification_lifetime = NotificationLifetime::default();
+                tracing::info!(
+                    scan_id,
+                    "starting Google Authenticator camera QR scan with preview"
+                );
+
+                let runtime = self.runtime.clone();
+                let (result_sender, result_receiver) = futures::channel::oneshot::channel();
+                let (event_sender, mut event_receiver) = tokio::sync::mpsc::unbounded_channel();
+                runtime.spawn(async move {
+                    let result = scan_google_authenticator_qr_from_camera(
+                        CAMERA_SCAN_TIMEOUT,
+                        event_sender,
+                        cancelled,
+                    )
+                    .await;
+                    let _ = result_sender.send(result);
+                });
+
+                let view = cx.entity();
+                window
+                    .spawn(cx, async move |cx| {
+                        while let Some(event) = event_receiver.recv().await {
+                            let _ = cx.update(|_, cx| {
+                                view.update(cx, |view, cx| {
+                                    view.apply_camera_scan_event(scan_id, event, cx);
+                                });
+                            });
+                        }
+                    })
+                    .detach();
+
+                let view = cx.entity();
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = result_receiver
+                            .await
+                            .unwrap_or_else(|_| Err("Camera scan channel closed".to_string()));
+                        let _ = cx.update(|_, cx| {
+                            view.update(cx, |view, cx| {
+                                view.finish_google_camera_scan(scan_id, service, result, cx);
+                            });
+                        });
+                    })
+                    .detach();
+                cx.notify();
+            }
+            Ok(_) => {
+                self.import_feedback = Some("Storage is not ready".to_string());
+                cx.notify();
+            }
+            Err(err) => {
+                self.import_feedback = Some(err.clone());
+                cx.notify();
+            }
+        }
+    }
+
+    fn apply_camera_scan_event(
+        &mut self,
+        scan_id: u64,
+        event: CameraScanEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if scan_id != self.import_camera_scan_id
+            || !self.import_modal_open
+            || self.import_source != ImportSource::Google
+        {
+            return;
+        }
+
+        match event {
+            CameraScanEvent::Status(status) => {
+                tracing::info!(scan_id, status = %status, "camera QR scan status");
+                self.import_feedback = Some(status);
+            }
+            CameraScanEvent::Preview(preview) => {
+                tracing::debug!(
+                    scan_id,
+                    width = preview.width,
+                    height = preview.height,
+                    "camera QR scan preview received"
+                );
+                self.import_camera_preview =
+                    Some(Arc::new(Image::from_bytes(ImageFormat::Png, preview.png)));
+            }
+        }
+        cx.notify();
+    }
+
     fn open_import_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.import_feedback = None;
         if !import_source_supported(self.import_source) {
@@ -3214,6 +3389,75 @@ impl RootView {
                 });
             })
             .detach();
+    }
+
+    fn finish_google_camera_scan(
+        &mut self,
+        scan_id: u64,
+        service: LocalAuthenticatorService<KeyringSecretStore>,
+        result: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if scan_id != self.import_camera_scan_id {
+            tracing::debug!(scan_id, "discarding stale camera QR scan result");
+            return;
+        }
+        if !self.import_modal_open || self.import_source != ImportSource::Google {
+            self.cancel_import_camera_scan();
+            cx.notify();
+            return;
+        }
+        self.import_camera_scanning = false;
+        self.import_camera_cancel = None;
+
+        let text = match result {
+            Ok(text) => text,
+            Err(error) => {
+                self.import_feedback = Some(error.clone());
+                self.state.notification = Some(error);
+                self.notification_lifetime = NotificationLifetime::default();
+                cx.notify();
+                return;
+            }
+        };
+
+        let import_result = self.runtime.block_on(service.import_from_bytes(
+            ImportProvider::GoogleAuthenticatorUri,
+            text.as_bytes(),
+            None,
+        ));
+        let mut report = ImportRunReport {
+            files: 1,
+            ..ImportRunReport::default()
+        };
+        match import_result {
+            Ok(summary) => apply_import_summary_to_report(&mut report, summary),
+            Err(err) => report.failed_files.push(import_failure_message(
+                ImportSource::Google,
+                "camera scan",
+                &err.to_string(),
+            )),
+        }
+
+        let detail = import_run_detail(&report);
+        self.import_feedback = Some(detail.clone());
+        let notification = import_result_notification(&report);
+        if report.imported > 0 {
+            self.import_modal_open = false;
+            self.import_modal_step = ImportModalStep::SourcePicker;
+            self.import_feedback = None;
+            self.import_pending_paths.clear();
+            self.import_camera_preview = None;
+            self.import_password
+                .update(cx, |input, cx| input.set_text("", cx));
+            self.set_import_password_visible(false, cx);
+            self.reload_after_syncable_local_change(notification, cx);
+            self.notification_lifetime = NotificationLifetime::default();
+        } else {
+            self.state.notification = Some(notification);
+            self.notification_lifetime = NotificationLifetime::default();
+        }
+        cx.notify();
     }
 
     fn submit_import_password(&mut self, cx: &mut Context<Self>) {
@@ -3276,13 +3520,7 @@ impl RootView {
                             password.as_deref(),
                         )) {
                             Ok(summary) => {
-                                report.imported += summary.imported.len();
-                                report.skipped += summary.skipped.len();
-                                report.skipped_examples.extend(
-                                    summary.skipped.into_iter().take(3).map(|failure| {
-                                        format!("{}: {}", failure.context, failure.message)
-                                    }),
-                                );
+                                apply_import_summary_to_report(&mut report, summary);
                             }
                             Err(err) => {
                                 let error = err.to_string();
@@ -3331,6 +3569,7 @@ impl RootView {
                     self.import_password
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.set_import_password_visible(false, cx);
+                    self.cancel_import_camera_scan();
                     self.reload_after_syncable_local_change(notification, cx);
                     self.notification_lifetime = NotificationLifetime::default();
                 } else {
@@ -4211,6 +4450,8 @@ impl Render for RootView {
                 self.import_feedback.as_deref(),
                 self.import_password.clone(),
                 self.import_password_visible,
+                self.import_camera_scanning,
+                self.import_camera_preview.clone(),
                 cx,
             )
             .into_any_element()
@@ -5176,6 +5417,8 @@ fn import_modal(
     import_feedback: Option<&str>,
     import_password: Entity<TextInput>,
     import_password_visible: bool,
+    import_camera_scanning: bool,
+    import_camera_preview: Option<Arc<Image>>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let (title, width, body) = import_modal_body(
@@ -5185,6 +5428,8 @@ fn import_modal(
         import_feedback,
         import_password,
         import_password_visible,
+        import_camera_scanning,
+        import_camera_preview,
         cx,
     );
     modal_overlay(
@@ -5208,6 +5453,8 @@ fn import_modal_body(
     import_feedback: Option<&str>,
     import_password: Entity<TextInput>,
     import_password_visible: bool,
+    import_camera_scanning: bool,
+    import_camera_preview: Option<Arc<Image>>,
     cx: &mut Context<RootView>,
 ) -> (SharedString, gpui::Pixels, AnyElement) {
     match step {
@@ -5225,8 +5472,15 @@ fn import_modal_body(
             (
                 SharedString::from(title),
                 px(440.0),
-                import_instructions_panel(theme, import_source, import_feedback, cx)
-                    .into_any_element(),
+                import_instructions_panel(
+                    theme,
+                    import_source,
+                    import_feedback,
+                    import_camera_scanning,
+                    import_camera_preview,
+                    cx,
+                )
+                .into_any_element(),
             )
         }
         ImportModalStep::Password => (
@@ -5946,9 +6200,23 @@ fn import_instructions_panel(
     theme: Theme,
     source: ImportSource,
     import_feedback: Option<&str>,
+    import_camera_scanning: bool,
+    import_camera_preview: Option<Arc<Image>>,
     cx: &mut Context<RootView>,
-) -> impl IntoElement {
+) -> AnyElement {
     let available = import_source_supported(source);
+    let google = source == ImportSource::Google;
+    if google {
+        return google_import_panel(
+            theme,
+            import_feedback,
+            import_camera_scanning,
+            import_camera_preview,
+            cx,
+        )
+        .into_any_element();
+    }
+
     div()
         .p(px(18.0))
         .flex()
@@ -5989,6 +6257,101 @@ fn import_instructions_panel(
                     cx.listener(RootView::close_import_modal),
                 )),
         )
+        .into_any_element()
+}
+
+fn google_import_panel(
+    theme: Theme,
+    import_feedback: Option<&str>,
+    import_camera_scanning: bool,
+    import_camera_preview: Option<Arc<Image>>,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    div()
+        .p(px(14.0))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.muted_text)
+                .whitespace_normal()
+                .child(
+                    "Scan a Google Authenticator QR code with the camera, or import a QR image.",
+                ),
+        )
+        .children(
+            import_camera_scanning.then(|| camera_preview_panel(theme, import_camera_preview)),
+        )
+        .children(import_feedback.map(|feedback| {
+            div()
+                .text_size(px(12.0))
+                .text_color(theme.muted_text)
+                .whitespace_normal()
+                .child(feedback.to_string())
+        }))
+        .child(
+            div()
+                .mt_2()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(if import_camera_scanning {
+                    disabled_button(theme, "Scanning camera…").into_any_element()
+                } else {
+                    primary_button(
+                        "Scan QR with camera",
+                        cx.listener(RootView::choose_import_camera),
+                    )
+                    .into_any_element()
+                })
+                .children(import_camera_scanning.then(|| {
+                    secondary_button(
+                        "Cancel scan",
+                        cx.listener(RootView::cancel_import_camera_scan_from_ui),
+                    )
+                }))
+                .child(secondary_button(
+                    "Import QR image",
+                    cx.listener(RootView::choose_import_file),
+                ))
+                .child(secondary_button(
+                    "Close",
+                    cx.listener(RootView::close_import_modal),
+                )),
+        )
+}
+
+fn camera_preview_panel(theme: Theme, preview: Option<Arc<Image>>) -> impl IntoElement {
+    let content = preview
+        .map(|image| {
+            img(image)
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element()
+        })
+        .unwrap_or_else(|| {
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.muted_text)
+                .child("Waiting for camera frame…")
+                .into_any_element()
+        });
+
+    div()
+        .id("camera-preview")
+        .h(px(150.0))
+        .w_full()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(content)
 }
 
 fn import_password_panel(
@@ -7202,6 +7565,20 @@ fn primary_button(
     base_button(label, label, rgb(0x6d4aff), rgb(0xffffff), listener)
 }
 
+fn disabled_button(theme: Theme, label: &'static str) -> impl IntoElement {
+    div()
+        .id(SharedString::from(label))
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .bg(theme.panel_hover)
+        .text_color(theme.muted_text)
+        .opacity(0.62)
+        .child(label)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
+}
+
 fn secondary_button(
     label: &'static str,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
@@ -7553,6 +7930,7 @@ mod tests {
             ImportSource::ProtonAuthenticator
         ));
         assert!(import_source_instruction(ImportSource::Google)[1].contains("QR codes"));
+        assert!(import_source_file_hint(ImportSource::Google).contains("camera"));
         assert!(import_source_file_hint(ImportSource::ProtonPass).contains(".zip"));
         assert_eq!(
             import_source_provider_for_path(
