@@ -1000,6 +1000,16 @@ enum AddFormMode {
     ReviewQr,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PasswordPromptFocusTarget {
+    UnlockStorage,
+    ProtonKeyUnlock,
+    ImportPassword,
+    ExportPassword,
+    BackupPassword,
+    LockPassword,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct AddFormValues {
     entry_type: EntryType,
@@ -1476,6 +1486,7 @@ struct RootView {
     backup_directory: Option<PathBuf>,
     last_backup_epoch: Option<i64>,
     storage_key_source: Option<StorageKeySource>,
+    autofocused_password_prompt: Option<PasswordPromptFocusTarget>,
     add_form: Option<AddForm>,
     pending_delete: Option<String>,
     pending_reset: bool,
@@ -1630,6 +1641,7 @@ impl RootView {
             backup_directory,
             last_backup_epoch,
             storage_key_source,
+            autofocused_password_prompt: None,
             add_form: None,
             pending_delete: None,
             pending_reset: false,
@@ -2395,6 +2407,102 @@ impl RootView {
         }
 
         Vec::new()
+    }
+
+    fn password_prompt_focus_target(
+        &self,
+    ) -> Option<(
+        PasswordPromptFocusTarget,
+        Entity<TextInput>,
+        Vec<Entity<TextInput>>,
+    )> {
+        if self.pending_reset || self.pending_delete.is_some() {
+            return None;
+        }
+
+        if matches!(self.state.status, AppStatus::Locked) {
+            return Some((
+                PasswordPromptFocusTarget::UnlockStorage,
+                self.unlock_password.clone(),
+                vec![self.unlock_password.clone()],
+            ));
+        }
+
+        if self.sync_modal_open
+            && self.proton_key_unlock_required
+            && matches!(
+                self.proton_auth_status,
+                ProtonAuthStatus::Authenticated { .. }
+            )
+        {
+            return Some((
+                PasswordPromptFocusTarget::ProtonKeyUnlock,
+                self.proton_key_password.clone(),
+                vec![self.proton_key_password.clone()],
+            ));
+        }
+
+        if self.import_modal_open && self.import_modal_step == ImportModalStep::Password {
+            return Some((
+                PasswordPromptFocusTarget::ImportPassword,
+                self.import_password.clone(),
+                vec![self.import_password.clone()],
+            ));
+        }
+
+        if self.export_modal_open {
+            return Some((
+                PasswordPromptFocusTarget::ExportPassword,
+                self.export_password.clone(),
+                vec![
+                    self.export_password.clone(),
+                    self.export_password_confirmation.clone(),
+                ],
+            ));
+        }
+
+        if self.backup_modal_open {
+            return Some((
+                PasswordPromptFocusTarget::BackupPassword,
+                self.backup_password.clone(),
+                vec![
+                    self.backup_password.clone(),
+                    self.backup_password_confirmation.clone(),
+                ],
+            ));
+        }
+
+        if self.lock_modal_open {
+            return Some((
+                PasswordPromptFocusTarget::LockPassword,
+                self.lock_password.clone(),
+                vec![
+                    self.lock_password.clone(),
+                    self.lock_password_confirmation.clone(),
+                ],
+            ));
+        }
+
+        None
+    }
+
+    fn focus_password_prompt_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((target, primary, fields)) = self.password_prompt_focus_target() else {
+            self.autofocused_password_prompt = None;
+            return;
+        };
+
+        if self.autofocused_password_prompt == Some(target) {
+            return;
+        }
+
+        if !fields
+            .iter()
+            .any(|field| field.read(cx).focus_handle(cx).is_focused(window))
+        {
+            primary.read(cx).focus_handle(cx).focus(window);
+        }
+        self.autofocused_password_prompt = Some(target);
     }
 
     fn any_text_field_focused(&self, window: &Window, cx: &App) -> bool {
@@ -3518,6 +3626,7 @@ impl RootView {
         let password = self.unlock_password.read(cx).text();
         if password.is_empty() {
             self.state.notification = Some("Enter the app-lock password".to_string());
+            self.autofocused_password_prompt = None;
             cx.notify();
             return;
         }
@@ -3564,6 +3673,7 @@ impl RootView {
                 self.state.notification = Some(format!(
                     "Unlock failed: {err}. Attempts: {attempts}/{max_attempts}"
                 ));
+                self.autofocused_password_prompt = None;
             }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err)),
         }
@@ -4762,6 +4872,7 @@ impl RootView {
         let password = self.proton_key_password.read(cx).text();
         if password.is_empty() {
             self.state.notification = Some("Enter your Proton password to unlock keys".to_string());
+            self.autofocused_password_prompt = None;
             cx.notify();
             return;
         }
@@ -4823,6 +4934,7 @@ impl RootView {
                 self.proton_key_unlock_required = true;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
                 self.state.notification = Some(proton_key_unlock_failure_notification(&message));
+                self.autofocused_password_prompt = None;
             }
         }
         cx.notify();
@@ -4874,8 +4986,9 @@ impl RootView {
 }
 
 impl Render for RootView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        self.focus_password_prompt_if_needed(window, cx);
         let sync_modal = self.sync_modal_open.then(|| {
             sync_auth_modal(
                 theme,
