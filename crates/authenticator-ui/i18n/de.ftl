@@ -1,10 +1,10 @@
 language-system = System
-language-english = Englisch
-language-russian = Russisch
-language-japanese = Japanisch
-language-chinese-simplified = Chinesisch (vereinfacht)
-language-chinese-traditional = Chinesisch (traditionell)
-language-spanish = Spanisch
+language-english = English
+language-russian = Русский
+language-japanese = 日本語
+language-chinese-simplified = 简体中文
+language-chinese-traditional = 繁體中文
+language-spanish = Español
 language-german = Deutsch
 language-change-applied = Sprache aktualisiert.
 
@@ -70,7 +70,7 @@ settings-security = Sicherheit
 settings-backups = Backups
 settings-appearance = Darstellung
 settings-manage-data = Daten verwalten
-settings-support = Support
+settings-support = Unterstützung
 settings-about = Über Baryon
 settings-current-value = Aktuell: {$value}
 settings-language = Sprache
@@ -104,7 +104,7 @@ settings-backup-enabled-with-date = Aktiviert: {$path}. {$date} {$retention}
 settings-last-backup-today = Letztes Backup: heute.
 settings-last-backup-yesterday = Letztes Backup: gestern.
 settings-last-backup-days = Letztes Backup: vor {$days} Tagen.
-settings-theme = Theme
+settings-theme = Thema
 settings-theme-automatic = Automatisch
 settings-theme-dark = Dunkel
 settings-theme-light = Hell
@@ -128,338 +128,338 @@ settings-storage-key-local-detail = Lokale Daten sind verschlüsselt, aber Secre
 about-version = Version {$version}
 about-note = Inoffizieller nativer Client für Proton Authenticator Sync.
 
-status-not-signed-in = Not signed in
-status-working = Working
-status-auth-error = Auth error
+status-not-signed-in = Nicht angemeldet
+status-working = Wird ausgeführt
+status-auth-error = Authentifizierungsfehler
 sync-modal-title = Gerätesynchronisierung
-sync-modal-unlock-title = Unlock Proton keys
-sync-device-title = Device sync
-sync-intro-detail-1 = Sync codes between devices with Proton's end-to-end encrypted Authenticator sync.
-sync-intro-detail-2 = Baryon uses native SRP login. Proton passwords are used only for login/key unlock and are not stored.
-sync-sign-in-help = Sign in with your Proton account to enable native sync.
-sync-session-error-help = Sign in again after resolving the Proton session error.
-sync-two-factor-required = {$account} requires a Proton two-factor code.
-sync-two-factor-code = Two-factor code
-sync-verify-2fa = Verify 2FA
-sync-signed-in = Signed in as {$account}. Session credentials are stored in Secret Service.
-sync-running = Sync is running…
-sync-disable = Disable sync
-sync-now = Sync now
-sync-key-unlock-help = Enter your Proton password to unlock account keys for sync. It is kept only in memory for this session.
-sync-key-password = Proton password / mailbox password
-sync-unlock-keys = Unlock keys
-sync-create-account = Create account
-sync-sign-in = Sign in
-username-or-email-label = Username or email
+sync-modal-unlock-title = Entsperren Sie Proton-Schlüssel
+sync-device-title = Gerätesynchronisierung
+sync-intro-detail-1 = Synchronisieren Sie Codes zwischen Geräten mit der Ende-zu-Ende-verschlüsselten Authenticator-Synchronisierung von Proton.
+sync-intro-detail-2 = Baryon verwendet die native SRP-Anmeldung. Proton Passwörter werden nur zum Anmelden/Entsperren des Schlüssels verwendet und nicht gespeichert.
+sync-sign-in-help = Melden Sie sich mit Ihrem Proton-Konto an, um die native Synchronisierung zu aktivieren.
+sync-session-error-help = Melden Sie sich erneut an, nachdem der Sitzungsfehler Proton behoben wurde.
+sync-two-factor-required = {$account} erfordert einen Proton Zwei-Faktor-Code.
+sync-two-factor-code = Zwei-Faktor-Code
+sync-verify-2fa = Überprüfen Sie 2FA
+sync-signed-in = Angemeldet als {$account}. Sitzungsanmeldeinformationen werden in Secret Service gespeichert.
+sync-running = Die Synchronisierung läuft…
+sync-disable = Synchronisierung deaktivieren
+sync-now = Jetzt synchronisieren
+sync-key-unlock-help = Gib dein Proton-Passwort ein, um die Kontoschlüssel für die Synchronisierung zu entsperren. Es bleibt nur für diese Sitzung im Speicher.
+sync-key-password = Proton Passwort / Mailbox-Passwort
+sync-unlock-keys = Schlüssel entsperren
+sync-create-account = Konto erstellen
+sync-sign-in = Melden Sie sich an
+username-or-email-label = Benutzername oder E-Mail
 modal-app-lock-title = App-Sperre
 modal-backups-title = Automatische Backups
 modal-export-title = Exportpasswort
-app-lock-help = Set a password that unlocks local encrypted storage on this device.
-app-lock-set-password = Set password lock
+app-lock-help = Legen Sie ein Passwort fest, das den lokalen verschlüsselten Speicher auf diesem Gerät entsperrt.
+app-lock-set-password = Passwortsperre festlegen
 import-codes-title = Codes importieren
-import-codes-from = Import codes from {$source}
-import-no-export-title = No export available
-import-protected-file-title = Protected file
-import-unsupported = Not supported
-import-google-help = Scan a Google Authenticator QR code with the camera, or import a QR image.
-import-scanning-camera = Scanning camera…
-import-scan-qr-camera = Scan QR with camera
-import-cancel-scan = Cancel scan
-import-qr-image = Import QR image
-import-camera-waiting = Waiting for camera frame…
-import-password-message = Your {$source} import file is protected by a password. Enter it to continue.
-import-google-instruction-1 = Go to Settings > Transfer accounts > Export accounts.
-import-google-instruction-2 = This creates one or more QR codes that can be imported here.
-import-twofas-instruction-1 = Go to Settings > 2FAS Backup > Export.
-import-twofas-instruction-2 = This creates a 2FAS file that can be imported here.
-import-aegis-instruction-1 = Go to Settings > Import & Export > Export.
-import-aegis-instruction-2 = This creates a JSON or TXT file that can be imported here.
-import-bitwarden-instruction-1 = Go to Settings > Export.
-import-bitwarden-instruction-2 = This creates a JSON or CSV file that can be imported here.
-import-ente-instruction-1 = Go to Settings > Data > Export codes.
-import-ente-instruction-2 = Choose Plain text. This creates a TXT file that can be imported here.
-import-lastpass-instruction-1 = Go to Settings > Transfer accounts > Export accounts to file.
-import-lastpass-instruction-2 = This creates a JSON file that can be imported here.
-import-proton-authenticator-instruction-1 = Go to Settings > Export.
-import-proton-authenticator-instruction-2 = This creates a JSON file that can be imported here.
-import-proton-pass-instruction-1 = Go to Settings > Export.
-import-proton-pass-instruction-2 = Choose ZIP. This creates a ZIP file that can be imported here.
-import-authy-instruction-1 = Authy does not currently provide a supported bulk export.
-import-authy-instruction-2 = Import your codes manually for now.
-import-microsoft-instruction-1 = Microsoft Authenticator does not currently provide a supported bulk export.
-import-microsoft-instruction-2 = Import your codes manually for now.
-import-hint-twofas = Expected file: .2fas.
-import-hint-aegis = Expected file: .json or .txt.
-import-hint-bitwarden = Expected file: .json or .csv.
-import-hint-ente = Expected file: .txt.
-import-hint-google = Use the camera or select PNG/JPEG QR images.
-import-hint-lastpass = Expected file: .json.
-import-hint-proton-authenticator = Expected file: .json.
-import-hint-proton-pass = Expected file: .zip.
-import-hint-unsupported = No supported export format.
-export-password-help = This password protects only this export file. It is separate from your Proton password and app unlock password.
-export-password-label = Export password
-confirm-password-label = Confirm password
-export-use-password = Use this password
-export-without-password = Export without password
-backup-folder-label = Backup folder
-backup-folder-empty = No backup directory selected
-backup-choose-folder = Choose folder
-backup-update = Update backups
-backup-enable = Enable automatic backups
-backup-password-label = Backup password
-backup-confirm-password-label = Confirm backup password
-backup-run-now = Back up now
-backup-disable = Disable backups
+import-codes-from = Codes aus {$source} importieren
+import-no-export-title = Kein Export verfügbar
+import-protected-file-title = Geschützte Datei
+import-unsupported = Nicht unterstützt
+import-google-help = Scannen Sie einen Google Authenticator QR-Code mit der Kamera oder importieren Sie ein QR-Bild.
+import-scanning-camera = Kamera scannt…
+import-scan-qr-camera = Scannen Sie QR mit der Kamera
+import-cancel-scan = Scan abbrechen
+import-qr-image = Importieren Sie das Bild QR
+import-camera-waiting = Warten auf Kamerabild…
+import-password-message = Deine {$source}-Importdatei ist durch ein Passwort geschützt. Gib es ein, um fortzufahren.
+import-google-instruction-1 = Gehen Sie zu Einstellungen > Konten übertragen > Konten exportieren.
+import-google-instruction-2 = Dadurch werden ein oder mehrere QR-Codes erstellt, die hier importiert werden können.
+import-twofas-instruction-1 = Gehen Sie zu Einstellungen > 2FAS Backup > Exportieren.
+import-twofas-instruction-2 = Dadurch wird eine 2FAS-Datei erstellt, die hier importiert werden kann.
+import-aegis-instruction-1 = Gehen Sie zu Einstellungen > Import & Export > Exportieren.
+import-aegis-instruction-2 = Dadurch wird eine JSON- oder TXT-Datei erstellt, die hier importiert werden kann.
+import-bitwarden-instruction-1 = Gehen Sie zu Einstellungen > Exportieren.
+import-bitwarden-instruction-2 = Dadurch wird eine JSON- oder CSV-Datei erstellt, die hier importiert werden kann.
+import-ente-instruction-1 = Gehen Sie zu Einstellungen > Daten > Codes exportieren.
+import-ente-instruction-2 = Wählen Sie Nur-Text. Dadurch wird eine TXT-Datei erstellt, die hier importiert werden kann.
+import-lastpass-instruction-1 = Gehen Sie zu Einstellungen > Konten übertragen > Konten in Datei exportieren.
+import-lastpass-instruction-2 = Dadurch wird eine JSON-Datei erstellt, die hier importiert werden kann.
+import-proton-authenticator-instruction-1 = Gehen Sie zu Einstellungen > Exportieren.
+import-proton-authenticator-instruction-2 = Dadurch wird eine JSON-Datei erstellt, die hier importiert werden kann.
+import-proton-pass-instruction-1 = Gehen Sie zu Einstellungen > Exportieren.
+import-proton-pass-instruction-2 = Wählen Sie ZIP. Dadurch wird eine ZIP-Datei erstellt, die hier importiert werden kann.
+import-authy-instruction-1 = Authy bietet derzeit keinen unterstützten Massenexport.
+import-authy-instruction-2 = Importieren Sie Ihre Codes vorerst manuell.
+import-microsoft-instruction-1 = Microsoft Authenticator bietet derzeit keinen unterstützten Massenexport.
+import-microsoft-instruction-2 = Importieren Sie Ihre Codes vorerst manuell.
+import-hint-twofas = Erwartete Datei:.2fas.
+import-hint-aegis = Erwartete Datei:.json oder.txt.
+import-hint-bitwarden = Erwartete Datei:.json oder.csv.
+import-hint-ente = Erwartete Datei:.txt.
+import-hint-google = Benutzen Sie die Kamera oder wählen Sie PNG/JPEG QR Bilder aus.
+import-hint-lastpass = Erwartete Datei:.json.
+import-hint-proton-authenticator = Erwartete Datei:.json.
+import-hint-proton-pass = Erwartete Datei:.zip.
+import-hint-unsupported = Kein unterstütztes Exportformat.
+export-password-help = Dieses Passwort schützt nur diese Exportdatei. Es ist unabhängig von Ihrem Proton-Passwort und dem Passwort zum Entsperren der App.
+export-password-label = Passwort exportieren
+confirm-password-label = Passwort bestätigen
+export-use-password = Verwenden Sie dieses Passwort
+export-without-password = Ohne Passwort exportieren
+backup-folder-label = Sicherungsordner
+backup-folder-empty = Kein Backup-Verzeichnis ausgewählt
+backup-choose-folder = Ordner auswählen
+backup-update = Backups aktualisieren
+backup-enable = Aktivieren Sie automatische Backups
+backup-password-label = Backup-Passwort
+backup-confirm-password-label = Bestätigen Sie das Backup-Passwort
+backup-run-now = Machen Sie jetzt ein Backup
+backup-disable = Backups deaktivieren
 add-edit-title = Code bearbeiten
 add-new-title = Neuer Code
-add-tab-enter-key = Enter key
+add-tab-enter-key = Schlüssel eingeben
 add-tab-qr-uri = QR / URI
-add-review-imported = Authenticator data imported. Review the details before saving.
-add-title-label = Title
-add-secret-label = Secret
-add-issuer-label = Issuer
-add-note-label = Note
-add-advanced = Advanced options +
-add-digits = Digits
-add-time-interval = Time interval
-add-algorithm = Algorithm
-add-type = Type
-add-scan-help = Scan a QR code, choose a QR image, or paste an authenticator URI.
-add-start-camera = Start camera
-add-choose-qr-image = Choose QR image
-add-authenticator-uri-label = Authenticator URI
-add-use-uri = Use URI
-add-scan-again = Scan again
-add-save-code = Save code
-delete-title = Delete "{$name}"
-delete-warning = Once deleted, this code cannot be recovered from local storage.
+add-review-imported = Authentifikatordaten importiert. Überprüfen Sie die Details vor dem Speichern.
+add-title-label = Titel
+add-secret-label = Geheimnis
+add-issuer-label = Emittent
+add-note-label = Hinweis
+add-advanced = Erweiterte Optionen +
+add-digits = Ziffern
+add-time-interval = Zeitintervall
+add-algorithm = Algorithmus
+add-type = Typ
+add-scan-help = Scannen Sie einen QR-Code, wählen Sie ein QR-Bild aus oder fügen Sie einen Authentifikator URI ein.
+add-start-camera = Kamera starten
+add-choose-qr-image = Wählen Sie das Bild QR
+add-authenticator-uri-label = Authentifikator URI
+add-use-uri = Verwenden Sie URI
+add-scan-again = Noch einmal scannen
+add-save-code = Code speichern
+delete-title = Löschen Sie „{$name}“
+delete-warning = Nach dem Löschen kann dieser Code nicht aus dem lokalen Speicher wiederhergestellt werden.
 reset-title = Lokale Daten zurücksetzen
-reset-warning = This permanently removes local authenticator entries, storage keys, settings, and backup state from this device.
-reset-danger-warning = Only continue if you have an external backup or accept losing the local data.
-fallback-title = Secret Service keyring is unavailable
-fallback-message = Fallback mode still encrypts local data, but the storage key is kept locally. Use it only if you accept that weaker key storage model.
-fallback-accept = I accept fallback key storage
+reset-warning = Dadurch werden lokale Authentifikatoreinträge, Speicherschlüssel, Einstellungen und der Sicherungsstatus dauerhaft von diesem Gerät entfernt.
+reset-danger-warning = Fahren Sie nur fort, wenn Sie über ein externes Backup verfügen oder den Verlust der lokalen Daten akzeptieren.
+fallback-title = Der Schlüsselbund Secret Service ist nicht verfügbar
+fallback-message = Der Fallback-Modus verschlüsselt weiterhin lokale Daten, der Speicherschlüssel wird jedoch lokal aufbewahrt. Verwenden Sie es nur, wenn Sie das schwächere Schlüsselspeichermodell akzeptieren.
+fallback-accept = Ich akzeptiere die Ersatzschlüsselspeicherung
 fatal-title = Baryon kann nicht fortfahren
-fatal-help = Open logs for details, then restart Baryon after fixing the underlying problem.
+fatal-help = Öffnen Sie die Protokolle, um Einzelheiten zu erfahren, und starten Sie dann Baryon neu, nachdem Sie das zugrunde liegende Problem behoben haben.
 
-notification-proton-session-restore-failed = Proton session could not be restored. Sign in again to enable sync.
+notification-proton-session-restore-failed = Proton Sitzung konnte nicht wiederhergestellt werden. Melden Sie sich erneut an, um die Synchronisierung zu aktivieren.
 
-notification-failed-save-setting = Failed to save setting: {$error}
+notification-failed-save-setting = Einstellung konnte nicht gespeichert werden: {$error}
 
-notification-backup-updated = {$message}; encrypted backup updated.
+notification-backup-updated = {$message}; verschlüsseltes Backup aktualisiert.
 
-notification-backup-updated-pruned = {$message}; encrypted backup updated and pruned {$count} old backups.
+notification-backup-updated-pruned = {$message}; verschlüsseltes Backup aktualisiert und {$count} alte Backups bereinigt.
 
-notification-backup-failed = {$message}; automatic backup failed: {$error}
+notification-backup-failed = {$message}; Automatische Sicherung fehlgeschlagen: {$error}
 
-notification-fallback-accepted = Fallback storage key accepted explicitly
+notification-fallback-accepted = Der Fallback-Speicherschlüssel wird explizit akzeptiert
 
-notification-opened-project-page = Opened the Baryon project page
+notification-opened-project-page = Die Projektseite Baryon geöffnet
 
-notification-opened-issue-tracker = Opened the Baryon Radicle issue tracker
+notification-opened-issue-tracker = Baryon Radicle Issue-Tracker geöffnet
 
-notification-opened-proton-signup = Opened Proton account signup
+notification-opened-proton-signup = Proton Kontoanmeldung eröffnet
 
-notification-opened-log-folder = Opened log folder: {$path}
+notification-opened-log-folder = Geöffneter Protokollordner: {$path}
 
-notification-open-log-folder-failed = Could not open log folder: {$error}
+notification-open-log-folder-failed = Der Protokollordner konnte nicht geöffnet werden: {$error}
 
-notification-entry-not-found = Entry was not found
+notification-entry-not-found = Eintrag wurde nicht gefunden
 
-notification-camera-scan-cancelled = Camera scan cancelled.
+notification-camera-scan-cancelled = Kamerascan abgebrochen.
 
-notification-scanning-camera = Scanning camera for QR code…
+notification-scanning-camera = Kamera wird nach dem Code QR gescannt…
 
-notification-authenticator-data-read = Authenticator data read.
+notification-authenticator-data-read = Authentifikatordaten gelesen.
 
-notification-authenticator-data-review = Authenticator data read. Review the details, then save.
+notification-authenticator-data-review = Authentifikatordaten gelesen. Überprüfen Sie die Details und speichern Sie sie.
 
-notification-could-not-use-authenticator-data = Could not use authenticator data: {$error}
+notification-could-not-use-authenticator-data = Authentifizierungsdaten konnten nicht verwendet werden: {$error}
 
-notification-choose-qr-image = Choose a PNG or JPEG QR image.
+notification-choose-qr-image = Wählen Sie ein PNG- oder JPEG-Bild (QR).
 
-notification-open-qr-image = Open QR image
+notification-open-qr-image = Öffnen Sie das Bild QR
 
-notification-file-picker-failed = Could not open file picker: {$error}
+notification-file-picker-failed = Dateiauswahl konnte nicht geöffnet werden: {$error}
 
-notification-qr-dialog-closed = QR image dialog channel closed
+notification-qr-dialog-closed = QR Bilddialogkanal geschlossen
 
-notification-qr-image-wrong-extension = {$file}: QR image expects .png, .jpg, or .jpeg.
+notification-qr-image-wrong-extension = {$file}: Das Bild QR erwartet.png,.jpg oder.jpeg.
 
-notification-read-file-failed = failed to read {$file}: {$error}
+notification-read-file-failed = {$file} konnte nicht gelesen werden: {$error}
 
-notification-read-qr-image-failed = Could not read QR image: {$error}
+notification-read-qr-image-failed = QR Bild konnte nicht gelesen werden: {$error}
 
-notification-paste-uri-first = Paste an authenticator URI first.
+notification-paste-uri-first = Fügen Sie zuerst einen Authentifikator URI ein.
 
-notification-scan-paste-uri = Scan a QR code or paste an authenticator URI.
+notification-scan-paste-uri = Scannen Sie einen QR-Code oder fügen Sie einen Authentifizierungscode URI ein.
 
-notification-requesting-camera-access = Requesting camera access…
+notification-requesting-camera-access = Kamerazugriff wird angefordert…
 
-notification-camera-channel-closed = Camera scan channel closed
+notification-camera-channel-closed = Kamera-Scankanal geschlossen
 
-notification-storage-not-ready = Storage is not ready
+notification-storage-not-ready = Der Speicher ist nicht bereit
 
-notification-unlock-or-initialize-storage-add = Unlock or initialize storage before adding items
+notification-unlock-or-initialize-storage-add = Entsperren oder initialisieren Sie den Speicher, bevor Sie Elemente hinzufügen
 
-notification-saved-local-entry = Saved local entry
+notification-saved-local-entry = Lokaler Eintrag gespeichert
 
-notification-deleted-local-entry = Deleted local entry
+notification-deleted-local-entry = Lokaler Eintrag gelöscht
 
-notification-local-data-reset = Local app data reset
+notification-local-data-reset = Lokale App-Daten zurückgesetzt
 
-notification-proton-session-cleared = {$message}; Proton session cleared. Sign in again to sync.
+notification-proton-session-cleared = {$message}; Proton Sitzung gelöscht. Melden Sie sich erneut an, um die Synchronisierung durchzuführen.
 
-notification-proton-session-clear-failed = {$message}; Proton session clear failed: {$error}
+notification-proton-session-clear-failed = {$message}; Proton Sitzungslöschung fehlgeschlagen: {$error}
 
-notification-clear-search-before-reorder = Clear search before reordering entries
+notification-clear-search-before-reorder = Löschen Sie die Suche, bevor Sie Einträge neu anordnen
 
-notification-entry-at-edge = Entry is already at that edge
+notification-entry-at-edge = Der Eintritt ist bereits an dieser Kante
 
-notification-entries-reordered = Entries reordered
+notification-entries-reordered = Einträge neu geordnet
 
-notification-entries-reordered-local-proton = Entries reordered locally and in Proton.
+notification-entries-reordered-local-proton = Einträge lokal und in Proton neu angeordnet.
 
-notification-entries-reordered-local-queued = Entries reordered locally. Remote order is queued until unsynced entries are uploaded.
+notification-entries-reordered-local-queued = Einträge lokal neu angeordnet. Die Fernbestellung wird in die Warteschlange gestellt, bis nicht synchronisierte Einträge hochgeladen werden.
 
-notification-entries-reordered-local-proton-queued = Entries reordered locally. Synced entries were reordered in Proton; remaining local order is queued for unsynced entries.
+notification-entries-reordered-local-proton-queued = Einträge lokal neu angeordnet. Synchronisierte Einträge wurden in Proton neu angeordnet; Die verbleibende lokale Reihenfolge wird für nicht synchronisierte Einträge in die Warteschlange gestellt.
 
-notification-reorder-proton-failed = Entries reordered locally, but Proton order update failed: {$message}
+notification-reorder-proton-failed = Einträge wurden lokal neu angeordnet, aber die Aktualisierung der Reihenfolge Proton ist fehlgeschlagen: {$message}
 
-notification-enter-app-lock-password = Enter the app-lock password
+notification-enter-app-lock-password = Gib das App-Sperrpasswort ein
 
-notification-storage-unlocked = Storage unlocked
+notification-storage-unlocked = Speicher freigeschaltet
 
-notification-max-unlock-attempts-reset = Maximum unlock attempts reached; local app data was reset
+notification-max-unlock-attempts-reset = Maximale Anzahl an Entsperrversuchen erreicht; Lokale App-Daten wurden zurückgesetzt
 
-notification-unlock-failed = Unlock failed: {$error}. Attempts: {$attempts}/{$max}
+notification-unlock-failed = Entsperren fehlgeschlagen: {$error}. Versuche: {$attempts}/{$max}
 
-notification-enter-lock-password = Enter a password before enabling app lock
+notification-enter-lock-password = Gib ein Passwort ein, bevor du die App-Sperre aktivierst
 
-notification-password-confirmation-mismatch = Password confirmation does not match
+notification-password-confirmation-mismatch = Die Passwortbestätigung stimmt nicht überein
 
-notification-password-lock-updated = Password lock updated. Storage was re-encrypted with the password-derived key.
+notification-password-lock-updated = Passwortsperre aktualisiert. Der Speicher wurde mit dem vom Passwort abgeleiteten Schlüssel neu verschlüsselt.
 
-notification-proton-sync-started = Proton sync started
+notification-proton-sync-started = Proton Synchronisierung gestartet
 
-notification-proton-sync-already-running = Proton sync is already running
+notification-proton-sync-already-running = Proton Die Synchronisierung läuft bereits
 
-notification-sign-in-proton-before-syncing = Sign in to Proton before syncing
+notification-sign-in-proton-before-syncing = Melden Sie sich vor der Synchronisierung bei Proton an
 
-notification-unlock-storage-before-syncing = Unlock local storage before syncing
+notification-unlock-storage-before-syncing = Entsperren Sie den lokalen Speicher vor der Synchronisierung
 
-notification-unlock-storage-before-disabling-sync = Unlock local storage before disabling device sync
+notification-unlock-storage-before-disabling-sync = Entsperren Sie den lokalen Speicher, bevor Sie die Gerätesynchronisierung deaktivieren
 
-notification-sign-in-proton-before-unlocking-keys = Sign in to Proton before unlocking keys
+notification-sign-in-proton-before-unlocking-keys = Melden Sie sich bei Proton an, bevor Sie Schlüssel entsperren
 
-notification-enter-proton-password-unlock-keys = Enter your Proton password to unlock keys
+notification-enter-proton-password-unlock-keys = Gib dein Proton-Passwort ein, um die Schlüssel zu entsperren
 
-notification-unlocking-proton-keys = Unlocking Proton account keys…
+notification-unlocking-proton-keys = Proton-Kontoschlüssel entsperren…
 
-notification-proton-keys-unlocked = Proton account keys unlocked; starting sync…
+notification-proton-keys-unlocked = Proton Kontoschlüssel entsperrt; Synchronisierung wird gestartet...
 
-notification-sync-disabled = Sync disabled
+notification-sync-disabled = Synchronisierung deaktiviert
 
-notification-final-sync-did-not-complete = final sync did not complete
+notification-final-sync-did-not-complete = Die endgültige Synchronisierung wurde nicht abgeschlossen
 
-notification-remote-session-revoke-did-not-complete = remote session revoke did not complete
+notification-remote-session-revoke-did-not-complete = Der Widerruf der Remote-Sitzung wurde nicht abgeschlossen
 
-notification-disable-sync-failed = Failed to disable sync: {$message}
+notification-disable-sync-failed = Die Synchronisierung konnte nicht deaktiviert werden: {$message}
 
-notification-enter-proton-username = Enter your Proton username or email
+notification-enter-proton-username = Gib deinen Proton-Benutzernamen oder deine E-Mail-Adresse ein
 
-notification-signing-in-proton = Signing in to Proton…
+notification-signing-in-proton = Anmelden bei Proton…
 
-notification-proton-session-stored = Proton session stored; starting sync…
+notification-proton-session-stored = Proton Sitzung gespeichert; Synchronisierung wird gestartet...
 
-notification-enter-proton-2fa-full = Enter the Proton two-factor authentication code.
+notification-enter-proton-2fa-full = Gib den Proton-Zwei-Faktor-Authentifizierungscode ein.
 
-notification-proton-signin-failed = Proton sign-in failed: {$message}
+notification-proton-signin-failed = Proton Anmeldung fehlgeschlagen: {$message}
 
-notification-start-proton-signin-first = Start Proton sign-in first
+notification-start-proton-signin-first = Beginnen Sie zunächst mit der Proton-Anmeldung
 
-notification-verifying-proton-2fa = Verifying Proton 2FA…
+notification-verifying-proton-2fa = Überprüfen von Proton 2FA…
 
-notification-proton-2fa-accepted = Proton 2FA accepted; starting sync…
+notification-proton-2fa-accepted = Proton 2FA akzeptiert; Synchronisierung wird gestartet...
 
-notification-proton-2fa-failed = Proton 2FA failed: {$message}
+notification-proton-2fa-failed = Proton 2FA fehlgeschlagen: {$message}
 
-notification-proton-signin-cancelled = Proton sign-in cancelled
+notification-proton-signin-cancelled = Proton Anmeldung abgebrochen
 
-notification-device-sync-busy = Device sync is currently busy
+notification-device-sync-busy = Die Gerätesynchronisierung ist derzeit beschäftigt
 
-notification-code-copied = Code copied to clipboard
+notification-code-copied = Code in die Zwischenablage kopiert
 
-notification-sync-key-unlock-required = Enter your Proton password to unlock account keys for sync.
+notification-sync-key-unlock-required = Gib dein Proton-Passwort ein, um Kontoschlüssel für die Synchronisierung zu entsperren.
 
-notification-proton-sync-failed = Proton sync failed: {$message}
+notification-proton-sync-failed = Proton Synchronisierung fehlgeschlagen: {$message}
 
-notification-app-lock-disabled = App lock disabled; storage now uses Secret Service.
+notification-app-lock-disabled = App-Sperre deaktiviert; Der Speicher verwendet jetzt Secret Service.
 
-notification-storage-key-secured = Storage key moved to Secret Service.
+notification-storage-key-secured = Speicherschlüssel wurde nach Secret Service verschoben.
 
-notification-storage-key-secure-failed = Could not secure storage key: {$error}
+notification-storage-key-secure-failed = Speicherschlüssel konnte nicht gesichert werden: {$error}
 
-import-camera-google-only = Camera import is available for Google Authenticator QR codes.
+import-camera-google-only = Kameraimport ist für Google-Authenticator-QR-Codes verfügbar.
 
-import-camera-point-google = Point the camera at the Google Authenticator QR code.
+import-camera-point-google = Richten Sie die Kamera auf den Code Google Authenticator QR.
 
-export-enter-password-or-without = Enter an export password or choose export without password
+export-enter-password-or-without = Gib ein Exportpasswort ein oder exportiere ohne Passwort
 
-export-password-confirmation-mismatch = Export password confirmation does not match
+export-password-confirmation-mismatch = Die Bestätigung des Exportpassworts stimmt nicht überein
 
-export-dialog-closed = Export dialog channel closed
+export-dialog-closed = Export-Dialogkanal geschlossen
 
-export-success = Exported entries to {$file}
+export-success = Exportierte Einträge nach {$file}
 
-export-write-failed = Failed to write export file: {$error}
+export-write-failed = Exportdatei konnte nicht geschrieben werden: {$error}
 
-backup-use-folder = Use folder
+backup-use-folder = Ordner verwenden
 
-backup-dialog-closed = Backup directory dialog channel closed
+backup-dialog-closed = Dialogkanal „Sicherungsverzeichnis“ geschlossen
 
-backup-choose-folder-first = Choose a backup directory first
+backup-choose-folder-first = Wählen Sie zunächst ein Backup-Verzeichnis
 
-backup-enter-password = Enter a backup password before enabling automatic backups
+backup-enter-password = Gib ein Backup-Passwort ein, bevor du automatische Backups aktivierst
 
-backup-password-mismatch = Backup password confirmation does not match
+backup-password-mismatch = Die Bestätigung des Backup-Passworts stimmt nicht überein
 
-backup-configured = Automatic encrypted backup configured
+backup-configured = Automatische verschlüsselte Sicherung konfiguriert
 
-backup-disabled-notification = Automatic encrypted backup disabled
+backup-disabled-notification = Automatische verschlüsselte Sicherung deaktiviert
 
-backup-written = Encrypted backup written to {$file}. Pruned {$count} old backups.
+backup-written = Verschlüsseltes Backup, geschrieben in {$file}. {$count} alte Backups bereinigt.
 
-backup-not-configured-notification = Automatic encrypted backup is not configured
+backup-not-configured-notification = Automatische verschlüsselte Sicherung ist nicht konfiguriert
 
-notification-enter-proton-password = Enter your Proton password
+notification-enter-proton-password = Gib dein Proton-Passwort ein
 
-notification-enter-proton-2fa = Enter the Proton 2FA code
+notification-enter-proton-2fa = Gib den Proton-2FA-Code ein
 
-action-clear-search = Clear search
+action-clear-search = Suche löschen
 
-action-edit = Edit
+action-edit = Bearbeiten
 
-action-move-up = Move up
+action-move-up = Bewegen Sie sich nach oben
 
-action-move-down = Move down
+action-move-down = Bewegen Sie sich nach unten
 
-action-delete = Delete
+action-delete = Löschen
 
-import-action-label = Import
+import-action-label = Importieren
 
-import-dialog-closed = Import dialog channel closed
+import-dialog-closed = Dialogkanal importieren geschlossen
 
-import-password-required-feedback = Enter the file password to continue.
+import-password-required-feedback = Gib das Dateipasswort ein, um fortzufahren.
 
-import-choose-file-again = Choose an import file again.
+import-choose-file-again = Wählen Sie erneut eine Importdatei.
 
-import-wrong-password-feedback = Failed to import due to wrong password. Please try again.
+import-wrong-password-feedback = Der Import ist aufgrund eines falschen Passworts fehlgeschlagen. Bitte versuchen Sie es erneut.
 
-import-unsupported-source-file = {$source} does not provide a supported import file.
+import-unsupported-source-file = {$source} stellt keine unterstützte Importdatei bereit.
 
-import-file-picker-failed = Could not open file picker: {$error}
+import-file-picker-failed = Dateiauswahl konnte nicht geöffnet werden: {$error}
 
 import-extension-unsupported = {$file}: Import aus {$source} wird nicht unterstützt.
 import-extension-expected = {$file}: {$source} erwartet {$extensions}.

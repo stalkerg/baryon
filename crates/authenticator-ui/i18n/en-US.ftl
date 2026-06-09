@@ -1,11 +1,11 @@
 language-system = System
 language-english = English
-language-russian = Russian
-language-japanese = Japanese
-language-chinese-simplified = Chinese (Simplified)
-language-chinese-traditional = Chinese (Traditional)
-language-spanish = Spanish
-language-german = German
+language-russian = Русский
+language-japanese = 日本語
+language-chinese-simplified = 简体中文
+language-chinese-traditional = 繁體中文
+language-spanish = Español
+language-german = Deutsch
 language-change-applied = Language updated.
 
 search-placeholder = Search issuer or account

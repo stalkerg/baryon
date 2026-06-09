@@ -1,11 +1,11 @@
 language-system = 系統
-language-english = 英語
-language-russian = 俄語
-language-japanese = 日語
-language-chinese-simplified = 簡體中文
+language-english = English
+language-russian = Русский
+language-japanese = 日本語
+language-chinese-simplified = 简体中文
 language-chinese-traditional = 繁體中文
-language-spanish = 西班牙語
-language-german = 德語
+language-spanish = Español
+language-german = Deutsch
 language-change-applied = 語言已更新。
 
 search-placeholder = 搜尋發行方或帳戶
@@ -120,7 +120,7 @@ settings-reset-local-data-detail = 从此设备删除本地条目、金鑰、設
 settings-how-to-use = 使用方式
 settings-how-to-use-detail = 開啟 Baryon 项目頁面和文件。
 settings-report-issue = 回報問題
-settings-report-issue-detail = 開啟 Baryon Radicle issue tracker。
+settings-report-issue-detail = 開啟 Baryon Radicle 問題追蹤器。
 settings-view-logs = 檢視日誌
 settings-view-logs-detail = 開啟包含 baryon.log 的本機日誌資料夾。
 settings-storage-key-local-title = 存储金鑰儲存在本地
@@ -128,338 +128,338 @@ settings-storage-key-local-detail = 本機資料已加密，但使用 Secret Ser
 about-version = 版本 {$version}
 about-note = 用于 Proton Authenticator 同步的非官方原生客戶端。
 
-status-not-signed-in = Not signed in
-status-working = Working
-status-auth-error = Auth error
+status-not-signed-in = 未登入
+status-working = 正在處理
+status-auth-error = 驗證錯誤
 sync-modal-title = 裝置同步
-sync-modal-unlock-title = Unlock Proton keys
-sync-device-title = Device sync
-sync-intro-detail-1 = Sync codes between devices with Proton's end-to-end encrypted Authenticator sync.
-sync-intro-detail-2 = Baryon uses native SRP login. Proton passwords are used only for login/key unlock and are not stored.
-sync-sign-in-help = Sign in with your Proton account to enable native sync.
-sync-session-error-help = Sign in again after resolving the Proton session error.
-sync-two-factor-required = {$account} requires a Proton two-factor code.
-sync-two-factor-code = Two-factor code
-sync-verify-2fa = Verify 2FA
-sync-signed-in = Signed in as {$account}. Session credentials are stored in Secret Service.
-sync-running = Sync is running…
-sync-disable = Disable sync
-sync-now = Sync now
-sync-key-unlock-help = Enter your Proton password to unlock account keys for sync. It is kept only in memory for this session.
-sync-key-password = Proton password / mailbox password
-sync-unlock-keys = Unlock keys
-sync-create-account = Create account
-sync-sign-in = Sign in
-username-or-email-label = Username or email
+sync-modal-unlock-title = 解鎖 Proton 鍵
+sync-device-title = 設備同步
+sync-intro-detail-1 = 使用 Proton 的端對端加密驗證器同步在裝置之間同步代碼。
+sync-intro-detail-2 = Baryon 使用本機 SRP 登入。 Proton 密碼僅用於登入/密鑰解鎖，不會儲存。
+sync-sign-in-help = 使用您的 Proton 帳戶登入以啟用本機同步。
+sync-session-error-help = 解決 Proton 會話錯誤後重新登入。
+sync-two-factor-required = {$account} 需要 Proton 二因素代碼。
+sync-two-factor-code = 二元程式碼
+sync-verify-2fa = 驗證 2FA
+sync-signed-in = 以 {$account} 登入。會話憑證儲存在 Secret Service 中。
+sync-running = 同步正在運行...
+sync-disable = 停用同步
+sync-now = 立即同步
+sync-key-unlock-help = 輸入 Proton 密碼以解鎖用於同步的帳戶密鑰。它只會在本次工作階段期間保存在記憶體中。
+sync-key-password = Proton 密碼/信箱密碼
+sync-unlock-keys = 解鎖鑰匙
+sync-create-account = 建立帳戶
+sync-sign-in = 登入
+username-or-email-label = 使用者名稱或電子郵件
 modal-app-lock-title = 應用程式鎖定
 modal-backups-title = 自動備份
 modal-export-title = 匯出密碼
-app-lock-help = Set a password that unlocks local encrypted storage on this device.
-app-lock-set-password = Set password lock
+app-lock-help = 設定用於解鎖該裝置上的本地加密儲存的密碼。
+app-lock-set-password = 設定密碼鎖
 import-codes-title = 匯入代碼
-import-codes-from = Import codes from {$source}
-import-no-export-title = No export available
-import-protected-file-title = Protected file
-import-unsupported = Not supported
-import-google-help = Scan a Google Authenticator QR code with the camera, or import a QR image.
-import-scanning-camera = Scanning camera…
-import-scan-qr-camera = Scan QR with camera
-import-cancel-scan = Cancel scan
-import-qr-image = Import QR image
-import-camera-waiting = Waiting for camera frame…
-import-password-message = Your {$source} import file is protected by a password. Enter it to continue.
-import-google-instruction-1 = Go to Settings > Transfer accounts > Export accounts.
-import-google-instruction-2 = This creates one or more QR codes that can be imported here.
-import-twofas-instruction-1 = Go to Settings > 2FAS Backup > Export.
-import-twofas-instruction-2 = This creates a 2FAS file that can be imported here.
-import-aegis-instruction-1 = Go to Settings > Import & Export > Export.
-import-aegis-instruction-2 = This creates a JSON or TXT file that can be imported here.
-import-bitwarden-instruction-1 = Go to Settings > Export.
-import-bitwarden-instruction-2 = This creates a JSON or CSV file that can be imported here.
-import-ente-instruction-1 = Go to Settings > Data > Export codes.
-import-ente-instruction-2 = Choose Plain text. This creates a TXT file that can be imported here.
-import-lastpass-instruction-1 = Go to Settings > Transfer accounts > Export accounts to file.
-import-lastpass-instruction-2 = This creates a JSON file that can be imported here.
-import-proton-authenticator-instruction-1 = Go to Settings > Export.
-import-proton-authenticator-instruction-2 = This creates a JSON file that can be imported here.
-import-proton-pass-instruction-1 = Go to Settings > Export.
-import-proton-pass-instruction-2 = Choose ZIP. This creates a ZIP file that can be imported here.
-import-authy-instruction-1 = Authy does not currently provide a supported bulk export.
-import-authy-instruction-2 = Import your codes manually for now.
-import-microsoft-instruction-1 = Microsoft Authenticator does not currently provide a supported bulk export.
-import-microsoft-instruction-2 = Import your codes manually for now.
-import-hint-twofas = Expected file: .2fas.
-import-hint-aegis = Expected file: .json or .txt.
-import-hint-bitwarden = Expected file: .json or .csv.
-import-hint-ente = Expected file: .txt.
-import-hint-google = Use the camera or select PNG/JPEG QR images.
-import-hint-lastpass = Expected file: .json.
-import-hint-proton-authenticator = Expected file: .json.
-import-hint-proton-pass = Expected file: .zip.
-import-hint-unsupported = No supported export format.
-export-password-help = This password protects only this export file. It is separate from your Proton password and app unlock password.
-export-password-label = Export password
-confirm-password-label = Confirm password
-export-use-password = Use this password
-export-without-password = Export without password
-backup-folder-label = Backup folder
-backup-folder-empty = No backup directory selected
-backup-choose-folder = Choose folder
-backup-update = Update backups
-backup-enable = Enable automatic backups
-backup-password-label = Backup password
-backup-confirm-password-label = Confirm backup password
-backup-run-now = Back up now
-backup-disable = Disable backups
+import-codes-from = 從 {$source} 匯入程式碼
+import-no-export-title = 沒有可用的導出
+import-protected-file-title = 受保護的文件
+import-unsupported = 不支援
+import-google-help = 使用相機掃描 Google Authenticator QR 代碼，或匯入 QR 影像。
+import-scanning-camera = 掃描相機...
+import-scan-qr-camera = 用相機掃描QR
+import-cancel-scan = 取消掃描
+import-qr-image = 導入 QR 影像
+import-camera-waiting = 等待相機取景框...
+import-password-message = 您的 {$source} 匯入檔案受密碼保護。請輸入密碼以繼續。
+import-google-instruction-1 = 前往「設定」>「轉移帳戶」>「匯出帳戶」。
+import-google-instruction-2 = 這將建立一個或多個可在此處匯入的 QR 代碼。
+import-twofas-instruction-1 = 前往設定 > 2FAS 備份 > 匯出。
+import-twofas-instruction-2 = 這將建立一個可以在此處匯入的 2FAS 檔案。
+import-aegis-instruction-1 = 前往設定 > 匯入和匯出 > 匯出。
+import-aegis-instruction-2 = 這將建立一個可以在此處匯入的 JSON 或 TXT 檔案。
+import-bitwarden-instruction-1 = 前往設定 > 匯出。
+import-bitwarden-instruction-2 = 這將建立一個可以在此處匯入的 JSON 或 CSV 檔案。
+import-ente-instruction-1 = 前往設定 > 資料 > 匯出程式碼。
+import-ente-instruction-2 = 選擇純文字。這將建立一個可以在此處匯入的 TXT 檔案。
+import-lastpass-instruction-1 = 前往設定 > 轉移帳戶 > 將帳戶匯出到文件。
+import-lastpass-instruction-2 = 這將建立一個可以在此處匯入的 JSON 檔案。
+import-proton-authenticator-instruction-1 = 前往設定 > 匯出。
+import-proton-authenticator-instruction-2 = 這將建立一個可以在此處匯入的 JSON 檔案。
+import-proton-pass-instruction-1 = 前往設定 > 匯出。
+import-proton-pass-instruction-2 = 選擇ZIP。這將建立一個可以在此處匯入的 ZIP 檔案。
+import-authy-instruction-1 = Authy 目前不提供支援的批量匯出。
+import-authy-instruction-2 = 現在手動匯入您的程式碼。
+import-microsoft-instruction-1 = Microsoft Authenticator 目前不提供支援的批量匯出。
+import-microsoft-instruction-2 = 現在手動匯入您的程式碼。
+import-hint-twofas = 預期文件：.2fas。
+import-hint-aegis = 預期文件：.json 或.txt。
+import-hint-bitwarden = 預期文件：.json 或.csv。
+import-hint-ente = 預期文件：.txt。
+import-hint-google = 使用相機或選擇 PNG/JPEG QR 影像。
+import-hint-lastpass = 預期文件：.json。
+import-hint-proton-authenticator = 預期文件：.json。
+import-hint-proton-pass = 預期文件：.zip。
+import-hint-unsupported = 不支援導出格式。
+export-password-help = 此密碼僅保護此匯出檔案。它與您的 Proton 密碼和應用程式解鎖密碼分開。
+export-password-label = 匯出密碼
+confirm-password-label = 確認密碼
+export-use-password = 使用此密碼
+export-without-password = 無密碼導出
+backup-folder-label = 備份資料夾
+backup-folder-empty = 未選擇備份目錄
+backup-choose-folder = 選擇資料夾
+backup-update = 更新備份
+backup-enable = 啟用自動備份
+backup-password-label = 備份密碼
+backup-confirm-password-label = 確認備份密碼
+backup-run-now = 立即備份
+backup-disable = 停用備份
 add-edit-title = 編輯代碼
 add-new-title = 新代碼
-add-tab-enter-key = Enter key
+add-tab-enter-key = 輸入密鑰
 add-tab-qr-uri = QR / URI
-add-review-imported = Authenticator data imported. Review the details before saving.
-add-title-label = Title
-add-secret-label = Secret
-add-issuer-label = Issuer
-add-note-label = Note
-add-advanced = Advanced options +
-add-digits = Digits
-add-time-interval = Time interval
-add-algorithm = Algorithm
-add-type = Type
-add-scan-help = Scan a QR code, choose a QR image, or paste an authenticator URI.
-add-start-camera = Start camera
-add-choose-qr-image = Choose QR image
-add-authenticator-uri-label = Authenticator URI
-add-use-uri = Use URI
-add-scan-again = Scan again
-add-save-code = Save code
-delete-title = Delete "{$name}"
-delete-warning = Once deleted, this code cannot be recovered from local storage.
+add-review-imported = 驗證器資料已導入。儲存前查看詳細資訊。
+add-title-label = 標題
+add-secret-label = 秘密
+add-issuer-label = 發行人
+add-note-label = 筆記
+add-advanced = 進階選項 +
+add-digits = 數位
+add-time-interval = 時間間隔
+add-algorithm = 演算法
+add-type = 類型
+add-scan-help = 掃描 QR 代碼，選擇 QR 影像，或貼上身分驗證器 URI。
+add-start-camera = 啟動相機
+add-choose-qr-image = 選擇QR圖像
+add-authenticator-uri-label = 驗證器 URI
+add-use-uri = 使用 URI
+add-scan-again = 再次掃描
+add-save-code = 儲存程式碼
+delete-title = 刪除“{$name}”
+delete-warning = 一旦刪除，該程式碼將無法從本地儲存中恢復。
 reset-title = 重設本機資料
-reset-warning = This permanently removes local authenticator entries, storage keys, settings, and backup state from this device.
-reset-danger-warning = Only continue if you have an external backup or accept losing the local data.
-fallback-title = Secret Service keyring is unavailable
-fallback-message = Fallback mode still encrypts local data, but the storage key is kept locally. Use it only if you accept that weaker key storage model.
-fallback-accept = I accept fallback key storage
+reset-warning = 這將從該裝置中永久刪除本機身份驗證器條目、儲存金鑰、設定和備份狀態。
+reset-danger-warning = 僅當您有外部備份或接受遺失本機資料時才繼續。
+fallback-title = Secret Service 密鑰環不可用
+fallback-message = 回退模式仍然加密本地數據，但儲存密鑰保留在本地。僅當您接受較弱的密鑰儲存模型時才使用它。
+fallback-accept = 我接受後備密鑰存儲
 fatal-title = Baryon 無法繼續
-fatal-help = Open logs for details, then restart Baryon after fixing the underlying problem.
+fatal-help = 打開日誌以了解詳細信息，然後在修復根本問題後重新啟動 Baryon。
 
-notification-proton-session-restore-failed = Proton session could not be restored. Sign in again to enable sync.
+notification-proton-session-restore-failed = Proton 會話無法恢復。再次登入以啟用同步。
 
-notification-failed-save-setting = Failed to save setting: {$error}
+notification-failed-save-setting = 無法儲存設定：{$error}
 
-notification-backup-updated = {$message}; encrypted backup updated.
+notification-backup-updated = {$message}；已更新加密備份。
 
-notification-backup-updated-pruned = {$message}; encrypted backup updated and pruned {$count} old backups.
+notification-backup-updated-pruned = {$message}；已更新加密備份並刪除 {$count} 個舊備份。
 
-notification-backup-failed = {$message}; automatic backup failed: {$error}
+notification-backup-failed = {$message}；自動備份失敗：{$error}
 
-notification-fallback-accepted = Fallback storage key accepted explicitly
+notification-fallback-accepted = 明確接受後備儲存密鑰
 
-notification-opened-project-page = Opened the Baryon project page
+notification-opened-project-page = 開啟Baryon專案頁面
 
-notification-opened-issue-tracker = Opened the Baryon Radicle issue tracker
+notification-opened-issue-tracker = 開啟 Baryon Radicle 問題追蹤器
 
-notification-opened-proton-signup = Opened Proton account signup
+notification-opened-proton-signup = 開立 Proton 帳號註冊
 
-notification-opened-log-folder = Opened log folder: {$path}
+notification-opened-log-folder = 開啟的日誌資料夾：{$path}
 
-notification-open-log-folder-failed = Could not open log folder: {$error}
+notification-open-log-folder-failed = 無法開啟日誌資料夾：{$error}
 
-notification-entry-not-found = Entry was not found
+notification-entry-not-found = 未找到條目
 
-notification-camera-scan-cancelled = Camera scan cancelled.
+notification-camera-scan-cancelled = 相機掃描已取消。
 
-notification-scanning-camera = Scanning camera for QR code…
+notification-scanning-camera = 掃描相機中的 QR 代碼...
 
-notification-authenticator-data-read = Authenticator data read.
+notification-authenticator-data-read = 讀取驗證器資料。
 
-notification-authenticator-data-review = Authenticator data read. Review the details, then save.
+notification-authenticator-data-review = 讀取驗證器資料。查看詳細信息，然後儲存。
 
-notification-could-not-use-authenticator-data = Could not use authenticator data: {$error}
+notification-could-not-use-authenticator-data = 無法使用驗證器資料：{$error}
 
-notification-choose-qr-image = Choose a PNG or JPEG QR image.
+notification-choose-qr-image = 選擇 PNG 或 JPEG QR 影像。
 
-notification-open-qr-image = Open QR image
+notification-open-qr-image = 開啟 QR 影像
 
-notification-file-picker-failed = Could not open file picker: {$error}
+notification-file-picker-failed = 無法開啟檔案選擇器：{$error}
 
-notification-qr-dialog-closed = QR image dialog channel closed
+notification-qr-dialog-closed = QR 影像對話頻道已關閉
 
-notification-qr-image-wrong-extension = {$file}: QR image expects .png, .jpg, or .jpeg.
+notification-qr-image-wrong-extension = {$file}：QR 影像需要.png、.jpg 或.jpeg。
 
-notification-read-file-failed = failed to read {$file}: {$error}
+notification-read-file-failed = 無法讀取 {$file}: {$error}
 
-notification-read-qr-image-failed = Could not read QR image: {$error}
+notification-read-qr-image-failed = 無法讀取 QR 影像：{$error}
 
-notification-paste-uri-first = Paste an authenticator URI first.
+notification-paste-uri-first = 首先貼上驗證器 URI。
 
-notification-scan-paste-uri = Scan a QR code or paste an authenticator URI.
+notification-scan-paste-uri = 掃描 QR 代碼或貼上驗證碼 URI。
 
-notification-requesting-camera-access = Requesting camera access…
+notification-requesting-camera-access = 請求相機存取權限...
 
-notification-camera-channel-closed = Camera scan channel closed
+notification-camera-channel-closed = 相機掃描頻道關閉
 
-notification-storage-not-ready = Storage is not ready
+notification-storage-not-ready = 儲存尚未準備好
 
-notification-unlock-or-initialize-storage-add = Unlock or initialize storage before adding items
+notification-unlock-or-initialize-storage-add = 新增項目之前解鎖或初始化存儲
 
-notification-saved-local-entry = Saved local entry
+notification-saved-local-entry = 儲存的本機條目
 
-notification-deleted-local-entry = Deleted local entry
+notification-deleted-local-entry = 已刪除本機條目
 
-notification-local-data-reset = Local app data reset
+notification-local-data-reset = 本地應用程式資料重置
 
-notification-proton-session-cleared = {$message}; Proton session cleared. Sign in again to sync.
+notification-proton-session-cleared = {$message}； Proton 會話已清除。再次登入以同步。
 
-notification-proton-session-clear-failed = {$message}; Proton session clear failed: {$error}
+notification-proton-session-clear-failed = {$message}； Proton 會話清除失敗：{$error}
 
-notification-clear-search-before-reorder = Clear search before reordering entries
+notification-clear-search-before-reorder = 在重新排序條目之前清除搜尋
 
-notification-entry-at-edge = Entry is already at that edge
+notification-entry-at-edge = 入口已經在那個邊緣
 
-notification-entries-reordered = Entries reordered
+notification-entries-reordered = 條目已重新排序
 
-notification-entries-reordered-local-proton = Entries reordered locally and in Proton.
+notification-entries-reordered-local-proton = 條目在本地和 Proton 中重新排序。
 
-notification-entries-reordered-local-queued = Entries reordered locally. Remote order is queued until unsynced entries are uploaded.
+notification-entries-reordered-local-queued = 條目在本地重新排序。遠端訂單將排隊，直到上傳未同步的條目。
 
-notification-entries-reordered-local-proton-queued = Entries reordered locally. Synced entries were reordered in Proton; remaining local order is queued for unsynced entries.
+notification-entries-reordered-local-proton-queued = 條目在本地重新排序。同步條目在 Proton 中重新排序；剩餘的本地訂單將排隊等待未同步的條目。
 
-notification-reorder-proton-failed = Entries reordered locally, but Proton order update failed: {$message}
+notification-reorder-proton-failed = 條目在本地重新排序，但 Proton 訂單更新失敗：{$message}
 
-notification-enter-app-lock-password = Enter the app-lock password
+notification-enter-app-lock-password = 輸入應用程式鎖定密碼
 
-notification-storage-unlocked = Storage unlocked
+notification-storage-unlocked = 儲存已解鎖
 
-notification-max-unlock-attempts-reset = Maximum unlock attempts reached; local app data was reset
+notification-max-unlock-attempts-reset = 達到最大解鎖嘗試次數；本地應用程式資料已重置
 
-notification-unlock-failed = Unlock failed: {$error}. Attempts: {$attempts}/{$max}
+notification-unlock-failed = 解鎖失敗：{$error}。嘗試：{$attempts}/{$max}
 
-notification-enter-lock-password = Enter a password before enabling app lock
+notification-enter-lock-password = 啟用應用程式鎖定前請先輸入密碼
 
-notification-password-confirmation-mismatch = Password confirmation does not match
+notification-password-confirmation-mismatch = 密碼確認不匹配
 
-notification-password-lock-updated = Password lock updated. Storage was re-encrypted with the password-derived key.
+notification-password-lock-updated = 密碼鎖已更新。使用密碼派生金鑰重新加密儲存。
 
-notification-proton-sync-started = Proton sync started
+notification-proton-sync-started = Proton 同步開始
 
-notification-proton-sync-already-running = Proton sync is already running
+notification-proton-sync-already-running = Proton 同步已在運作
 
-notification-sign-in-proton-before-syncing = Sign in to Proton before syncing
+notification-sign-in-proton-before-syncing = 同步前登入 Proton
 
-notification-unlock-storage-before-syncing = Unlock local storage before syncing
+notification-unlock-storage-before-syncing = 同步前解鎖本地存儲
 
-notification-unlock-storage-before-disabling-sync = Unlock local storage before disabling device sync
+notification-unlock-storage-before-disabling-sync = 在禁用設備同步之前解鎖本地存儲
 
-notification-sign-in-proton-before-unlocking-keys = Sign in to Proton before unlocking keys
+notification-sign-in-proton-before-unlocking-keys = 解鎖密鑰前登入 Proton
 
-notification-enter-proton-password-unlock-keys = Enter your Proton password to unlock keys
+notification-enter-proton-password-unlock-keys = 輸入 Proton 密碼以解鎖密鑰
 
-notification-unlocking-proton-keys = Unlocking Proton account keys…
+notification-unlocking-proton-keys = 解鎖 Proton 帳戶密鑰...
 
-notification-proton-keys-unlocked = Proton account keys unlocked; starting sync…
+notification-proton-keys-unlocked = Proton 帳戶密鑰已解鎖；開始同步...
 
-notification-sync-disabled = Sync disabled
+notification-sync-disabled = 同步已停用
 
-notification-final-sync-did-not-complete = final sync did not complete
+notification-final-sync-did-not-complete = 最終同步未完成
 
-notification-remote-session-revoke-did-not-complete = remote session revoke did not complete
+notification-remote-session-revoke-did-not-complete = 遠端會話撤銷未完成
 
-notification-disable-sync-failed = Failed to disable sync: {$message}
+notification-disable-sync-failed = 無法停用同步：{$message}
 
-notification-enter-proton-username = Enter your Proton username or email
+notification-enter-proton-username = 輸入 Proton 使用者名稱或電子郵件
 
-notification-signing-in-proton = Signing in to Proton…
+notification-signing-in-proton = 正在登入 Proton...
 
-notification-proton-session-stored = Proton session stored; starting sync…
+notification-proton-session-stored = Proton 會話已儲存；開始同步...
 
-notification-enter-proton-2fa-full = Enter the Proton two-factor authentication code.
+notification-enter-proton-2fa-full = 輸入 Proton 雙重驗證代碼。
 
-notification-proton-signin-failed = Proton sign-in failed: {$message}
+notification-proton-signin-failed = Proton 登入失敗：{$message}
 
-notification-start-proton-signin-first = Start Proton sign-in first
+notification-start-proton-signin-first = 首先開始 Proton 登入
 
-notification-verifying-proton-2fa = Verifying Proton 2FA…
+notification-verifying-proton-2fa = 正在驗證 Proton 2FA...
 
-notification-proton-2fa-accepted = Proton 2FA accepted; starting sync…
+notification-proton-2fa-accepted = Proton 2FA 接受；開始同步...
 
-notification-proton-2fa-failed = Proton 2FA failed: {$message}
+notification-proton-2fa-failed = Proton 2FA 失敗：{$message}
 
-notification-proton-signin-cancelled = Proton sign-in cancelled
+notification-proton-signin-cancelled = Proton 登入已取消
 
-notification-device-sync-busy = Device sync is currently busy
+notification-device-sync-busy = 設備同步目前正忙
 
-notification-code-copied = Code copied to clipboard
+notification-code-copied = 代碼已複製到剪貼簿
 
-notification-sync-key-unlock-required = Enter your Proton password to unlock account keys for sync.
+notification-sync-key-unlock-required = 輸入 Proton 密碼以解鎖用於同步的帳戶密鑰。
 
-notification-proton-sync-failed = Proton sync failed: {$message}
+notification-proton-sync-failed = Proton 同步失敗：{$message}
 
-notification-app-lock-disabled = App lock disabled; storage now uses Secret Service.
+notification-app-lock-disabled = 應用程式鎖定已停用；儲存現在使用 Secret Service。
 
-notification-storage-key-secured = Storage key moved to Secret Service.
+notification-storage-key-secured = 儲存密鑰已移至 Secret Service。
 
-notification-storage-key-secure-failed = Could not secure storage key: {$error}
+notification-storage-key-secure-failed = 無法保護儲存密鑰：{$error}
 
-import-camera-google-only = Camera import is available for Google Authenticator QR codes.
+import-camera-google-only = 相機導入適用於 Google Authenticator QR 代碼。
 
-import-camera-point-google = Point the camera at the Google Authenticator QR code.
+import-camera-point-google = 將相機對準 Google Authenticator QR 代碼。
 
-export-enter-password-or-without = Enter an export password or choose export without password
+export-enter-password-or-without = 輸入匯出密碼，或選擇無密碼匯出
 
-export-password-confirmation-mismatch = Export password confirmation does not match
+export-password-confirmation-mismatch = 匯出密碼確認不匹配
 
-export-dialog-closed = Export dialog channel closed
+export-dialog-closed = 匯出對話頻道已關閉
 
-export-success = Exported entries to {$file}
+export-success = 將條目匯出到 {$file}
 
-export-write-failed = Failed to write export file: {$error}
+export-write-failed = 無法寫入匯出檔案：{$error}
 
-backup-use-folder = Use folder
+backup-use-folder = 使用資料夾
 
-backup-dialog-closed = Backup directory dialog channel closed
+backup-dialog-closed = 備份目錄對話方塊頻道已關閉
 
-backup-choose-folder-first = Choose a backup directory first
+backup-choose-folder-first = 首先選擇備份目錄
 
-backup-enter-password = Enter a backup password before enabling automatic backups
+backup-enter-password = 啟用自動備份前請先輸入備份密碼
 
-backup-password-mismatch = Backup password confirmation does not match
+backup-password-mismatch = 備份密碼確認不匹配
 
-backup-configured = Automatic encrypted backup configured
+backup-configured = 配置自動加密備份
 
-backup-disabled-notification = Automatic encrypted backup disabled
+backup-disabled-notification = 自動加密備份已停用
 
-backup-written = Encrypted backup written to {$file}. Pruned {$count} old backups.
+backup-written = 加密備份寫入 {$file}。修剪了 {$count} 舊備份。
 
-backup-not-configured-notification = Automatic encrypted backup is not configured
+backup-not-configured-notification = 未配置自動加密備份
 
-notification-enter-proton-password = Enter your Proton password
+notification-enter-proton-password = 輸入 Proton 密碼
 
-notification-enter-proton-2fa = Enter the Proton 2FA code
+notification-enter-proton-2fa = 輸入 Proton 2FA 代碼
 
-action-clear-search = Clear search
+action-clear-search = 清除搜尋
 
-action-edit = Edit
+action-edit = 編輯
 
-action-move-up = Move up
+action-move-up = 向上移動
 
-action-move-down = Move down
+action-move-down = 下移
 
-action-delete = Delete
+action-delete = 刪除
 
-import-action-label = Import
+import-action-label = 進口
 
-import-dialog-closed = Import dialog channel closed
+import-dialog-closed = 導入對話頻道已關閉
 
-import-password-required-feedback = Enter the file password to continue.
+import-password-required-feedback = 輸入檔案密碼以繼續。
 
-import-choose-file-again = Choose an import file again.
+import-choose-file-again = 再次選擇導入檔案。
 
-import-wrong-password-feedback = Failed to import due to wrong password. Please try again.
+import-wrong-password-feedback = 由於密碼錯誤，導入失敗。請再試一次。
 
-import-unsupported-source-file = {$source} does not provide a supported import file.
+import-unsupported-source-file = {$source} 不提供支援的匯入檔案。
 
-import-file-picker-failed = Could not open file picker: {$error}
+import-file-picker-failed = 無法開啟檔案選擇器：{$error}
 
 import-extension-unsupported = {$file}: 不支援從 {$source} 匯入。
 import-extension-expected = {$file}: {$source} 匯入需要 {$extensions}。
