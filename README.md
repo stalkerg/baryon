@@ -36,8 +36,10 @@ protocol.
 ## Screenshots
 
 <div align="center">
-  <img src="docs/screenshots/screen1.png" alt="Baryon empty vault in light theme" width="48%" />
-  <img src="docs/screenshots/screen2.png" alt="Baryon token grid in dark theme" width="48%" />
+  <img src="docs/screenshots/vault-light.png" alt="Baryon token grid in light theme" width="48%" />
+  <img src="docs/screenshots/vault-dark.png" alt="Baryon token grid in dark theme" width="48%" />
+  <br />
+  <img src="docs/screenshots/add-code-qr-uri.png" alt="Baryon QR and URI add-code dialog" width="64%" />
 </div>
 
 ## Status
