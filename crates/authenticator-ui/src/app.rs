@@ -96,6 +96,39 @@ const SETTING_DIGIT_STYLE: &str = "digitStyle";
 const SETTING_LANGUAGE: &str = "language";
 const SETTING_HIDE_CODES: &str = "hideCodes";
 const SETTING_ANIMATE_CODES: &str = "animateCodes";
+const JAPANESE_UI_FONT_FAMILIES: &[&str] = &[
+    "Noto Sans CJK JP",
+    "Source Han Sans JP",
+    "IPAPGothic",
+    "IPAGothic",
+    "IPAMonaUIGothic",
+    "Droid Sans Fallback",
+    "M+1 Nerd Font Propo",
+    "M+1 Nerd Font",
+    "Noto Sans JP",
+    "M PLUS 1",
+    "M PLUS 1p",
+    "M+ 1p",
+];
+const CHINESE_SIMPLIFIED_UI_FONT_FAMILIES: &[&str] = &[
+    "Noto Sans CJK SC",
+    "Noto Sans SC",
+    "Source Han Sans SC",
+    "WenQuanYi Zen Hei",
+    "Microsoft YaHei",
+    "Droid Sans Fallback",
+    "M+1 Nerd Font Propo",
+    "M+1 Nerd Font",
+];
+const CHINESE_TRADITIONAL_UI_FONT_FAMILIES: &[&str] = &[
+    "Noto Sans CJK TC",
+    "Noto Sans TC",
+    "Source Han Sans TC",
+    "Microsoft JhengHei",
+    "Droid Sans Fallback",
+    "M+1 Nerd Font Propo",
+    "M+1 Nerd Font",
+];
 const TOTP_DIGIT_OPTIONS: [u8; 3] = [6, 7, 8];
 const TOTP_PERIOD_OPTIONS: [u16; 2] = [30, 60];
 const TOTP_ALGORITHM_OPTIONS: [OtpAlgorithm; 3] = [
@@ -1649,6 +1682,7 @@ struct RootView {
     theme_mode: ThemeMode,
     language: LanguagePreference,
     i18n: I18n,
+    available_font_names: Vec<String>,
     system_appearance: WindowAppearance,
     search_input: Entity<TextInput>,
     _search_subscription: Subscription,
@@ -1708,6 +1742,7 @@ impl RootView {
     ) -> Self {
         let ui_settings = load_ui_settings(&runtime, &service);
         let i18n = I18n::new(ui_settings.language);
+        let available_font_names = cx.text_system().all_font_names();
         let search_input = cx.new(|cx| TextInput::new(i18n.text("search-placeholder"), cx));
         let search_subscription = cx.observe(&search_input, |this, input, cx| {
             let query = input.read(cx).text();
@@ -1814,6 +1849,7 @@ impl RootView {
             theme_mode: ui_settings.theme_mode,
             language: ui_settings.language,
             i18n,
+            available_font_names,
             system_appearance,
             search_input,
             _search_subscription: search_subscription,
@@ -5450,6 +5486,8 @@ impl RootView {
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        let ui_font_family =
+            preferred_ui_font_family_for_language(self.language, &self.available_font_names);
         self.focus_password_prompt_if_needed(window, cx);
         let sync_modal = self.sync_modal_open.then(|| {
             sync_auth_modal(
@@ -5671,6 +5709,9 @@ impl Render for RootView {
             .relative()
             .id("root")
             .key_context("Root")
+            .when_some(ui_font_family, |this, font_family| {
+                this.font_family(font_family)
+            })
             .on_action(cx.listener(Self::shortcut_new_entry))
             .on_action(cx.listener(Self::shortcut_focus_search))
             .on_action(cx.listener(Self::shortcut_open_settings))
@@ -7023,6 +7064,25 @@ fn settings_row(
                 ),
         )
         .child(div().flex_shrink_0().child(control))
+}
+
+fn preferred_ui_font_family_for_language(
+    language: LanguagePreference,
+    available_font_names: &[String],
+) -> Option<SharedString> {
+    let candidates = match language.resolved() {
+        LanguagePreference::Japanese => JAPANESE_UI_FONT_FAMILIES,
+        LanguagePreference::ChineseSimplified => CHINESE_SIMPLIFIED_UI_FONT_FAMILIES,
+        LanguagePreference::ChineseTraditional => CHINESE_TRADITIONAL_UI_FONT_FAMILIES,
+        _ => return None,
+    };
+
+    candidates.iter().find_map(|candidate| {
+        available_font_names
+            .iter()
+            .any(|family| family == candidate)
+            .then(|| SharedString::from(*candidate))
+    })
 }
 
 fn theme_mode_label(mode: ThemeMode, i18n: &I18n) -> String {
@@ -9574,10 +9634,10 @@ mod tests {
         item_sync_indicator_enabled, last_backup_relative_label,
         looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
         ordered_ids_after_move, parse_keyring_fallback_service_names,
-        proton_key_unlock_failure_notification, proton_sync_intro_visible,
-        proton_sync_toggle_checked, proton_sync_toggle_loading, requires_proton_key_unlock,
-        selected_token_index, settings_row_has_separator, sync_summary_message, text_input_theme,
-        theme_is_light, token_drag_autoscroll_delta,
+        preferred_ui_font_family_for_language, proton_key_unlock_failure_notification,
+        proton_sync_intro_visible, proton_sync_toggle_checked, proton_sync_toggle_loading,
+        requires_proton_key_unlock, selected_token_index, settings_row_has_separator,
+        sync_summary_message, text_input_theme, theme_is_light, token_drag_autoscroll_delta,
     };
     use crate::i18n::{I18n, LanguagePreference};
     use crate::state::AuthenticatorItemViewModel;
@@ -10255,6 +10315,32 @@ mod tests {
         assert_eq!(bool_from_setting("true"), Some(true));
         assert_eq!(bool_from_setting("0"), Some(false));
         assert_eq!(bool_from_setting("maybe"), None);
+    }
+
+    #[test]
+    fn cjk_languages_prefer_available_cjk_ui_fonts() {
+        let fonts = vec![
+            "Noto Sans JP".to_string(),
+            "IPAPGothic".to_string(),
+            "M+1 Nerd Font Propo".to_string(),
+            "Droid Sans Fallback".to_string(),
+            "Noto Sans CJK SC".to_string(),
+        ];
+
+        assert_eq!(
+            preferred_ui_font_family_for_language(LanguagePreference::Japanese, &fonts)
+                .map(|family| family.to_string()),
+            Some("IPAPGothic".to_string())
+        );
+        assert_eq!(
+            preferred_ui_font_family_for_language(LanguagePreference::ChineseSimplified, &fonts)
+                .map(|family| family.to_string()),
+            Some("Noto Sans CJK SC".to_string())
+        );
+        assert!(
+            preferred_ui_font_family_for_language(LanguagePreference::English, &fonts).is_none()
+        );
+        assert!(preferred_ui_font_family_for_language(LanguagePreference::Japanese, &[]).is_none());
     }
 
     #[test]
