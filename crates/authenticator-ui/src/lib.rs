@@ -4,6 +4,7 @@ pub mod app;
 mod camera_import;
 pub mod components;
 mod gpui_http;
+mod i18n;
 pub mod state;
 pub mod theme;
 

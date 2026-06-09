@@ -5,6 +5,7 @@ use crate::camera_import::{
 };
 use crate::components::text_input::{TextInput, TextInputTheme, bind_keys as bind_text_input_keys};
 use crate::gpui_http::BaryonGpuiHttpClient;
+use crate::i18n::{I18n, LANGUAGE_CHOICES, LanguagePreference};
 use crate::state::{AppStatus, AuthenticatorAppState, AuthenticatorItemViewModel, unix_now};
 use crate::theme::{Theme, ThemeMode};
 use authenticator_app::{
@@ -18,11 +19,12 @@ use authenticator_sync::{
 };
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Application, AsyncApp, Bounds, ClipboardItem,
-    Context, Entity, Focusable, Hsla, Image, ImageFormat, IntoElement, KeyBinding, MouseButton,
-    ObjectFit, PathBuilder, PathPromptOptions, Rgba, ScrollHandle, SharedString, Subscription,
-    Timer, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, actions, canvas, div,
-    ease_out_quint, img, point, prelude::*, px, rgb, rgba, size,
+    AnchoredPositionMode, Animation, AnimationExt as _, AnyElement, App, Application, AsyncApp,
+    Bounds, ClipboardItem, Context, Edges, Entity, Focusable, Hsla, Image, ImageFormat,
+    IntoElement, KeyBinding, MouseButton, ObjectFit, PathBuilder, PathPromptOptions, Rgba,
+    ScrollHandle, SharedString, Subscription, Timer, WeakEntity, Window, WindowAppearance,
+    WindowBounds, WindowOptions, actions, anchored, canvas, deferred, div, ease_out_quint, img,
+    point, prelude::*, px, rgb, rgba, size,
 };
 use lucide_icons::{Icon as LucideIcon, LUCIDE_FONT_BYTES};
 use proton_authenticator::TOTPIssuerMapper;
@@ -91,6 +93,7 @@ const ISSUER_FALLBACK_GRADIENT_SLICES: usize = 9;
 const ISSUER_FALLBACK_WARM_BOTTOM_HEX: u32 = 0xf1c77a;
 const SETTING_THEME: &str = "theme";
 const SETTING_DIGIT_STYLE: &str = "digitStyle";
+const SETTING_LANGUAGE: &str = "language";
 const SETTING_HIDE_CODES: &str = "hideCodes";
 const SETTING_ANIMATE_CODES: &str = "animateCodes";
 const TOTP_DIGIT_OPTIONS: [u8; 3] = [6, 7, 8];
@@ -374,42 +377,52 @@ const IMPORT_SOURCE_ORDER: [ImportSource; 10] = [
     ImportSource::ProtonPass,
 ];
 
+#[cfg(test)]
 const GOOGLE_IMPORT_LINES: &[&str] = &[
     "Go to Settings > Transfer accounts > Export accounts.",
     "This creates one or more QR codes that can be imported here.",
 ];
+#[cfg(test)]
 const TWOFAS_IMPORT_LINES: &[&str] = &[
     "Go to Settings > 2FAS Backup > Export.",
     "This creates a 2FAS file that can be imported here.",
 ];
+#[cfg(test)]
 const AEGIS_IMPORT_LINES: &[&str] = &[
     "Go to Settings > Import & Export > Export.",
     "This creates a JSON or TXT file that can be imported here.",
 ];
+#[cfg(test)]
 const BITWARDEN_IMPORT_LINES: &[&str] = &[
     "Go to Settings > Export.",
     "This creates a JSON or CSV file that can be imported here.",
 ];
+#[cfg(test)]
 const ENTE_IMPORT_LINES: &[&str] = &[
     "Go to Settings > Data > Export codes.",
     "Choose Plain text. This creates a TXT file that can be imported here.",
 ];
+#[cfg(test)]
 const LASTPASS_IMPORT_LINES: &[&str] = &[
     "Go to Settings > Transfer accounts > Export accounts to file.",
     "This creates a JSON file that can be imported here.",
 ];
+#[cfg(test)]
 const PROTON_AUTHENTICATOR_IMPORT_LINES: &[&str] = &[
     "Go to Settings > Export.",
     "This creates a JSON file that can be imported here.",
 ];
+#[cfg(test)]
 const PROTON_PASS_IMPORT_LINES: &[&str] = &[
     "Go to Settings > Export.",
     "Choose ZIP. This creates a ZIP file that can be imported here.",
 ];
+#[cfg(test)]
 const AUTHY_IMPORT_LINES: &[&str] = &[
     "Authy does not currently provide a supported bulk export.",
     "Import your codes manually for now.",
 ];
+#[cfg(test)]
 const MICROSOFT_IMPORT_LINES: &[&str] = &[
     "Microsoft Authenticator does not currently provide a supported bulk export.",
     "Import your codes manually for now.",
@@ -463,6 +476,7 @@ fn import_source_can_retry_with_password(source: ImportSource) -> bool {
     )
 }
 
+#[cfg(test)]
 fn import_source_instruction(source: ImportSource) -> &'static [&'static str] {
     match source {
         ImportSource::TwoFas => TWOFAS_IMPORT_LINES,
@@ -478,6 +492,7 @@ fn import_source_instruction(source: ImportSource) -> &'static [&'static str] {
     }
 }
 
+#[cfg(test)]
 fn import_source_file_hint(source: ImportSource) -> &'static str {
     match source {
         ImportSource::TwoFas => "Expected file: .2fas.",
@@ -490,6 +505,66 @@ fn import_source_file_hint(source: ImportSource) -> &'static str {
         ImportSource::Microsoft => "No supported export format.",
         ImportSource::ProtonAuthenticator => "Expected file: .json.",
         ImportSource::ProtonPass => "Expected file: .zip.",
+    }
+}
+
+fn import_source_instruction_texts(source: ImportSource, i18n: &I18n) -> Vec<String> {
+    match source {
+        ImportSource::Google => vec![
+            i18n.text("import-google-instruction-1"),
+            i18n.text("import-google-instruction-2"),
+        ],
+        ImportSource::TwoFas => vec![
+            i18n.text("import-twofas-instruction-1"),
+            i18n.text("import-twofas-instruction-2"),
+        ],
+        ImportSource::Aegis => vec![
+            i18n.text("import-aegis-instruction-1"),
+            i18n.text("import-aegis-instruction-2"),
+        ],
+        ImportSource::Bitwarden => vec![
+            i18n.text("import-bitwarden-instruction-1"),
+            i18n.text("import-bitwarden-instruction-2"),
+        ],
+        ImportSource::Ente => vec![
+            i18n.text("import-ente-instruction-1"),
+            i18n.text("import-ente-instruction-2"),
+        ],
+        ImportSource::LastPass => vec![
+            i18n.text("import-lastpass-instruction-1"),
+            i18n.text("import-lastpass-instruction-2"),
+        ],
+        ImportSource::ProtonAuthenticator => vec![
+            i18n.text("import-proton-authenticator-instruction-1"),
+            i18n.text("import-proton-authenticator-instruction-2"),
+        ],
+        ImportSource::ProtonPass => vec![
+            i18n.text("import-proton-pass-instruction-1"),
+            i18n.text("import-proton-pass-instruction-2"),
+        ],
+        ImportSource::Authy => vec![
+            i18n.text("import-authy-instruction-1"),
+            i18n.text("import-authy-instruction-2"),
+        ],
+        ImportSource::Microsoft => vec![
+            i18n.text("import-microsoft-instruction-1"),
+            i18n.text("import-microsoft-instruction-2"),
+        ],
+    }
+}
+
+fn import_source_file_hint_text(source: ImportSource, i18n: &I18n) -> String {
+    match source {
+        ImportSource::TwoFas => i18n.text("import-hint-twofas"),
+        ImportSource::Aegis => i18n.text("import-hint-aegis"),
+        ImportSource::Authy => i18n.text("import-hint-unsupported"),
+        ImportSource::Bitwarden => i18n.text("import-hint-bitwarden"),
+        ImportSource::Ente => i18n.text("import-hint-ente"),
+        ImportSource::Google => i18n.text("import-hint-google"),
+        ImportSource::LastPass => i18n.text("import-hint-lastpass"),
+        ImportSource::Microsoft => i18n.text("import-hint-unsupported"),
+        ImportSource::ProtonAuthenticator => i18n.text("import-hint-proton-authenticator"),
+        ImportSource::ProtonPass => i18n.text("import-hint-proton-pass"),
     }
 }
 
@@ -512,7 +587,7 @@ fn import_source_extension_label(source: ImportSource) -> String {
         .iter()
         .map(|extension| format!(".{extension}"))
         .collect::<Vec<_>>()
-        .join(" or ")
+        .join(" / ")
 }
 
 fn import_source_has_valid_extension(source: ImportSource, path: &Path) -> bool {
@@ -523,25 +598,30 @@ fn import_source_has_valid_extension(source: ImportSource, path: &Path) -> bool 
             .is_some_and(|extension| allowed.contains(&extension))
 }
 
-fn import_source_extension_error(source: ImportSource, path: &Path) -> Option<String> {
+fn import_source_extension_error(source: ImportSource, path: &Path, i18n: &I18n) -> Option<String> {
     if import_source_has_valid_extension(source, path) {
         return None;
     }
 
     let expected = import_source_extension_label(source);
     if expected.is_empty() {
-        return Some(format!(
-            "{}: {} import is not supported.",
-            display_file_name(path),
-            import_source_label(source)
+        return Some(i18n.text_with_two_str(
+            "import-extension-unsupported",
+            "file",
+            &display_file_name(path),
+            "source",
+            import_source_label(source),
         ));
     }
 
-    Some(format!(
-        "{}: {} import expects {}.",
-        display_file_name(path),
+    Some(i18n.text_with_three_str(
+        "import-extension-expected",
+        "file",
+        &display_file_name(path),
+        "source",
         import_source_label(source),
-        expected
+        "extensions",
+        &expected,
     ))
 }
 
@@ -608,108 +688,140 @@ fn apply_import_summary_to_report(report: &mut ImportRunReport, summary: ImportS
     );
 }
 
-fn import_run_detail(report: &ImportRunReport) -> String {
-    let mut detail = format!(
-        "Imported {} entries from {} file(s). Skipped {}.",
-        report.imported, report.files, report.skipped
+fn import_run_detail(report: &ImportRunReport, i18n: &I18n) -> String {
+    let mut detail = i18n.text_with_three_str(
+        "import-run-detail",
+        "imported",
+        &report.imported.to_string(),
+        "files",
+        &report.files.to_string(),
+        "skipped",
+        &report.skipped.to_string(),
     );
     if !report.failed_files.is_empty() {
-        detail.push_str(&format!(" Failed files: {}.", report.failed_files.len()));
-        detail.push_str(" Details: ");
+        detail.push(' ');
+        detail.push_str(&i18n.text_with_str(
+            "import-run-failed-files",
+            "count",
+            &report.failed_files.len().to_string(),
+        ));
+        detail.push(' ');
         detail.push_str(
-            &report
-                .failed_files
-                .iter()
-                .take(3)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("; "),
+            &i18n.text_with_str(
+                "import-run-details",
+                "details",
+                &report
+                    .failed_files
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            ),
         );
     }
     if !report.skipped_examples.is_empty() {
-        detail.push_str(" Examples: ");
-        detail.push_str(&report.skipped_examples.join("; "));
+        detail.push(' ');
+        detail.push_str(&i18n.text_with_str(
+            "import-run-examples",
+            "examples",
+            &report.skipped_examples.join("; "),
+        ));
     }
     detail
 }
 
-fn import_result_notification(report: &ImportRunReport) -> String {
+fn import_result_notification(report: &ImportRunReport, i18n: &I18n) -> String {
     if report.imported == 0 {
-        return import_empty_notification(report);
+        return import_empty_notification(report, i18n);
     }
 
-    let mut message = import_success_label(report.imported);
+    let mut message = import_success_label(report.imported, i18n);
     if report.skipped > 0 {
-        message.push_str(&format!("; {} skipped", import_item_count(report.skipped)));
+        message.push_str("; ");
+        message.push_str(&i18n.text_with_str(
+            "import-notification-skipped",
+            "items",
+            &import_item_count(report.skipped, i18n),
+        ));
     }
     if !report.failed_files.is_empty() {
-        message.push_str(&format!(
-            "; {} failed",
-            import_file_count(report.failed_files.len())
+        message.push_str("; ");
+        message.push_str(&i18n.text_with_str(
+            "import-notification-failed",
+            "files",
+            &import_file_count(report.failed_files.len(), i18n),
         ));
     }
     message
 }
 
-fn import_success_label(count: usize) -> String {
-    format!("Imported {}", import_code_count(count))
+fn import_success_label(count: usize, i18n: &I18n) -> String {
+    i18n.text_with_str(
+        "import-notification-success",
+        "codes",
+        &import_code_count(count, i18n),
+    )
 }
 
-fn import_empty_notification(report: &ImportRunReport) -> String {
+fn import_empty_notification(report: &ImportRunReport, i18n: &I18n) -> String {
     if !report.failed_files.is_empty() {
         if report.failed_files.len() == 1 {
-            "Codes from the selected file could not be imported".to_string()
+            i18n.text("import-empty-selected-file-failed")
         } else {
-            format!(
-                "Codes from {} could not be imported",
-                import_file_count(report.failed_files.len())
+            i18n.text_with_str(
+                "import-empty-files-failed",
+                "files",
+                &import_file_count(report.failed_files.len(), i18n),
             )
         }
     } else if report.skipped > 0 {
-        format!(
-            "Nothing to import; {} skipped",
-            import_item_count(report.skipped)
+        i18n.text_with_str(
+            "import-empty-nothing-skipped",
+            "items",
+            &import_item_count(report.skipped, i18n),
         )
     } else {
-        "Nothing to import".to_string()
+        i18n.text("import-empty-nothing")
     }
 }
 
-fn import_code_count(count: usize) -> String {
-    pluralized_count(count, "code", "codes")
+fn import_code_count(count: usize, i18n: &I18n) -> String {
+    i18n.text_with_number("import-code-count", "count", count as i64)
 }
 
-fn import_item_count(count: usize) -> String {
-    pluralized_count(count, "item", "items")
+fn import_item_count(count: usize, i18n: &I18n) -> String {
+    i18n.text_with_number("import-item-count", "count", count as i64)
 }
 
-fn import_file_count(count: usize) -> String {
-    pluralized_count(count, "file", "files")
+fn import_file_count(count: usize, i18n: &I18n) -> String {
+    i18n.text_with_number("import-file-count", "count", count as i64)
 }
 
-fn pluralized_count(count: usize, singular: &str, plural: &str) -> String {
-    if count == 1 {
-        format!("1 {singular}")
-    } else {
-        format!("{count} {plural}")
-    }
-}
-
-fn import_failure_message(source: ImportSource, file_name: &str, error: &str) -> String {
+fn import_failure_message(
+    source: ImportSource,
+    file_name: &str,
+    error: &str,
+    i18n: &I18n,
+) -> String {
     if import_error_needs_password(error) && import_source_can_retry_with_password(source) {
-        format!(
-            "{} needs a password. Enter it and choose the file again.",
-            import_source_label(source)
+        i18n.text_with_str(
+            "import-failure-needs-password",
+            "source",
+            import_source_label(source),
         )
     } else if import_error_needs_password(error) {
-        format!(
-            "{file_name}: protected {} exports are not supported. Export an unprotected file and try again.",
-            import_source_label(source)
+        i18n.text_with_two_str(
+            "import-failure-protected-not-supported",
+            "file",
+            file_name,
+            "source",
+            import_source_label(source),
         )
     } else if import_error_bad_password(error) {
-        "Wrong password. Please try again.".to_string()
+        i18n.text("import-failure-wrong-password")
     } else {
-        format!("{file_name}: {error}")
+        i18n.text_with_two_str("import-failure-generic", "file", file_name, "error", error)
     }
 }
 
@@ -748,24 +860,37 @@ fn selected_token_index(
         .or_else(|| (!items.is_empty()).then_some(0))
 }
 
-fn sync_summary_message(summary: &SyncSummary) -> String {
-    let mut message = format!(
-        "Proton sync complete: {} remote entries fetched, {} local upserts, {} local deletes, {} remote creates, {} remote updates, {} remote deletes.",
-        summary.fetched_remote_entries,
-        summary.local_upserts,
-        summary.local_deletes,
-        summary.remote_creates,
-        summary.remote_updates,
-        summary.remote_deletes,
+fn sync_summary_message(summary: &SyncSummary, i18n: &I18n) -> String {
+    let mut message = i18n.text_with_three_str(
+        "sync-summary-primary",
+        "fetched",
+        &summary.fetched_remote_entries.to_string(),
+        "upserts",
+        &summary.local_upserts.to_string(),
+        "deletes",
+        &summary.local_deletes.to_string(),
     );
+    message.push(' ');
+    message.push_str(&i18n.text_with_three_str(
+        "sync-summary-remote",
+        "creates",
+        &summary.remote_creates.to_string(),
+        "updates",
+        &summary.remote_updates.to_string(),
+        "deletes",
+        &summary.remote_deletes.to_string(),
+    ));
     if summary.remote_reorders > 0 {
-        message.push_str(&format!(
-            " {} remote reorder requests replayed.",
-            summary.remote_reorders
+        message.push(' ');
+        message.push_str(&i18n.text_with_str(
+            "sync-summary-reorders",
+            "count",
+            &summary.remote_reorders.to_string(),
         ));
     }
     if summary.pending_order_retained {
-        message.push_str(" Local order is still queued for unsynced entries.");
+        message.push(' ');
+        message.push_str(&i18n.text("sync-summary-order-queued"));
     }
     message
 }
@@ -816,29 +941,79 @@ fn requires_proton_key_unlock(message: &str) -> bool {
         || message.contains("no passphrase found")
 }
 
-fn proton_key_unlock_failure_notification(message: &str) -> String {
+fn proton_key_unlock_failure_notification(message: &str, i18n: &I18n) -> String {
     let lower = message.to_ascii_lowercase();
     if lower.contains("none could be unlocked")
         || lower.contains("unable to unlock")
         || lower.contains("passphrase")
         || lower.contains("no unlocked user keys")
     {
-        "Proton key unlock failed. Check the Proton mailbox password / second password and try again."
-            .to_string()
+        i18n.text("proton-key-unlock-failed-password")
     } else if lower.contains("incorrect login credentials") || lower.contains("\"code\":8002") {
-        "Proton password was not accepted. Try again.".to_string()
+        i18n.text("proton-password-not-accepted")
     } else if lower.contains("missingscopes") && lower.contains("locked") {
-        "Proton requires account re-authentication before key sync. Sign in again if this keeps happening."
-            .to_string()
+        i18n.text("proton-reauth-required")
     } else {
-        format!(
-            "Proton key unlock failed: {}",
-            compact_notification_error(message)
+        i18n.text_with_str(
+            "proton-key-unlock-failed-generic",
+            "error",
+            &compact_notification_error(message, i18n),
         )
     }
 }
 
-fn compact_notification_error(message: &str) -> String {
+fn localize_camera_message(message: &str, i18n: &I18n) -> String {
+    match message {
+        "No authenticator QR code was found in the image." => {
+            i18n.text("camera-error-no-qr-in-image")
+        }
+        "Opening camera device…" => i18n.text("camera-status-opening-device"),
+        "Camera portal did not return frames. Trying direct camera access…" => {
+            i18n.text("camera-status-portal-fallback")
+        }
+        "Requesting camera access…" => i18n.text("camera-status-requesting-access"),
+        "Camera connected. Looking for QR code…" => i18n.text("camera-status-connected"),
+        "Camera stream found. Waiting for frames…" => i18n.text("camera-status-waiting-frames"),
+        "Camera scan was cancelled." => i18n.text("camera-error-cancelled"),
+        "No camera is available through the desktop portal." => {
+            i18n.text("camera-error-no-portal-camera")
+        }
+        "Camera scan timed out before a QR code was found." => i18n.text("camera-error-timeout"),
+        "Camera stream ended before a QR code was found." => i18n.text("camera-error-stream-ended"),
+        "Camera portal did not expose a camera stream." => {
+            i18n.text("camera-error-no-portal-stream")
+        }
+        "No camera device was found. In Flatpak, make sure the camera portal is available." => {
+            i18n.text("camera-error-no-device")
+        }
+        "Camera import is currently available only on Linux." => {
+            i18n.text("camera-error-linux-only")
+        }
+        _ => {
+            if let Some(size) = message.strip_prefix("Receiving camera frames: ") {
+                i18n.text_with_str("camera-status-receiving-frames", "size", size)
+            } else if let Some(error) = message.strip_prefix("Camera scan task failed: ") {
+                i18n.text_with_str("camera-error-task-failed", "error", error)
+            } else if let Some(error) = message.strip_prefix("Camera portal stream failed: ") {
+                i18n.text_with_str("camera-error-portal-stream-failed", "error", error)
+            } else if let Some(error) = message.strip_prefix("failed to open camera portal: ") {
+                i18n.text_with_str("camera-error-open-portal-failed", "error", error)
+            } else if let Some(error) = message.strip_prefix("failed to query camera portal: ") {
+                i18n.text_with_str("camera-error-query-portal-failed", "error", error)
+            } else if let Some(details) =
+                message.strip_prefix("Camera scan did not find a Google Authenticator QR code. ")
+            {
+                i18n.text_with_str("camera-error-google-qr-not-found", "details", details)
+            } else if let Some(details) = message.strip_prefix("Camera scan failed. ") {
+                i18n.text_with_str("camera-error-scan-failed", "details", details)
+            } else {
+                message.to_string()
+            }
+        }
+    }
+}
+
+fn compact_notification_error(message: &str, i18n: &I18n) -> String {
     const MAX_LEN: usize = 180;
     const MAX_TOKEN_LEN: usize = 72;
 
@@ -861,7 +1036,7 @@ fn compact_notification_error(message: &str) -> String {
     }
 
     if compact.is_empty() {
-        "unknown Proton error".to_string()
+        i18n.text("proton-error-unknown")
     } else {
         compact
     }
@@ -945,12 +1120,20 @@ fn load_ui_settings(runtime: &Runtime, service: &UiService) -> UiSettings {
         .as_deref()
         .and_then(bool_from_setting)
         .unwrap_or_default();
+    let language = runtime
+        .block_on(service.get_setting(SETTING_LANGUAGE))
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(LanguagePreference::from_setting)
+        .unwrap_or_default();
 
     UiSettings {
         theme_mode,
         hide_codes,
         digit_style,
         animate_codes,
+        language,
     }
 }
 
@@ -1077,9 +1260,12 @@ impl From<NewItem> for EntryFormPayload {
     }
 }
 
-fn entry_form_payload_from_values(values: AddFormValues) -> Result<EntryFormPayload, String> {
+fn entry_form_payload_from_values(
+    values: AddFormValues,
+    i18n: &I18n,
+) -> Result<EntryFormPayload, String> {
     if looks_like_supported_authenticator_uri(&values.secret) {
-        return Err("Paste authenticator links from the QR / URI tab.".to_string());
+        return Err(i18n.text("add-uri-wrong-tab"));
     }
 
     let entry_type = values.entry_type;
@@ -1118,17 +1304,18 @@ fn looks_like_supported_authenticator_uri(value: &str) -> bool {
     lower.starts_with("otpauth://") || lower.starts_with("steam://")
 }
 
-fn add_form_item_from_authenticator_uri(uri: &str, note: String) -> Result<NewItem, String> {
+fn add_form_item_from_authenticator_uri(
+    uri: &str,
+    note: String,
+    i18n: &I18n,
+) -> Result<NewItem, String> {
     let trimmed = uri.trim();
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("otpauth-migration://") {
-        return Err(
-            "This is a Google Authenticator export QR. Use Import to add multiple codes."
-                .to_string(),
-        );
+        return Err(i18n.text("add-google-export-qr-use-import"));
     }
     if !looks_like_supported_authenticator_uri(trimmed) {
-        return Err("Expected an otpauth:// or steam:// authenticator URI.".to_string());
+        return Err(i18n.text("add-uri-expected"));
     }
 
     NewItem::from_uri(trimmed, note).map_err(|error| error.to_string())
@@ -1275,6 +1462,7 @@ enum ProtonAuthStatus {
 }
 
 impl ProtonAuthStatus {
+    #[cfg(test)]
     fn badge_label(&self) -> &'static str {
         match self {
             Self::SignedOut => "Not signed in",
@@ -1283,6 +1471,16 @@ impl ProtonAuthStatus {
             Self::Authenticated { .. } => "Connected",
             Self::Error { .. } => "Auth error",
         }
+    }
+}
+
+fn proton_auth_status_badge_label(status: &ProtonAuthStatus, i18n: &I18n) -> String {
+    match status {
+        ProtonAuthStatus::SignedOut => i18n.text("status-not-signed-in"),
+        ProtonAuthStatus::Busy { .. } => i18n.text("status-working"),
+        ProtonAuthStatus::AwaitingSecondFactor { .. } => i18n.text("status-2fa-required"),
+        ProtonAuthStatus::Authenticated { .. } => i18n.text("status-connected"),
+        ProtonAuthStatus::Error { .. } => i18n.text("status-auth-error"),
     }
 }
 
@@ -1345,13 +1543,6 @@ enum DigitStyle {
 }
 
 impl DigitStyle {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Plain => "Plain",
-            Self::Boxed => "Boxed",
-        }
-    }
-
     fn as_setting(self) -> &'static str {
         match self {
             Self::Plain => "plain",
@@ -1374,6 +1565,7 @@ struct UiSettings {
     hide_codes: bool,
     digit_style: DigitStyle,
     animate_codes: bool,
+    language: LanguagePreference,
 }
 
 impl Default for UiSettings {
@@ -1383,6 +1575,7 @@ impl Default for UiSettings {
             hide_codes: false,
             digit_style: DigitStyle::Plain,
             animate_codes: false,
+            language: LanguagePreference::System,
         }
     }
 }
@@ -1407,20 +1600,20 @@ fn algorithm_label(algorithm: OtpAlgorithm) -> &'static str {
     }
 }
 
-fn digit_label(digits: u8) -> &'static str {
+fn digit_label(digits: u8, i18n: &I18n) -> String {
     match digits {
-        6 => "6",
-        7 => "7",
-        8 => "8",
-        _ => "Custom",
+        6 => "6".to_string(),
+        7 => "7".to_string(),
+        8 => "8".to_string(),
+        _ => i18n.text("option-custom"),
     }
 }
 
-fn period_label(period: u16) -> &'static str {
+fn period_label(period: u16, i18n: &I18n) -> String {
     match period {
-        30 => "30 seconds",
-        60 => "60 seconds",
-        _ => "Custom",
+        30 => i18n.text("option-30-seconds"),
+        60 => i18n.text("option-60-seconds"),
+        _ => i18n.text("option-custom"),
     }
 }
 
@@ -1454,6 +1647,8 @@ struct RootView {
     notification_lifetime: NotificationLifetime,
     theme: Theme,
     theme_mode: ThemeMode,
+    language: LanguagePreference,
+    i18n: I18n,
     system_appearance: WindowAppearance,
     search_input: Entity<TextInput>,
     _search_subscription: Subscription,
@@ -1498,6 +1693,7 @@ struct RootView {
     backup_modal_open: bool,
     lock_modal_open: bool,
     item_menu_open: Option<String>,
+    language_menu_open: bool,
     hide_codes: bool,
     digit_style: DigitStyle,
     animate_codes: bool,
@@ -1510,7 +1706,9 @@ impl RootView {
         system_appearance: WindowAppearance,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search_input = cx.new(|cx| TextInput::new("Search issuer or account", cx));
+        let ui_settings = load_ui_settings(&runtime, &service);
+        let i18n = I18n::new(ui_settings.language);
+        let search_input = cx.new(|cx| TextInput::new(i18n.text("search-placeholder"), cx));
         let search_subscription = cx.observe(&search_input, |this, input, cx| {
             let query = input.read(cx).text();
             if this.state.search_query != query {
@@ -1520,22 +1718,30 @@ impl RootView {
                 cx.notify();
             }
         });
-        let proton_username = cx.new(|cx| TextInput::new("Proton username or email", cx));
-        let proton_password = cx.new(|cx| TextInput::new_secure("Proton password", cx));
-        let proton_second_factor_code = cx.new(|cx| TextInput::new("2FA code", cx));
+        let proton_username =
+            cx.new(|cx| TextInput::new(i18n.text("proton-username-placeholder"), cx));
+        let proton_password =
+            cx.new(|cx| TextInput::new_secure(i18n.text("proton-password-placeholder"), cx));
+        let proton_second_factor_code =
+            cx.new(|cx| TextInput::new(i18n.text("proton-2fa-placeholder"), cx));
         let proton_key_password =
-            cx.new(|cx| TextInput::new_secure("Proton password for key unlock", cx));
-        let unlock_password = cx.new(|cx| TextInput::new_secure("Password", cx));
-        let lock_password = cx.new(|cx| TextInput::new_secure("New password", cx));
+            cx.new(|cx| TextInput::new_secure(i18n.text("proton-key-password-placeholder"), cx));
+        let unlock_password =
+            cx.new(|cx| TextInput::new_secure(i18n.text("password-placeholder"), cx));
+        let lock_password =
+            cx.new(|cx| TextInput::new_secure(i18n.text("new-password-placeholder"), cx));
         let lock_password_confirmation =
-            cx.new(|cx| TextInput::new_secure("Confirm new password", cx));
-        let import_password = cx.new(|cx| TextInput::new_secure("Import password", cx));
-        let export_password = cx.new(|cx| TextInput::new_secure("Optional export password", cx));
-        let export_password_confirmation =
-            cx.new(|cx| TextInput::new_secure("Confirm export password", cx));
-        let backup_password = cx.new(|cx| TextInput::new_secure("Backup password", cx));
-        let backup_password_confirmation =
-            cx.new(|cx| TextInput::new_secure("Confirm backup password", cx));
+            cx.new(|cx| TextInput::new_secure(i18n.text("confirm-new-password-placeholder"), cx));
+        let import_password =
+            cx.new(|cx| TextInput::new_secure(i18n.text("import-password-placeholder"), cx));
+        let export_password =
+            cx.new(|cx| TextInput::new_secure(i18n.text("export-password-placeholder"), cx));
+        let export_password_confirmation = cx
+            .new(|cx| TextInput::new_secure(i18n.text("confirm-export-password-placeholder"), cx));
+        let backup_password =
+            cx.new(|cx| TextInput::new_secure(i18n.text("backup-password-placeholder"), cx));
+        let backup_password_confirmation = cx
+            .new(|cx| TextInput::new_secure(i18n.text("confirm-backup-password-placeholder"), cx));
         let backup_directory = service
             .as_ref()
             .ok()
@@ -1548,7 +1754,6 @@ impl RootView {
             });
         let last_backup_epoch = load_last_backup_epoch(&runtime, &service);
         let storage_key_source = load_storage_key_source(&runtime, &service);
-        let ui_settings = load_ui_settings(&runtime, &service);
         let initial_theme = Theme::for_mode(ui_settings.theme_mode, system_appearance);
         let initial_input_theme = text_input_theme(initial_theme);
         for input in [
@@ -1569,31 +1774,29 @@ impl RootView {
             input.update(cx, |input, cx| input.set_theme(initial_input_theme, cx));
         }
         let proton_session_service = ProtonSessionService::new(app_secret_store());
-        let (proton_session, proton_auth_status, startup_notification) = match runtime
-            .block_on(async { proton_session_service.restore_saved_session() })
-        {
-            Ok(Some(session)) => {
-                let username = session.username.clone();
-                (
-                    Some(session),
-                    ProtonAuthStatus::Authenticated { username },
-                    String::new(),
-                )
-            }
-            Ok(None) => (None, ProtonAuthStatus::SignedOut, String::new()),
-            Err(err) => {
-                tracing::warn!("Proton session restore failed: {err}");
-                let message = "Proton session could not be restored. Sign in again to enable sync."
-                    .to_string();
-                (
-                    None,
-                    ProtonAuthStatus::Error {
-                        message: message.clone(),
-                    },
-                    message,
-                )
-            }
-        };
+        let (proton_session, proton_auth_status, startup_notification) =
+            match runtime.block_on(async { proton_session_service.restore_saved_session() }) {
+                Ok(Some(session)) => {
+                    let username = session.username.clone();
+                    (
+                        Some(session),
+                        ProtonAuthStatus::Authenticated { username },
+                        String::new(),
+                    )
+                }
+                Ok(None) => (None, ProtonAuthStatus::SignedOut, String::new()),
+                Err(err) => {
+                    tracing::warn!("Proton session restore failed: {err}");
+                    let message = i18n.text("notification-proton-session-restore-failed");
+                    (
+                        None,
+                        ProtonAuthStatus::Error {
+                            message: message.clone(),
+                        },
+                        message,
+                    )
+                }
+            };
         let mut this = Self {
             runtime,
             service,
@@ -1609,6 +1812,8 @@ impl RootView {
             notification_lifetime: NotificationLifetime::default(),
             theme: initial_theme,
             theme_mode: ui_settings.theme_mode,
+            language: ui_settings.language,
+            i18n,
             system_appearance,
             search_input,
             _search_subscription: search_subscription,
@@ -1653,6 +1858,7 @@ impl RootView {
             backup_modal_open: false,
             lock_modal_open: false,
             item_menu_open: None,
+            language_menu_open: false,
             hide_codes: ui_settings.hide_codes,
             digit_style: ui_settings.digit_style,
             animate_codes: ui_settings.animate_codes,
@@ -1680,6 +1886,80 @@ impl RootView {
         for input in self.all_text_fields() {
             input.update(cx, |input, cx| input.set_theme(input_theme, cx));
         }
+    }
+
+    fn apply_localized_placeholders(&self, cx: &mut Context<Self>) {
+        self.search_input.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.text("search-placeholder"), cx)
+        });
+        self.proton_username.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.text("proton-username-placeholder"), cx)
+        });
+        self.proton_password.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.text("proton-password-placeholder"), cx)
+        });
+        self.proton_second_factor_code.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.text("proton-2fa-placeholder"), cx)
+        });
+        self.proton_key_password.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.text("proton-key-password-placeholder"), cx)
+        });
+        self.unlock_password.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.text("password-placeholder"), cx)
+        });
+        self.lock_password.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.text("new-password-placeholder"), cx)
+        });
+        self.lock_password_confirmation.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.text("confirm-new-password-placeholder"), cx)
+        });
+        self.import_password.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.text("import-password-placeholder"), cx)
+        });
+        self.export_password.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.text("export-password-placeholder"), cx)
+        });
+        self.export_password_confirmation.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.text("confirm-export-password-placeholder"), cx)
+        });
+        self.backup_password.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.text("backup-password-placeholder"), cx)
+        });
+        self.backup_password_confirmation.update(cx, |input, cx| {
+            input.set_placeholder(self.i18n.text("confirm-backup-password-placeholder"), cx)
+        });
+        if let Some(form) = self.add_form.as_ref() {
+            form.issuer.update(cx, |input, cx| {
+                input.set_placeholder(self.i18n.text("issuer-placeholder"), cx)
+            });
+            form.name.update(cx, |input, cx| {
+                input.set_placeholder(self.i18n.text("title-account-placeholder"), cx)
+            });
+            form.secret.update(cx, |input, cx| {
+                input.set_placeholder(self.i18n.text("secret-key-placeholder"), cx)
+            });
+            form.qr_uri.update(cx, |input, cx| {
+                input.set_placeholder(self.i18n.text("authenticator-uri-placeholder"), cx)
+            });
+            form.note.update(cx, |input, cx| {
+                input.set_placeholder(self.i18n.text("note-placeholder"), cx)
+            });
+        }
+    }
+
+    fn set_language_preference(&mut self, language: LanguagePreference, cx: &mut Context<Self>) {
+        self.language_menu_open = false;
+        if self.language == language {
+            cx.notify();
+            return;
+        }
+        self.language = language;
+        self.i18n = I18n::new(language);
+        self.persist_ui_setting(SETTING_LANGUAGE, language.as_setting());
+        self.apply_localized_placeholders(cx);
+        self.state.notification = Some(self.i18n.text("language-change-applied"));
+        self.notification_lifetime = NotificationLifetime::default();
+        cx.notify();
     }
 
     fn refresh_security_state(&mut self) {
@@ -1749,7 +2029,10 @@ impl RootView {
     }
 
     fn start_initial_proton_sync(&mut self, cx: &mut Context<Self>) {
-        self.request_automatic_proton_sync(Some("Proton sync started"), cx);
+        self.request_automatic_proton_sync(
+            Some(self.i18n.text("notification-proton-sync-started")),
+            cx,
+        );
     }
 
     fn reload_current_items(&mut self, notification: String) {
@@ -1792,7 +2075,11 @@ impl RootView {
             return;
         };
         if let Err(err) = self.runtime.block_on(service.put_setting(key, value)) {
-            self.state.notification = Some(format!("Failed to save setting: {err}"));
+            self.state.notification = Some(self.i18n.text_with_str(
+                "notification-failed-save-setting",
+                "error",
+                &err.to_string(),
+            ));
             self.notification_lifetime = NotificationLifetime::default();
         }
     }
@@ -1813,16 +2100,29 @@ impl RootView {
                 match self.runtime.block_on(service.run_configured_backup()) {
                     Ok(Some(summary)) => {
                         if summary.pruned.is_empty() {
-                            format!("{notification}; encrypted backup updated.")
+                            self.i18n.text_with_str(
+                                "notification-backup-updated",
+                                "message",
+                                &notification,
+                            )
                         } else {
-                            format!(
-                                "{notification}; encrypted backup updated and pruned {} old backups.",
-                                summary.pruned.len()
+                            self.i18n.text_with_two_str(
+                                "notification-backup-updated-pruned",
+                                "message",
+                                &notification,
+                                "count",
+                                &summary.pruned.len().to_string(),
                             )
                         }
                     }
                     Ok(None) => notification,
-                    Err(err) => format!("{notification}; automatic backup failed: {err}"),
+                    Err(err) => self.i18n.text_with_two_str(
+                        "notification-backup-failed",
+                        "message",
+                        &notification,
+                        "error",
+                        &err.to_string(),
+                    ),
                 }
             }
             _ => notification,
@@ -1865,10 +2165,11 @@ impl RootView {
         match self.service.as_mut() {
             Ok(service) => match self.runtime.block_on(service.accept_fallback_storage()) {
                 Ok(()) => {
-                    self.reload_current_items(
-                        "Fallback storage key accepted explicitly".to_string(),
+                    self.reload_current_items(self.i18n.text("notification-fallback-accepted"));
+                    self.request_automatic_proton_sync(
+                        Some(self.i18n.text("notification-proton-sync-started")),
+                        cx,
                     );
-                    self.request_automatic_proton_sync(Some("Proton sync started"), cx);
                 }
                 Err(err) => {
                     self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
@@ -1907,6 +2208,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.item_menu_open = None;
+        self.language_menu_open = false;
         self.ready_tab = ReadyTab::Tokens;
         cx.notify();
     }
@@ -1918,6 +2220,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.item_menu_open = None;
+        self.language_menu_open = false;
         self.ready_tab = ReadyTab::Settings;
         cx.notify();
     }
@@ -1962,7 +2265,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         cx.open_url(BARYON_PROJECT_URL);
-        self.state.notification = Some("Opened the Baryon project page".to_string());
+        self.state.notification = Some(self.i18n.text("notification-opened-project-page"));
         cx.notify();
     }
 
@@ -1973,7 +2276,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         cx.open_url(BARYON_ISSUES_URL);
-        self.state.notification = Some("Opened the Baryon Radicle issue tracker".to_string());
+        self.state.notification = Some(self.i18n.text("notification-opened-issue-tracker"));
         cx.notify();
     }
 
@@ -1984,7 +2287,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         cx.open_url(PROTON_SIGNUP_URL);
-        self.state.notification = Some("Opened Proton account signup".to_string());
+        self.state.notification = Some(self.i18n.text("notification-opened-proton-signup"));
         cx.notify();
     }
 
@@ -1998,11 +2301,19 @@ impl RootView {
             Ok(path) => {
                 tracing::info!(path = %path.display(), "opening log folder requested");
                 open_log_folder(path.clone());
-                self.state.notification = Some(format!("Opened log folder: {}", path.display()));
+                self.state.notification = Some(self.i18n.text_with_str(
+                    "notification-opened-log-folder",
+                    "path",
+                    &path.display().to_string(),
+                ));
             }
             Err(err) => {
                 tracing::warn!(error = %err, "could not resolve log folder");
-                self.state.notification = Some(format!("Could not open log folder: {err}"));
+                self.state.notification = Some(self.i18n.text_with_str(
+                    "notification-open-log-folder-failed",
+                    "error",
+                    &err.to_string(),
+                ));
             }
         }
         cx.notify();
@@ -2068,8 +2379,8 @@ impl RootView {
         if self.import_camera_scanning {
             tracing::debug!("cancelling camera QR scan from import modal");
             self.cancel_import_camera_scan();
-            self.import_feedback = Some("Camera scan cancelled.".to_string());
-            self.state.notification = Some("Camera scan cancelled.".to_string());
+            self.import_feedback = Some(self.i18n.text("notification-camera-scan-cancelled"));
+            self.state.notification = Some(self.i18n.text("notification-camera-scan-cancelled"));
             self.notification_lifetime = NotificationLifetime::default();
         }
         cx.notify();
@@ -2236,15 +2547,20 @@ impl RootView {
         self.item_menu_open = None;
         self.ready_tab = ReadyTab::Tokens;
         self.cancel_add_qr_scan();
+        let issuer_placeholder = self.i18n.text("issuer-placeholder");
+        let name_placeholder = self.i18n.text("title-account-placeholder");
+        let secret_placeholder = self.i18n.text("secret-key-placeholder");
+        let uri_placeholder = self.i18n.text("authenticator-uri-placeholder");
+        let note_placeholder = self.i18n.text("note-placeholder");
         self.add_form = Some(AddForm {
             editing_id: None,
             mode: AddFormMode::Manual,
             entry_type: EntryType::Totp,
-            issuer: cx.new(|cx| TextInput::new("Issuer", cx)),
-            name: cx.new(|cx| TextInput::new("Title, account, or label", cx)),
-            secret: cx.new(|cx| TextInput::new("Secret key", cx)),
-            qr_uri: cx.new(|cx| TextInput::new("otpauth:// or steam:// URI", cx)),
-            note: cx.new(|cx| TextInput::new("Note", cx)),
+            issuer: cx.new(move |cx| TextInput::new(issuer_placeholder, cx)),
+            name: cx.new(move |cx| TextInput::new(name_placeholder, cx)),
+            secret: cx.new(move |cx| TextInput::new(secret_placeholder, cx)),
+            qr_uri: cx.new(move |cx| TextInput::new(uri_placeholder, cx)),
+            note: cx.new(move |cx| TextInput::new(note_placeholder, cx)),
             period: 30,
             digits: 6,
             algorithm: OtpAlgorithm::Sha1,
@@ -2675,6 +2991,11 @@ impl RootView {
             cx.notify();
             return;
         }
+        if self.language_menu_open {
+            self.language_menu_open = false;
+            cx.notify();
+            return;
+        }
         if self.ready_tab == ReadyTab::Settings {
             self.ready_tab = ReadyTab::Tokens;
             cx.notify();
@@ -2690,10 +3011,22 @@ impl RootView {
     }
 
     fn toggle_item_menu(&mut self, id: String, cx: &mut Context<Self>) {
+        self.language_menu_open = false;
         self.item_menu_open = match self.item_menu_open.as_deref() {
             Some(open_id) if open_id == id => None,
             _ => Some(id),
         };
+        cx.notify();
+    }
+
+    fn toggle_language_menu(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.item_menu_open = None;
+        self.language_menu_open = !self.language_menu_open;
         cx.notify();
     }
 
@@ -2783,23 +3116,29 @@ impl RootView {
     fn open_edit_form(&mut self, id: String, cx: &mut Context<Self>) {
         self.cancel_add_qr_scan();
         let Some(item) = self.loaded_items.iter().find(|item| item.id == id).cloned() else {
-            self.state.notification = Some("Entry was not found".to_string());
+            self.state.notification = Some(self.i18n.text("notification-entry-not-found"));
             cx.notify();
             return;
         };
 
-        let issuer = cx.new(|cx| TextInput::new("Issuer", cx));
+        let issuer_placeholder = self.i18n.text("issuer-placeholder");
+        let name_placeholder = self.i18n.text("title-account-placeholder");
+        let secret_placeholder = self.i18n.text("secret-key-placeholder");
+        let uri_placeholder = self.i18n.text("authenticator-uri-placeholder");
+        let note_placeholder = self.i18n.text("note-placeholder");
+
+        let issuer = cx.new(move |cx| TextInput::new(issuer_placeholder, cx));
         issuer.update(cx, |input, cx| input.set_text(item.issuer.clone(), cx));
 
-        let name = cx.new(|cx| TextInput::new("Title, account, or label", cx));
+        let name = cx.new(move |cx| TextInput::new(name_placeholder, cx));
         name.update(cx, |input, cx| input.set_text(item.name.clone(), cx));
 
-        let secret = cx.new(|cx| TextInput::new("Secret key", cx));
+        let secret = cx.new(move |cx| TextInput::new(secret_placeholder, cx));
         secret.update(cx, |input, cx| input.set_text(item.secret.clone(), cx));
 
-        let qr_uri = cx.new(|cx| TextInput::new("otpauth:// or steam:// URI", cx));
+        let qr_uri = cx.new(move |cx| TextInput::new(uri_placeholder, cx));
 
-        let note = cx.new(|cx| TextInput::new("Note", cx));
+        let note = cx.new(move |cx| TextInput::new(note_placeholder, cx));
         note.update(cx, |input, cx| input.set_text(item.note.clone(), cx));
 
         self.add_form = Some(AddForm {
@@ -2904,7 +3243,7 @@ impl RootView {
 
         let uri = form.qr_uri.read(cx).text();
         if uri.trim().is_empty() {
-            form.error = Some("Paste an authenticator URI first.".to_string());
+            form.error = Some(self.i18n.text("notification-paste-uri-first"));
             cx.notify();
             return;
         }
@@ -2942,7 +3281,7 @@ impl RootView {
             }
             form.mode = AddFormMode::ScanQr;
             form.error = None;
-            form.qr_status = Some("Scan a QR code or paste an authenticator URI.".to_string());
+            form.qr_status = Some(self.i18n.text("notification-scan-paste-uri"));
             form.scroll_handle
                 .set_offset(point(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
         }
@@ -2965,10 +3304,10 @@ impl RootView {
         let cancelled = Arc::new(AtomicBool::new(false));
         form.qr_cancel = Some(cancelled.clone());
         form.qr_scanning = true;
-        form.qr_status = Some("Requesting camera access…".to_string());
+        form.qr_status = Some(self.i18n.text("notification-requesting-camera-access"));
         form.error = None;
 
-        self.state.notification = Some("Scanning camera for QR code…".to_string());
+        self.state.notification = Some(self.i18n.text("notification-scanning-camera"));
         self.notification_lifetime = NotificationLifetime::default();
         tracing::info!(scan_id, "starting add-code camera QR scan");
 
@@ -2998,12 +3337,13 @@ impl RootView {
             })
             .detach();
 
+        let camera_channel_closed = self.i18n.text("notification-camera-channel-closed");
         let view = cx.entity();
         window
             .spawn(cx, async move |cx| {
                 let result = result_receiver
                     .await
-                    .unwrap_or_else(|_| Err("Camera scan channel closed".to_string()));
+                    .unwrap_or_else(|_| Err(camera_channel_closed));
                 let _ = cx.update(|_, cx| {
                     view.update(cx, |view, cx| {
                         view.finish_add_qr_camera_scan(scan_id, result, cx);
@@ -3026,8 +3366,8 @@ impl RootView {
             tracing::debug!("cancelling add-code camera QR scan");
             cancel_add_form_qr_scan(form);
             form.mode = AddFormMode::ScanQr;
-            form.qr_status = Some("Camera scan cancelled.".to_string());
-            self.state.notification = Some("Camera scan cancelled.".to_string());
+            form.qr_status = Some(self.i18n.text("notification-camera-scan-cancelled"));
+            self.state.notification = Some(self.i18n.text("notification-camera-scan-cancelled"));
             self.notification_lifetime = NotificationLifetime::default();
         }
         cx.notify();
@@ -3048,6 +3388,7 @@ impl RootView {
 
         match event {
             CameraScanEvent::Status(status) => {
+                let status = localize_camera_message(&status, &self.i18n);
                 tracing::info!(scan_id, status = %status, "add-code camera QR scan status");
                 form.qr_status = Some(status);
             }
@@ -3084,6 +3425,7 @@ impl RootView {
         let text = match result {
             Ok(text) => text,
             Err(error) => {
+                let error = localize_camera_message(&error, &self.i18n);
                 form.qr_status = Some(error.clone());
                 form.error = Some(error.clone());
                 self.state.notification = Some(error);
@@ -3113,13 +3455,13 @@ impl RootView {
         form.scroll_handle
             .set_offset(point(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
         form.error = None;
-        form.qr_status = Some("Choose a PNG or JPEG QR image.".to_string());
+        form.qr_status = Some(self.i18n.text("notification-choose-qr-image"));
 
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open QR image".into()),
+            prompt: Some(self.i18n.text("notification-open-qr-image").into()),
         });
         let view = cx.entity();
         window
@@ -3137,13 +3479,17 @@ impl RootView {
                         }
                         Ok(Err(err)) => {
                             if let Some(form) = view.add_form.as_mut() {
-                                form.error = Some(format!("Could not open file picker: {err}"));
+                                form.error = Some(view.i18n.text_with_str(
+                                    "notification-file-picker-failed",
+                                    "error",
+                                    &err.to_string(),
+                                ));
                             }
                             cx.notify();
                         }
                         Err(_) => {
                             if let Some(form) = view.add_form.as_mut() {
-                                form.error = Some("QR image dialog channel closed".to_string());
+                                form.error = Some(view.i18n.text("notification-qr-dialog-closed"));
                             }
                             cx.notify();
                         }
@@ -3160,9 +3506,10 @@ impl RootView {
             .is_some_and(|extension| IMPORT_EXT_GOOGLE.contains(&extension));
         if !extension_ok {
             if let Some(form) = self.add_form.as_mut() {
-                form.error = Some(format!(
-                    "{}: QR image expects .png, .jpg, or .jpeg.",
-                    display_file_name(&path)
+                form.error = Some(self.i18n.text_with_str(
+                    "notification-qr-image-wrong-extension",
+                    "file",
+                    &display_file_name(&path),
                 ));
             }
             cx.notify();
@@ -3170,7 +3517,15 @@ impl RootView {
         }
 
         match fs::read(&path)
-            .map_err(|error| format!("failed to read {}: {error}", display_file_name(&path)))
+            .map_err(|error| {
+                self.i18n.text_with_two_str(
+                    "notification-read-file-failed",
+                    "file",
+                    &display_file_name(&path),
+                    "error",
+                    &error.to_string(),
+                )
+            })
             .and_then(|bytes| scan_authenticator_qr_image(&bytes))
         {
             Ok(text) => {
@@ -3178,8 +3533,13 @@ impl RootView {
                 cx.notify();
             }
             Err(error) => {
+                let error = localize_camera_message(&error, &self.i18n);
                 if let Some(form) = self.add_form.as_mut() {
-                    form.error = Some(format!("Could not read QR image: {error}"));
+                    form.error = Some(self.i18n.text_with_str(
+                        "notification-read-qr-image-failed",
+                        "error",
+                        &error,
+                    ));
                     form.qr_status = None;
                 }
                 cx.notify();
@@ -3192,19 +3552,23 @@ impl RootView {
             return;
         };
         let note = form.note.read(cx).text();
-        match add_form_item_from_authenticator_uri(&text, note) {
+        match add_form_item_from_authenticator_uri(&text, note, &self.i18n) {
             Ok(item) => {
                 populate_add_form_from_new_item(form, item, cx);
                 form.mode = AddFormMode::ReviewQr;
                 form.scroll_handle
                     .set_offset(point(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
-                form.qr_status =
-                    Some("Authenticator data read. Review the details, then save.".to_string());
-                self.state.notification = Some("Authenticator data read.".to_string());
+                form.qr_status = Some(self.i18n.text("notification-authenticator-data-review"));
+                self.state.notification =
+                    Some(self.i18n.text("notification-authenticator-data-read"));
                 self.notification_lifetime = NotificationLifetime::default();
             }
             Err(error) => {
-                form.error = Some(format!("Could not use authenticator data: {error}"));
+                form.error = Some(self.i18n.text_with_str(
+                    "notification-could-not-use-authenticator-data",
+                    "error",
+                    &error,
+                ));
                 form.qr_status = None;
             }
         }
@@ -3231,7 +3595,7 @@ impl RootView {
                 digits: form.digits,
                 algorithm: form.algorithm,
             };
-            let payload = match entry_form_payload_from_values(values) {
+            let payload = match entry_form_payload_from_values(values, &self.i18n) {
                 Ok(payload) => payload,
                 Err(error) => {
                     if let Some(form) = self.add_form.as_mut() {
@@ -3259,7 +3623,7 @@ impl RootView {
                         self.cancel_add_qr_scan();
                         self.add_form = None;
                         self.reload_after_syncable_local_change(
-                            "Saved local entry".to_string(),
+                            self.i18n.text("notification-saved-local-entry"),
                             cx,
                         );
                     }
@@ -3271,8 +3635,10 @@ impl RootView {
                 }
             }
             Ok(_) => {
-                self.state.notification =
-                    Some("Unlock or initialize storage before adding items".to_string())
+                self.state.notification = Some(
+                    self.i18n
+                        .text("notification-unlock-or-initialize-storage-add"),
+                )
             }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
@@ -3302,7 +3668,7 @@ impl RootView {
                     Ok(()) => {
                         self.pending_delete = None;
                         self.reload_after_syncable_local_change(
-                            "Deleted local entry".to_string(),
+                            self.i18n.text("notification-deleted-local-entry"),
                             cx,
                         );
                     }
@@ -3311,7 +3677,9 @@ impl RootView {
                     }
                 }
             }
-            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Ok(_) => {
+                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
+            }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
         cx.notify();
@@ -3372,7 +3740,7 @@ impl RootView {
                     self.export_password_confirmation
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.set_export_passwords_visible(false, cx);
-                    let mut notification = "Local app data reset".to_string();
+                    let mut notification = self.i18n.text("notification-local-data-reset");
                     if reset_from_locked_storage {
                         notification = self.drop_proton_session_after_local_wipe(notification, cx);
                     }
@@ -3395,18 +3763,19 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         if !self.state.search_query.trim().is_empty() {
-            self.state.notification = Some("Clear search before reordering entries".to_string());
+            self.state.notification =
+                Some(self.i18n.text("notification-clear-search-before-reorder"));
             cx.notify();
             return;
         }
 
         let ordered_ids = self.current_loaded_item_ids();
         if !ordered_ids.iter().any(|item_id| item_id == &id) {
-            self.state.notification = Some("Entry was not found".to_string());
+            self.state.notification = Some(self.i18n.text("notification-entry-not-found"));
         } else if let Some(next_order) = ordered_ids_after_move(&ordered_ids, &id, direction) {
             self.commit_token_reorder(next_order, id, window, cx);
         } else {
-            self.state.notification = Some("Entry is already at that edge".to_string());
+            self.state.notification = Some(self.i18n.text("notification-entry-at-edge"));
         }
         cx.notify();
     }
@@ -3419,7 +3788,8 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         if !self.state.search_query.trim().is_empty() {
-            self.state.notification = Some("Clear search before reordering entries".to_string());
+            self.state.notification =
+                Some(self.i18n.text("notification-clear-search-before-reorder"));
             cx.notify();
             return;
         }
@@ -3428,7 +3798,7 @@ impl RootView {
         if !ordered_ids.iter().any(|item_id| item_id == &dragged_id)
             || !ordered_ids.iter().any(|item_id| item_id == &target_id)
         {
-            self.state.notification = Some("Entry was not found".to_string());
+            self.state.notification = Some(self.i18n.text("notification-entry-not-found"));
         } else if let Some(next_order) =
             ordered_ids_after_drag_drop(&ordered_ids, &dragged_id, &target_id)
         {
@@ -3456,7 +3826,9 @@ impl RootView {
                 match self.runtime.block_on(service.reorder_items(&ordered_ids)) {
                     Ok(()) => {
                         self.item_menu_open = None;
-                        self.reload_after_local_change("Entries reordered".to_string());
+                        self.reload_after_local_change(
+                            self.i18n.text("notification-entries-reordered"),
+                        );
                         self.sync_proton_reorder_after_local_move(moved_item_id, window, cx);
                     }
                     Err(err) => {
@@ -3464,7 +3836,9 @@ impl RootView {
                     }
                 }
             }
-            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Ok(_) => {
+                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
+            }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
     }
@@ -3539,24 +3913,28 @@ impl RootView {
         match result {
             Ok(replay) if replay.remote_reorders > 0 && replay.retained_for_unsynced_items => {
                 self.state.notification = Some(
-                    "Entries reordered locally. Synced entries were reordered in Proton; remaining local order is queued for unsynced entries."
-                        .to_string(),
+                    self.i18n
+                        .text("notification-entries-reordered-local-proton-queued"),
                 );
             }
             Ok(replay) if replay.remote_reorders > 0 => {
-                self.state.notification =
-                    Some("Entries reordered locally and in Proton.".to_string());
+                self.state.notification = Some(
+                    self.i18n
+                        .text("notification-entries-reordered-local-proton"),
+                );
             }
             Ok(replay) if replay.retained_for_unsynced_items => {
                 self.state.notification = Some(
-                    "Entries reordered locally. Remote order is queued until unsynced entries are uploaded."
-                        .to_string(),
+                    self.i18n
+                        .text("notification-entries-reordered-local-queued"),
                 );
             }
             Ok(_) => {}
             Err(message) => {
-                self.state.notification = Some(format!(
-                    "Entries reordered locally, but Proton order update failed: {message}"
+                self.state.notification = Some(self.i18n.text_with_str(
+                    "notification-reorder-proton-failed",
+                    "message",
+                    &message,
                 ));
             }
         }
@@ -3612,12 +3990,22 @@ impl RootView {
         match sign_out_result {
             Ok(()) if had_local_session => {
                 tracing::info!("cleared Proton session after local storage wipe");
-                format!("{notification}; Proton session cleared. Sign in again to sync.")
+                self.i18n.text_with_str(
+                    "notification-proton-session-cleared",
+                    "message",
+                    &notification,
+                )
             }
             Ok(()) => notification,
             Err(err) => {
                 tracing::warn!(%err, "failed to clear Proton session after local storage wipe");
-                format!("{notification}; Proton session clear failed: {err}")
+                self.i18n.text_with_two_str(
+                    "notification-proton-session-clear-failed",
+                    "message",
+                    &notification,
+                    "error",
+                    &err.to_string(),
+                )
             }
         }
     }
@@ -3625,7 +4013,7 @@ impl RootView {
     fn submit_local_storage_unlock(&mut self, cx: &mut Context<Self>) {
         let password = self.unlock_password.read(cx).text();
         if password.is_empty() {
-            self.state.notification = Some("Enter the app-lock password".to_string());
+            self.state.notification = Some(self.i18n.text("notification-enter-app-lock-password"));
             self.autofocused_password_prompt = None;
             cx.notify();
             return;
@@ -3653,8 +4041,11 @@ impl RootView {
                 self.set_unlock_password_visible(false, cx);
                 self.refresh_security_state();
                 self.refresh_backup_state();
-                self.reload_current_items("Storage unlocked".to_string());
-                self.request_automatic_proton_sync(Some("Proton sync started"), cx);
+                self.reload_current_items(self.i18n.text("notification-storage-unlocked"));
+                self.request_automatic_proton_sync(
+                    Some(self.i18n.text("notification-proton-sync-started")),
+                    cx,
+                );
             }
             Ok((Err(authenticator_app::AppError::TooManyFailedUnlockAttempts), _, _, _)) => {
                 self.unlock_password
@@ -3663,15 +4054,21 @@ impl RootView {
                 self.loaded_items.clear();
                 self.state.search_query.clear();
                 let notification = self.drop_proton_session_after_local_wipe(
-                    "Maximum unlock attempts reached; local app data was reset".to_string(),
+                    self.i18n.text("notification-max-unlock-attempts-reset"),
                     cx,
                 );
                 self.reload_current_items(notification);
             }
             Ok((Err(err), attempts, max_attempts, startup_status)) => {
                 self.state = AuthenticatorAppState::new(AppStatus::from(&startup_status));
-                self.state.notification = Some(format!(
-                    "Unlock failed: {err}. Attempts: {attempts}/{max_attempts}"
+                self.state.notification = Some(self.i18n.text_with_three_str(
+                    "notification-unlock-failed",
+                    "error",
+                    &err.to_string(),
+                    "attempts",
+                    &attempts.to_string(),
+                    "max",
+                    &max_attempts.to_string(),
                 ));
                 self.autofocused_password_prompt = None;
             }
@@ -3690,12 +4087,15 @@ impl RootView {
         let confirmation = self.lock_password_confirmation.read(cx).text();
 
         if password.is_empty() {
-            self.state.notification = Some("Enter a password before enabling app lock".to_string());
+            self.state.notification = Some(self.i18n.text("notification-enter-lock-password"));
             cx.notify();
             return;
         }
         if password != confirmation {
-            self.state.notification = Some("Password confirmation does not match".to_string());
+            self.state.notification = Some(
+                self.i18n
+                    .text("notification-password-confirmation-mismatch"),
+            );
             cx.notify();
             return;
         }
@@ -3720,10 +4120,8 @@ impl RootView {
                     .update(cx, |input, cx| input.set_text("", cx));
                 self.lock_modal_open = false;
                 self.refresh_security_state();
-                self.state.notification = Some(
-                    "Password lock updated. Storage was re-encrypted with the password-derived key."
-                        .to_string(),
-                );
+                self.state.notification =
+                    Some(self.i18n.text("notification-password-lock-updated"));
             }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string())),
         }
@@ -3746,14 +4144,16 @@ impl RootView {
                     Ok(()) => {
                         self.refresh_security_state();
                         self.state.notification =
-                            Some("App lock disabled; storage now uses Secret Service.".to_string());
+                            Some(self.i18n.text("notification-app-lock-disabled"));
                     }
                     Err(err) => {
                         self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
                     }
                 }
             }
-            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Ok(_) => {
+                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
+            }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
         cx.notify();
@@ -3771,15 +4171,20 @@ impl RootView {
                     Ok(()) => {
                         self.refresh_security_state();
                         self.state.notification =
-                            Some("Storage key moved to Secret Service.".to_string());
+                            Some(self.i18n.text("notification-storage-key-secured"));
                     }
                     Err(err) => {
-                        self.state.notification =
-                            Some(format!("Could not secure storage key: {err}"));
+                        self.state.notification = Some(self.i18n.text_with_str(
+                            "notification-storage-key-secure-failed",
+                            "error",
+                            &err.to_string(),
+                        ));
                     }
                 }
             }
-            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Ok(_) => {
+                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
+            }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
         cx.notify();
@@ -3801,8 +4206,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         if self.import_source != ImportSource::Google {
-            self.import_feedback =
-                Some("Camera import is available for Google Authenticator QR codes.".to_string());
+            self.import_feedback = Some(self.i18n.text("import-camera-google-only"));
             cx.notify();
             return;
         }
@@ -3815,9 +4219,8 @@ impl RootView {
                 self.import_camera_cancel = Some(cancelled.clone());
                 self.import_camera_scanning = true;
                 self.import_camera_preview = None;
-                self.import_feedback =
-                    Some("Point the camera at the Google Authenticator QR code.".to_string());
-                self.state.notification = Some("Scanning camera for QR code…".to_string());
+                self.import_feedback = Some(self.i18n.text("import-camera-point-google"));
+                self.state.notification = Some(self.i18n.text("notification-scanning-camera"));
                 self.notification_lifetime = NotificationLifetime::default();
                 tracing::info!(
                     scan_id,
@@ -3850,12 +4253,13 @@ impl RootView {
                     })
                     .detach();
 
+                let camera_channel_closed = self.i18n.text("notification-camera-channel-closed");
                 let view = cx.entity();
                 window
                     .spawn(cx, async move |cx| {
                         let result = result_receiver
                             .await
-                            .unwrap_or_else(|_| Err("Camera scan channel closed".to_string()));
+                            .unwrap_or_else(|_| Err(camera_channel_closed));
                         let _ = cx.update(|_, cx| {
                             view.update(cx, |view, cx| {
                                 view.finish_google_camera_scan(scan_id, service, result, cx);
@@ -3866,7 +4270,7 @@ impl RootView {
                 cx.notify();
             }
             Ok(_) => {
-                self.import_feedback = Some("Storage is not ready".to_string());
+                self.import_feedback = Some(self.i18n.text("notification-storage-not-ready"));
                 cx.notify();
             }
             Err(err) => {
@@ -3891,6 +4295,7 @@ impl RootView {
 
         match event {
             CameraScanEvent::Status(status) => {
+                let status = localize_camera_message(&status, &self.i18n);
                 tracing::info!(scan_id, status = %status, "camera QR scan status");
                 self.import_feedback = Some(status);
             }
@@ -3911,9 +4316,10 @@ impl RootView {
     fn open_import_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.import_feedback = None;
         if !import_source_supported(self.import_source) {
-            self.import_feedback = Some(format!(
-                "{} does not provide a supported import file.",
-                import_source_label(self.import_source)
+            self.import_feedback = Some(self.i18n.text_with_str(
+                "import-unsupported-source-file",
+                "source",
+                import_source_label(self.import_source),
             ));
             cx.notify();
             return;
@@ -3923,7 +4329,7 @@ impl RootView {
             files: true,
             directories: false,
             multiple,
-            prompt: Some("Import".into()),
+            prompt: Some(self.i18n.text("import-action-label").into()),
         });
         let view = cx.entity();
         window
@@ -3938,12 +4344,15 @@ impl RootView {
                             cx.notify();
                         }
                         Ok(Err(err)) => {
-                            view.import_feedback =
-                                Some(format!("Could not open file picker: {err}"));
+                            view.import_feedback = Some(view.i18n.text_with_str(
+                                "import-file-picker-failed",
+                                "error",
+                                &err.to_string(),
+                            ));
                             cx.notify();
                         }
                         Err(_) => {
-                            view.import_feedback = Some("Import dialog channel closed".to_string());
+                            view.import_feedback = Some(view.i18n.text("import-dialog-closed"));
                             cx.notify();
                         }
                     });
@@ -3974,6 +4383,7 @@ impl RootView {
         let text = match result {
             Ok(text) => text,
             Err(error) => {
+                let error = localize_camera_message(&error, &self.i18n);
                 self.import_feedback = Some(error.clone());
                 self.state.notification = Some(error);
                 self.notification_lifetime = NotificationLifetime::default();
@@ -3995,14 +4405,15 @@ impl RootView {
             Ok(summary) => apply_import_summary_to_report(&mut report, summary),
             Err(err) => report.failed_files.push(import_failure_message(
                 ImportSource::Google,
-                "camera scan",
+                &self.i18n.text("import-camera-scan-source"),
                 &err.to_string(),
+                &self.i18n,
             )),
         }
 
-        let detail = import_run_detail(&report);
+        let detail = import_run_detail(&report, &self.i18n);
         self.import_feedback = Some(detail.clone());
-        let notification = import_result_notification(&report);
+        let notification = import_result_notification(&report, &self.i18n);
         if report.imported > 0 {
             self.import_modal_open = false;
             self.import_modal_step = ImportModalStep::SourcePicker;
@@ -4024,13 +4435,13 @@ impl RootView {
     fn submit_import_password(&mut self, cx: &mut Context<Self>) {
         let password = self.import_password.read(cx).text();
         if password.is_empty() {
-            self.import_feedback = Some("Enter the file password to continue.".to_string());
+            self.import_feedback = Some(self.i18n.text("import-password-required-feedback"));
             cx.notify();
             return;
         }
         let paths = self.import_pending_paths.clone();
         if paths.is_empty() {
-            self.import_feedback = Some("Choose an import file again.".to_string());
+            self.import_feedback = Some(self.i18n.text("import-choose-file-again"));
             self.import_modal_step = ImportModalStep::Instructions;
             cx.notify();
             return;
@@ -4061,16 +4472,19 @@ impl RootView {
             Ok(service) if service.is_ready() => {
                 for path in paths {
                     let file_name = display_file_name(&path);
-                    if let Some(error) = import_source_extension_error(source, &path) {
+                    if let Some(error) = import_source_extension_error(source, &path, &self.i18n) {
                         report.failed_files.push(error);
                         continue;
                     }
                     let Some(provider) =
                         import_source_provider_for_path(source, &path, has_password)
                     else {
-                        report.failed_files.push(format!(
-                            "{file_name}: {} is not supported.",
-                            import_source_label(source)
+                        report.failed_files.push(self.i18n.text_with_two_str(
+                            "import-provider-unsupported",
+                            "file",
+                            &file_name,
+                            "source",
+                            import_source_label(source),
                         ));
                         continue;
                     };
@@ -4086,9 +4500,7 @@ impl RootView {
                             Err(err) => {
                                 let error = err.to_string();
                                 if has_password && import_error_bad_password(&error) {
-                                    let message =
-                                        "Failed to import due to wrong password. Please try again."
-                                            .to_string();
+                                    let message = self.i18n.text("import-wrong-password-feedback");
                                     self.import_feedback = Some(message.clone());
                                     self.state.notification = Some(message);
                                     self.notification_lifetime = NotificationLifetime::default();
@@ -4108,20 +4520,24 @@ impl RootView {
                                     cx.notify();
                                     return;
                                 }
-                                report
-                                    .failed_files
-                                    .push(import_failure_message(source, &file_name, &error));
+                                report.failed_files.push(import_failure_message(
+                                    source, &file_name, &error, &self.i18n,
+                                ));
                             }
                         },
-                        Err(err) => report
-                            .failed_files
-                            .push(format!("{file_name}: failed to read file: {err}")),
+                        Err(err) => report.failed_files.push(self.i18n.text_with_two_str(
+                            "import-read-file-failed",
+                            "file",
+                            &file_name,
+                            "error",
+                            &err.to_string(),
+                        )),
                     }
                 }
 
-                let detail = import_run_detail(&report);
+                let detail = import_run_detail(&report, &self.i18n);
                 self.import_feedback = Some(detail.clone());
-                let notification = import_result_notification(&report);
+                let notification = import_result_notification(&report, &self.i18n);
                 if report.imported > 0 {
                     self.import_modal_open = false;
                     self.import_modal_step = ImportModalStep::SourcePicker;
@@ -4138,7 +4554,7 @@ impl RootView {
                     self.notification_lifetime = NotificationLifetime::default();
                 }
             }
-            Ok(_) => self.import_feedback = Some("Storage is not ready".to_string()),
+            Ok(_) => self.import_feedback = Some(self.i18n.text("notification-storage-not-ready")),
             Err(err) => self.import_feedback = Some(err.clone()),
         }
         cx.notify();
@@ -4153,14 +4569,12 @@ impl RootView {
         let password = self.export_password.read(cx).text();
         let confirmation = self.export_password_confirmation.read(cx).text();
         if password.is_empty() {
-            self.state.notification =
-                Some("Enter an export password or choose export without password".to_string());
+            self.state.notification = Some(self.i18n.text("export-enter-password-or-without"));
             cx.notify();
             return;
         }
         if password != confirmation {
-            self.state.notification =
-                Some("Export password confirmation does not match".to_string());
+            self.state.notification = Some(self.i18n.text("export-password-confirmation-mismatch"));
             cx.notify();
             return;
         }
@@ -4201,7 +4615,7 @@ impl RootView {
                         }
                         Err(_) => {
                             view.state = AuthenticatorAppState::new(AppStatus::Error(
-                                "Export dialog channel closed".to_string(),
+                                view.i18n.text("export-dialog-closed"),
                             ));
                             cx.notify();
                         }
@@ -4229,13 +4643,20 @@ impl RootView {
                             self.export_password_confirmation
                                 .update(cx, |input, cx| input.set_text("", cx));
                             self.set_export_passwords_visible(false, cx);
-                            self.state.notification =
-                                Some(format!("Exported entries to {}", display_file_name(&path)));
+                            self.state.notification = Some(self.i18n.text_with_str(
+                                "export-success",
+                                "file",
+                                &display_file_name(&path),
+                            ));
                         }
                         Err(err) => {
-                            self.state = AuthenticatorAppState::new(AppStatus::Error(format!(
-                                "Failed to write export file: {err}"
-                            )));
+                            self.state = AuthenticatorAppState::new(AppStatus::Error(
+                                self.i18n.text_with_str(
+                                    "export-write-failed",
+                                    "error",
+                                    &err.to_string(),
+                                ),
+                            ));
                         }
                     },
                     Err(err) => {
@@ -4243,7 +4664,9 @@ impl RootView {
                     }
                 }
             }
-            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Ok(_) => {
+                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
+            }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
         cx.notify();
@@ -4259,7 +4682,7 @@ impl RootView {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Use folder".into()),
+            prompt: Some(self.i18n.text("backup-use-folder").into()),
         });
         let view = cx.entity();
         window
@@ -4283,7 +4706,7 @@ impl RootView {
                         }
                         Err(_) => {
                             view.state = AuthenticatorAppState::new(AppStatus::Error(
-                                "Backup directory dialog channel closed".to_string(),
+                                view.i18n.text("backup-dialog-closed"),
                             ));
                             cx.notify();
                         }
@@ -4300,21 +4723,19 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         let Some(directory) = self.backup_directory.clone() else {
-            self.state.notification = Some("Choose a backup directory first".to_string());
+            self.state.notification = Some(self.i18n.text("backup-choose-folder-first"));
             cx.notify();
             return;
         };
         let password = self.backup_password.read(cx).text();
         let confirmation = self.backup_password_confirmation.read(cx).text();
         if password.is_empty() {
-            self.state.notification =
-                Some("Enter a backup password before enabling automatic backups".to_string());
+            self.state.notification = Some(self.i18n.text("backup-enter-password"));
             cx.notify();
             return;
         }
         if password != confirmation {
-            self.state.notification =
-                Some("Backup password confirmation does not match".to_string());
+            self.state.notification = Some(self.i18n.text("backup-password-mismatch"));
             cx.notify();
             return;
         }
@@ -4340,16 +4761,17 @@ impl RootView {
                             .update(cx, |input, cx| input.set_text("", cx));
                         self.backup_password_confirmation
                             .update(cx, |input, cx| input.set_text("", cx));
-                        self.state.notification = Some(self.backup_notification(
-                            "Automatic encrypted backup configured".to_string(),
-                        ));
+                        self.state.notification =
+                            Some(self.backup_notification(self.i18n.text("backup-configured")));
                     }
                     Err(err) => {
                         self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
                     }
                 }
             }
-            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Ok(_) => {
+                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
+            }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
         cx.notify();
@@ -4372,14 +4794,16 @@ impl RootView {
                         self.backup_password_confirmation
                             .update(cx, |input, cx| input.set_text("", cx));
                         self.state.notification =
-                            Some("Automatic encrypted backup disabled".to_string());
+                            Some(self.i18n.text("backup-disabled-notification"));
                     }
                     Err(err) => {
                         self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
                     }
                 }
             }
-            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Ok(_) => {
+                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
+            }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
         cx.notify();
@@ -4396,22 +4820,26 @@ impl RootView {
                 match self.runtime.block_on(service.run_configured_backup()) {
                     Ok(Some(summary)) => {
                         self.refresh_backup_state();
-                        self.state.notification = Some(format!(
-                            "Encrypted backup written to {}. Pruned {} old backups.",
-                            display_file_name(&summary.path),
-                            summary.pruned.len()
+                        self.state.notification = Some(self.i18n.text_with_two_str(
+                            "backup-written",
+                            "file",
+                            &display_file_name(&summary.path),
+                            "count",
+                            &summary.pruned.len().to_string(),
                         ));
                     }
                     Ok(None) => {
                         self.state.notification =
-                            Some("Automatic encrypted backup is not configured".to_string())
+                            Some(self.i18n.text("backup-not-configured-notification"))
                     }
                     Err(err) => {
                         self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
                     }
                 }
             }
-            Ok(_) => self.state.notification = Some("Storage is not ready".to_string()),
+            Ok(_) => {
+                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
+            }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
         cx.notify();
@@ -4431,20 +4859,20 @@ impl RootView {
         let password = self.proton_password.read(cx).text();
 
         if username.is_empty() {
-            self.state.notification = Some("Enter your Proton username or email".to_string());
+            self.state.notification = Some(self.i18n.text("notification-enter-proton-username"));
             cx.notify();
             return;
         }
         if password.is_empty() {
-            self.state.notification = Some("Enter your Proton password".to_string());
+            self.state.notification = Some(self.i18n.text("notification-enter-proton-password"));
             cx.notify();
             return;
         }
 
         self.proton_auth_status = ProtonAuthStatus::Busy {
-            message: "Signing in to Proton with native SRP…".to_string(),
+            message: self.i18n.text("notification-signing-in-proton"),
         };
-        self.state.notification = Some("Signing in to Proton…".to_string());
+        self.state.notification = Some(self.i18n.text("notification-signing-in-proton"));
         self.proton_password
             .update(cx, |input, cx| input.set_text("", cx));
         self.proton_second_factor_code
@@ -4489,7 +4917,8 @@ impl RootView {
                 self.ready_tab = ReadyTab::Tokens;
                 self.proton_second_factor_code
                     .update(cx, |input, cx| input.set_text("", cx));
-                self.state.notification = Some("Proton session stored; starting sync…".to_string());
+                self.state.notification =
+                    Some(self.i18n.text("notification-proton-session-stored"));
                 self.start_proton_sync(cx);
             }
             Ok(ProtonLoginOutcome::NeedsSecondFactor { pending }) => {
@@ -4498,7 +4927,7 @@ impl RootView {
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::AwaitingSecondFactor { username };
                 self.state.notification =
-                    Some("Enter the Proton two-factor authentication code.".to_string());
+                    Some(self.i18n.text("notification-enter-proton-2fa-full"));
             }
             Err(message) => {
                 self.proton_session = None;
@@ -4507,7 +4936,11 @@ impl RootView {
                 self.proton_auth_status = ProtonAuthStatus::Error {
                     message: message.clone(),
                 };
-                self.state.notification = Some(format!("Proton sign-in failed: {message}"));
+                self.state.notification = Some(self.i18n.text_with_str(
+                    "notification-proton-signin-failed",
+                    "message",
+                    &message,
+                ));
             }
         }
         cx.notify();
@@ -4524,7 +4957,8 @@ impl RootView {
 
     fn submit_proton_second_factor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut pending) = self.proton_pending_second_factor.take() else {
-            self.state.notification = Some("Start Proton sign-in first".to_string());
+            self.state.notification =
+                Some(self.i18n.text("notification-start-proton-signin-first"));
             cx.notify();
             return;
         };
@@ -4537,19 +4971,19 @@ impl RootView {
             .collect::<String>();
         if code.is_empty() {
             self.proton_pending_second_factor = Some(pending);
-            self.state.notification = Some("Enter the Proton 2FA code".to_string());
+            self.state.notification = Some(self.i18n.text("notification-enter-proton-2fa"));
             cx.notify();
             return;
         }
         let username = match &self.proton_auth_status {
             ProtonAuthStatus::AwaitingSecondFactor { username } => username.clone(),
-            _ => "Proton account".to_string(),
+            _ => self.i18n.text("proton-account-fallback"),
         };
 
         self.proton_auth_status = ProtonAuthStatus::Busy {
-            message: "Verifying Proton two-factor code…".to_string(),
+            message: self.i18n.text("notification-verifying-proton-2fa"),
         };
-        self.state.notification = Some("Verifying Proton 2FA…".to_string());
+        self.state.notification = Some(self.i18n.text("notification-verifying-proton-2fa"));
 
         let service = self.proton_session_service.clone();
         let task = self.runtime.spawn(async move {
@@ -4594,7 +5028,7 @@ impl RootView {
                 self.ready_tab = ReadyTab::Tokens;
                 self.proton_second_factor_code
                     .update(cx, |input, cx| input.set_text("", cx));
-                self.state.notification = Some("Proton 2FA accepted; starting sync…".to_string());
+                self.state.notification = Some(self.i18n.text("notification-proton-2fa-accepted"));
                 self.start_proton_sync(cx);
             }
             Ok(ProtonSecondFactorTaskResult::Failed {
@@ -4606,7 +5040,11 @@ impl RootView {
                 self.proton_pending_second_factor = Some(pending);
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::AwaitingSecondFactor { username };
-                self.state.notification = Some(format!("Proton 2FA failed: {message}"));
+                self.state.notification = Some(self.i18n.text_with_str(
+                    "notification-proton-2fa-failed",
+                    "message",
+                    &message,
+                ));
             }
             Err(message) => {
                 self.proton_session = None;
@@ -4632,7 +5070,7 @@ impl RootView {
         self.proton_auth_status = ProtonAuthStatus::SignedOut;
         self.proton_second_factor_code
             .update(cx, |input, cx| input.set_text("", cx));
-        self.state.notification = Some("Proton sign-in cancelled".to_string());
+        self.state.notification = Some(self.i18n.text("notification-proton-signin-cancelled"));
         cx.notify();
     }
 
@@ -4645,7 +5083,7 @@ impl RootView {
         if self.proton_sync_in_progress
             || matches!(self.proton_auth_status, ProtonAuthStatus::Busy { .. })
         {
-            self.state.notification = Some("Device sync is currently busy".to_string());
+            self.state.notification = Some(self.i18n.text("notification-device-sync-busy"));
             cx.notify();
             return;
         }
@@ -4672,8 +5110,10 @@ impl RootView {
         let service = match self.service.clone() {
             Ok(service) if service.is_ready() => service,
             Ok(_) => {
-                self.state.notification =
-                    Some("Unlock local storage before disabling device sync".to_string());
+                self.state.notification = Some(
+                    self.i18n
+                        .text("notification-unlock-storage-before-disabling-sync"),
+                );
                 cx.notify();
                 return;
             }
@@ -4688,9 +5128,9 @@ impl RootView {
         self.proton_key_unlock_required = false;
         self.proton_sync_queued = false;
         self.proton_auth_status = ProtonAuthStatus::Busy {
-            message: "Disabling device sync…".to_string(),
+            message: self.i18n.text("notification-sync-disabled"),
         };
-        self.state.notification = Some("Disabling device sync…".to_string());
+        self.state.notification = Some(self.i18n.text("notification-sync-disabled"));
         self.proton_second_factor_code
             .update(cx, |input, cx| input.set_text("", cx));
 
@@ -4736,7 +5176,7 @@ impl RootView {
 
     fn request_automatic_proton_sync(
         &mut self,
-        started_notification: Option<&'static str>,
+        started_notification: Option<String>,
         cx: &mut Context<Self>,
     ) {
         match auto_proton_sync_action(
@@ -4755,26 +5195,32 @@ impl RootView {
     }
 
     fn start_proton_sync(&mut self, cx: &mut Context<Self>) {
-        self.start_proton_sync_with_notification(Some("Proton sync started"), cx);
+        self.start_proton_sync_with_notification(
+            Some(self.i18n.text("notification-proton-sync-started")),
+            cx,
+        );
     }
 
     fn start_proton_sync_with_notification(
         &mut self,
-        started_notification: Option<&'static str>,
+        started_notification: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if self.proton_sync_in_progress {
-            self.state.notification = Some("Proton sync is already running".to_string());
+            self.state.notification =
+                Some(self.i18n.text("notification-proton-sync-already-running"));
             return;
         }
         let Some(session) = self.proton_session.clone() else {
-            self.state.notification = Some("Sign in to Proton before syncing".to_string());
+            self.state.notification =
+                Some(self.i18n.text("notification-sign-in-proton-before-syncing"));
             return;
         };
         let service = match self.service.clone() {
             Ok(service) if service.is_ready() => service,
             Ok(_) => {
-                self.state.notification = Some("Unlock local storage before syncing".to_string());
+                self.state.notification =
+                    Some(self.i18n.text("notification-unlock-storage-before-syncing"));
                 return;
             }
             Err(err) => {
@@ -4786,7 +5232,7 @@ impl RootView {
         self.proton_sync_in_progress = true;
         self.state.status = AppStatus::Syncing;
         if let Some(notification) = started_notification {
-            self.state.notification = Some(notification.to_string());
+            self.state.notification = Some(notification);
         }
 
         let task = self.runtime.spawn(async move {
@@ -4825,7 +5271,7 @@ impl RootView {
                 self.proton_key_unlock_required = false;
                 self.sync_modal_open = false;
                 self.ready_tab = ReadyTab::Tokens;
-                self.reload_current_items(sync_summary_message(&summary));
+                self.reload_current_items(sync_summary_message(&summary, &self.i18n));
                 true
             }
             Err(message) => {
@@ -4836,10 +5282,14 @@ impl RootView {
                     self.proton_key_password
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.refresh_codes(Some(
-                        "Enter your Proton password to unlock account keys for sync.".to_string(),
+                        self.i18n.text("notification-sync-key-unlock-required"),
                     ));
                 } else {
-                    self.refresh_codes(Some(format!("Proton sync failed: {message}")));
+                    self.refresh_codes(Some(self.i18n.text_with_str(
+                        "notification-proton-sync-failed",
+                        "message",
+                        &message,
+                    )));
                 }
                 false
             }
@@ -4865,22 +5315,28 @@ impl RootView {
 
     fn submit_proton_key_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut session) = self.proton_session.clone() else {
-            self.state.notification = Some("Sign in to Proton before unlocking keys".to_string());
+            self.state.notification = Some(
+                self.i18n
+                    .text("notification-sign-in-proton-before-unlocking-keys"),
+            );
             cx.notify();
             return;
         };
         let password = self.proton_key_password.read(cx).text();
         if password.is_empty() {
-            self.state.notification = Some("Enter your Proton password to unlock keys".to_string());
+            self.state.notification = Some(
+                self.i18n
+                    .text("notification-enter-proton-password-unlock-keys"),
+            );
             self.autofocused_password_prompt = None;
             cx.notify();
             return;
         }
 
         self.proton_auth_status = ProtonAuthStatus::Busy {
-            message: "Unlocking Proton account keys…".to_string(),
+            message: self.i18n.text("notification-unlocking-proton-keys"),
         };
-        self.state.notification = Some("Unlocking Proton account keys…".to_string());
+        self.state.notification = Some(self.i18n.text("notification-unlocking-proton-keys"));
         self.proton_key_password
             .update(cx, |input, cx| input.set_text("", cx));
 
@@ -4920,8 +5376,7 @@ impl RootView {
                 self.proton_session = Some(session);
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
-                self.state.notification =
-                    Some("Proton account keys unlocked; starting sync…".to_string());
+                self.state.notification = Some(self.i18n.text("notification-proton-keys-unlocked"));
                 self.start_proton_sync(cx);
             }
             Err(message) => {
@@ -4930,10 +5385,11 @@ impl RootView {
                     .proton_session
                     .as_ref()
                     .map(|session| session.username.clone())
-                    .unwrap_or_else(|| "Proton account".to_string());
+                    .unwrap_or_else(|| self.i18n.text("proton-account-fallback"));
                 self.proton_key_unlock_required = true;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
-                self.state.notification = Some(proton_key_unlock_failure_notification(&message));
+                self.state.notification =
+                    Some(proton_key_unlock_failure_notification(&message, &self.i18n));
                 self.autofocused_password_prompt = None;
             }
         }
@@ -4952,21 +5408,27 @@ impl RootView {
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::SignedOut;
                 self.sync_modal_open = false;
-                let mut notification = "Sync disabled".to_string();
+                let mut parts = vec![self.i18n.text("notification-sync-disabled")];
                 if report.final_sync_attempted && !report.final_sync_completed {
-                    notification.push_str("; final sync did not complete");
+                    parts.push(self.i18n.text("notification-final-sync-did-not-complete"));
                 }
                 if report.final_sync_attempted && !report.remote_sign_out_completed {
-                    notification.push_str("; remote session revoke did not complete");
+                    parts.push(
+                        self.i18n
+                            .text("notification-remote-session-revoke-did-not-complete"),
+                    );
                 }
-                notification.push('.');
-                self.reload_current_items(notification);
+                self.reload_current_items(format!("{}.", parts.join("; ")));
             }
             Err(message) => {
                 self.proton_auth_status = ProtonAuthStatus::Error {
                     message: message.clone(),
                 };
-                self.refresh_codes(Some(format!("Failed to disable sync: {message}")));
+                self.refresh_codes(Some(self.i18n.text_with_str(
+                    "notification-disable-sync-failed",
+                    "message",
+                    &message,
+                )));
             }
         }
         cx.notify();
@@ -4980,7 +5442,7 @@ impl RootView {
 
     fn copied_code(&mut self, cx: &mut Context<Self>) {
         self.notification_lifetime = NotificationLifetime::default();
-        self.state.notification = Some("Code copied to clipboard".to_string());
+        self.state.notification = Some(self.i18n.text("notification-code-copied"));
         cx.notify();
     }
 }
@@ -5002,6 +5464,7 @@ impl Render for RootView {
                     second_factor_code: self.proton_second_factor_code.clone(),
                     key_password: self.proton_key_password.clone(),
                 },
+                &self.i18n,
                 cx,
             )
             .into_any_element()
@@ -5016,6 +5479,7 @@ impl Render for RootView {
                 self.import_password_visible,
                 self.import_camera_scanning,
                 self.import_camera_preview.clone(),
+                &self.i18n,
                 cx,
             )
             .into_any_element()
@@ -5026,6 +5490,7 @@ impl Render for RootView {
                 self.export_password.clone(),
                 self.export_password_confirmation.clone(),
                 self.export_passwords_visible,
+                &self.i18n,
                 cx,
             )
             .into_any_element()
@@ -5036,6 +5501,7 @@ impl Render for RootView {
                 self.backup_password.clone(),
                 self.backup_password_confirmation.clone(),
                 self.backup_directory.clone(),
+                &self.i18n,
                 cx,
             )
             .into_any_element()
@@ -5045,6 +5511,7 @@ impl Render for RootView {
                 theme,
                 self.lock_password.clone(),
                 self.lock_password_confirmation.clone(),
+                &self.i18n,
                 cx,
             )
             .into_any_element()
@@ -5052,7 +5519,7 @@ impl Render for RootView {
         let add_modal = self
             .add_form
             .as_ref()
-            .map(|form| add_form_modal(theme, form, cx).into_any_element());
+            .map(|form| add_form_modal(theme, form, &self.i18n, cx).into_any_element());
         let delete_modal = self.pending_delete.as_ref().map(|id| {
             let display_name = self
                 .state
@@ -5061,21 +5528,22 @@ impl Render for RootView {
                 .find(|item| item.id == *id)
                 .map(|item| item_display_name(&item.issuer, &item.name))
                 .unwrap_or_else(|| "code".to_string());
-            delete_confirmation_modal(theme, id.clone(), display_name, cx).into_any_element()
+            delete_confirmation_modal(theme, id.clone(), display_name, &self.i18n, cx)
+                .into_any_element()
         });
         let reset_modal = self
             .pending_reset
-            .then(|| reset_confirmation_modal(theme, cx).into_any_element());
+            .then(|| reset_confirmation_modal(theme, &self.i18n, cx).into_any_element());
 
         let content: AnyElement = match &self.state.status {
-            AppStatus::NeedsFallbackConsent { reason } => {
-                centered_screen(fallback_consent(theme, reason.clone(), cx).into_any_element())
-                    .into_any_element()
-            }
-            AppStatus::Error(message) => {
-                centered_screen(fatal_error_panel(theme, message.clone(), cx).into_any_element())
-                    .into_any_element()
-            }
+            AppStatus::NeedsFallbackConsent { reason } => centered_screen(
+                fallback_consent(theme, reason.clone(), &self.i18n, cx).into_any_element(),
+            )
+            .into_any_element(),
+            AppStatus::Error(message) => centered_screen(
+                fatal_error_panel(theme, message.clone(), &self.i18n, cx).into_any_element(),
+            )
+            .into_any_element(),
             AppStatus::Locked => {
                 let (failed_attempts, max_attempts) = self
                     .service
@@ -5094,6 +5562,7 @@ impl Render for RootView {
                         self.unlock_password_visible,
                         failed_attempts,
                         max_attempts,
+                        &self.i18n,
                         cx,
                     )
                     .into_any_element(),
@@ -5118,6 +5587,7 @@ impl Render for RootView {
                     digit_style: self.digit_style,
                     animate_codes: self.animate_codes,
                     active_tab: self.ready_tab,
+                    i18n: &self.i18n,
                     settings: SettingsPageProps {
                         proton: ProtonSyncPanelProps {
                             status: &self.proton_auth_status,
@@ -5136,6 +5606,9 @@ impl Render for RootView {
                         hide_codes: self.hide_codes,
                         digit_style: self.digit_style,
                         animate_codes: self.animate_codes,
+                        language: self.language,
+                        language_menu_open: self.language_menu_open,
+                        i18n: &self.i18n,
                         scroll_handle: self.settings_scroll_handle.clone(),
                     },
                 },
@@ -5239,6 +5712,7 @@ struct MainContentProps<'a> {
     digit_style: DigitStyle,
     animate_codes: bool,
     active_tab: ReadyTab,
+    i18n: &'a I18n,
     settings: SettingsPageProps<'a>,
 }
 
@@ -5251,6 +5725,9 @@ struct SettingsPageProps<'a> {
     hide_codes: bool,
     digit_style: DigitStyle,
     animate_codes: bool,
+    language: LanguagePreference,
+    language_menu_open: bool,
+    i18n: &'a I18n,
     scroll_handle: ScrollHandle,
 }
 
@@ -5278,13 +5755,14 @@ fn main_content(
     div()
         .size_full()
         .flex()
-        .child(left_sidebar(theme, props.active_tab, cx))
+        .child(left_sidebar(theme, props.active_tab, props.i18n, cx))
         .child(div().flex_1().min_w_0().size_full().child(active_content))
 }
 
 fn left_sidebar(
     theme: Theme,
     active_tab: ReadyTab,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -5302,6 +5780,7 @@ fn left_sidebar(
         .gap_2()
         .child(sidebar_button(
             theme,
+            i18n.text("nav-codes"),
             ReadyTab::Tokens,
             LucideIcon::KeyRound,
             active_tab == ReadyTab::Tokens,
@@ -5309,6 +5788,7 @@ fn left_sidebar(
         ))
         .child(sidebar_button(
             theme,
+            i18n.text("nav-settings"),
             ReadyTab::Settings,
             LucideIcon::Settings,
             active_tab == ReadyTab::Settings,
@@ -5318,12 +5798,14 @@ fn left_sidebar(
 
 fn sidebar_button(
     theme: Theme,
+    label: String,
     tab: ReadyTab,
     icon: LucideIcon,
     selected: bool,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let label = tab.label();
+    let id_label = tab.label();
+    let tooltip_label = label.clone();
     let background = if selected {
         theme.background
     } else {
@@ -5337,7 +5819,7 @@ fn sidebar_button(
     };
 
     div()
-        .id(SharedString::from(format!("sidebar-{label}")))
+        .id(SharedString::from(format!("sidebar-{id_label}")))
         .w(px(40.0))
         .h(px(40.0))
         .rounded_md()
@@ -5358,13 +5840,19 @@ fn sidebar_button(
         })
         .active(|style| style.opacity(0.85))
         .child(lucide_icon(icon, 18.0))
-        .tooltip(move |_window, cx| cx.new(|_| SidebarTooltip { theme, label }).into())
+        .tooltip(move |_window, cx| {
+            cx.new(|_| SidebarTooltip {
+                theme,
+                label: tooltip_label.clone(),
+            })
+            .into()
+        })
         .on_click(listener)
 }
 
 struct SidebarTooltip {
     theme: Theme,
-    label: &'static str,
+    label: String,
 }
 
 impl Render for SidebarTooltip {
@@ -5384,7 +5872,7 @@ impl Render for SidebarTooltip {
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(self.label)
+            .child(self.label.clone())
     }
 }
 
@@ -5414,6 +5902,7 @@ fn tokens_page(
                     animate_codes: props.animate_codes,
                     menu_open,
                     search_query: &props.state.search_query,
+                    i18n: props.i18n,
                     drag_enabled,
                     syncing: item_sync_indicator_enabled(
                         props.sync_enabled,
@@ -5425,7 +5914,7 @@ fn tokens_page(
             .into_any_element()
         })
         .collect::<Vec<_>>();
-    let nav_status = nav_sync_status(props.proton_status, props.sync_in_progress);
+    let nav_status = nav_sync_status(props.proton_status, props.sync_in_progress, props.i18n);
 
     div()
         .size_full()
@@ -5439,7 +5928,11 @@ fn tokens_page(
                 .gap_2()
                 .px(px(24.0))
                 .py(px(16.0))
-                .child(primary_button("Add", cx.listener(RootView::open_add_form)))
+                .child(primary_button_with_id(
+                    "add-token",
+                    props.i18n.text("action-add"),
+                    cx.listener(RootView::open_add_form),
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -5451,7 +5944,7 @@ fn tokens_page(
                     icon_button(
                         theme,
                         LucideIcon::X,
-                        "Clear search",
+                        props.i18n.text("action-clear-search"),
                         cx.listener(RootView::clear_search),
                     )
                 }))
@@ -5464,7 +5957,7 @@ fn tokens_page(
                 })),
         )
         .when(!has_items, |this| {
-            this.child(empty_state_panel(theme, search_active, cx))
+            this.child(empty_state_panel(theme, search_active, props.i18n, cx))
         })
         .when(has_items, |this| {
             this.child(
@@ -5490,15 +5983,19 @@ fn tokens_page(
         })
 }
 
-fn nav_sync_status(status: &ProtonAuthStatus, sync_in_progress: bool) -> Option<String> {
+fn nav_sync_status(
+    status: &ProtonAuthStatus,
+    sync_in_progress: bool,
+    i18n: &I18n,
+) -> Option<String> {
     if sync_in_progress {
-        return Some("Syncing…".to_string());
+        return Some(i18n.text("status-syncing"));
     }
 
     match status {
-        ProtonAuthStatus::Authenticated { .. } => Some("Connected".to_string()),
-        ProtonAuthStatus::AwaitingSecondFactor { .. } => Some("2FA required".to_string()),
-        ProtonAuthStatus::Error { .. } => Some("Sync error".to_string()),
+        ProtonAuthStatus::Authenticated { .. } => Some(i18n.text("status-connected")),
+        ProtonAuthStatus::AwaitingSecondFactor { .. } => Some(i18n.text("status-2fa-required")),
+        ProtonAuthStatus::Error { .. } => Some(i18n.text("status-sync-error")),
         ProtonAuthStatus::Busy { message } => Some(message.clone()),
         ProtonAuthStatus::SignedOut => None,
     }
@@ -5507,17 +6004,18 @@ fn nav_sync_status(status: &ProtonAuthStatus, sync_in_progress: bool) -> Option<
 fn empty_state_panel(
     theme: Theme,
     search_active: bool,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let title = if search_active {
-        "No entries matching your search"
+        i18n.text("empty-search-title")
     } else {
-        "No codes yet"
+        i18n.text("empty-vault-title")
     };
     let message = if search_active {
-        "Try a different issuer or account name."
+        i18n.text("empty-search-message")
     } else {
-        "Create a code or import an existing authenticator export."
+        i18n.text("empty-vault-message")
     };
 
     div().flex_1().flex().items_center().justify_center().child(
@@ -5536,12 +6034,14 @@ fn empty_state_panel(
                     div()
                         .flex()
                         .gap_2()
-                        .child(primary_button(
-                            "Create new code",
+                        .child(primary_button_with_id(
+                            "empty-create-new-code",
+                            i18n.text("action-create-new-code"),
                             cx.listener(RootView::open_add_form),
                         ))
-                        .child(secondary_button(
-                            "Import",
+                        .child(secondary_button_with_id(
+                            "empty-import",
+                            i18n.text("action-import"),
                             cx.listener(RootView::open_import_modal),
                         )),
                 )
@@ -5692,32 +6192,47 @@ fn settings_page(
     props: &SettingsPageProps<'_>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
+    let i18n = props.i18n;
     let hide_label = if props.hide_codes {
-        "Show codes"
+        i18n.text("action-show-codes")
     } else {
-        "Hide codes"
+        i18n.text("action-hide-codes")
     };
     let animate_label = if props.animate_codes {
-        "Disable"
+        i18n.text("action-disable")
     } else {
-        "Enable"
+        i18n.text("action-enable")
     };
-    let theme_detail = format!("Current: {}", props.theme_mode.label());
-    let digit_detail = format!("Current: {}", props.digit_style.label());
+    let theme_detail = i18n.text_with_str(
+        "settings-current-value",
+        "value",
+        &theme_mode_label(props.theme_mode, i18n),
+    );
+    let digit_detail = i18n.text_with_str(
+        "settings-current-value",
+        "value",
+        &digit_style_label(props.digit_style, i18n),
+    );
+    let language_detail = i18n.text_with_str(
+        "settings-language-detail",
+        "value",
+        &language_preference_label(props.language, i18n),
+    );
     let backup_directory = props
         .backup_directory
         .as_ref()
         .map(|path| path.display().to_string())
-        .unwrap_or_else(|| "No backup folder selected".to_string());
+        .unwrap_or_else(|| i18n.text("settings-no-backup-folder"));
     let backup_detail = backup_settings_detail(
         props.backup_directory.as_ref(),
         props.last_backup_epoch,
         unix_now() as i64,
+        i18n,
     );
     let mut backup_rows = vec![
         settings_row(
             theme,
-            "Automatic backups",
+            i18n.text("settings-automatic-backups"),
             backup_detail,
             sync_toggle(
                 theme,
@@ -5733,10 +6248,14 @@ fn settings_page(
         backup_rows.push(
             settings_row(
                 theme,
-                "Backup folder",
+                i18n.text("settings-backup-folder"),
                 backup_directory,
-                secondary_button("Change", cx.listener(RootView::open_backup_modal))
-                    .into_any_element(),
+                secondary_button_with_id(
+                    "backup-folder-change",
+                    i18n.text("action-change"),
+                    cx.listener(RootView::open_backup_modal),
+                )
+                .into_any_element(),
             )
             .into_any_element(),
         );
@@ -5757,105 +6276,144 @@ fn settings_page(
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(div().text_xl().child("Settings"))
+                .child(div().text_xl().child(i18n.text("settings-title")))
                 .children(
                     (props.storage_key_source == Some(StorageKeySource::Fallback))
-                        .then(|| fallback_storage_warning(theme, cx).into_any_element()),
+                        .then(|| fallback_storage_warning(theme, i18n, cx).into_any_element()),
                 )
                 .child(settings_section(
                     theme,
-                    "Security",
+                    i18n.text("settings-security"),
                     vec![
-                        sync_settings_row(theme, &props.proton, cx).into_any_element(),
+                        sync_settings_row(theme, &props.proton, i18n, cx).into_any_element(),
                         settings_row(
                             theme,
-                            "App lock",
-                            app_lock_detail(props.storage_key_source),
-                            app_lock_selector(theme, props.storage_key_source, cx)
+                            i18n.text("settings-app-lock"),
+                            app_lock_detail(props.storage_key_source, i18n),
+                            app_lock_selector(theme, props.storage_key_source, i18n, cx)
                                 .into_any_element(),
                         )
                         .into_any_element(),
                         settings_row(
                             theme,
-                            "Hide codes",
-                            "Mask current and next one-time codes on cards.".to_string(),
-                            secondary_button(hide_label, cx.listener(RootView::toggle_hide_codes))
-                                .into_any_element(),
+                            i18n.text("settings-hide-codes"),
+                            i18n.text("settings-hide-codes-detail"),
+                            secondary_button_with_id(
+                                "hide-codes-toggle",
+                                hide_label,
+                                cx.listener(RootView::toggle_hide_codes),
+                            )
+                            .into_any_element(),
                         )
                         .into_any_element(),
                     ],
                 ))
-                .child(settings_section(theme, "Backups", backup_rows))
                 .child(settings_section(
                     theme,
-                    "Appearance",
+                    i18n.text("settings-backups"),
+                    backup_rows,
+                ))
+                .child(settings_section(
+                    theme,
+                    i18n.text("settings-appearance"),
                     vec![
                         settings_row(
                             theme,
-                            "Theme",
+                            i18n.text("settings-language"),
+                            language_detail,
+                            language_selector(
+                                theme,
+                                props.language,
+                                props.language_menu_open,
+                                i18n,
+                                cx,
+                            )
+                            .into_any_element(),
+                        )
+                        .into_any_element(),
+                        settings_row(
+                            theme,
+                            i18n.text("settings-theme"),
                             theme_detail,
-                            theme_mode_selector(theme, props.theme_mode, cx).into_any_element(),
+                            theme_mode_selector(theme, props.theme_mode, i18n, cx)
+                                .into_any_element(),
                         )
                         .into_any_element(),
                         settings_row(
                             theme,
-                            "Digit style",
+                            i18n.text("settings-digit-style"),
                             digit_detail,
-                            digit_style_selector(theme, props.digit_style, cx).into_any_element(),
+                            digit_style_selector(theme, props.digit_style, i18n, cx)
+                                .into_any_element(),
                         )
                         .into_any_element(),
                         settings_row(
                             theme,
-                            "Animate code change",
-                            "Fade the current code when a new period starts.".to_string(),
-                            secondary_button(animate_label, cx.listener(RootView::toggle_animate_codes))
-                                .into_any_element(),
+                            i18n.text("settings-animate-code-change"),
+                            i18n.text("settings-animate-code-change-detail"),
+                            secondary_button_with_id(
+                                "animate-codes-toggle",
+                                animate_label,
+                                cx.listener(RootView::toggle_animate_codes),
+                            )
+                            .into_any_element(),
                         )
                         .into_any_element(),
                     ],
                 ))
                 .child(settings_section(
                     theme,
-                    "Manage your data",
+                    i18n.text("settings-manage-data"),
                     vec![
                         settings_row(
                             theme,
-                            "Import",
-                            "Choose an authenticator app export.".to_string(),
-                            primary_button("Import", cx.listener(RootView::open_import_modal))
-                                .into_any_element(),
+                            i18n.text("action-import"),
+                            i18n.text("settings-import-detail"),
+                            primary_button_with_id(
+                                "settings-import",
+                                i18n.text("action-import"),
+                                cx.listener(RootView::open_import_modal),
+                            )
+                            .into_any_element(),
                         )
                         .into_any_element(),
                         settings_row(
                             theme,
-                            "Export",
-                            "Save a Proton Authenticator JSON export.".to_string(),
-                            primary_button("Export", cx.listener(RootView::open_export_modal))
-                                .into_any_element(),
+                            i18n.text("action-export"),
+                            i18n.text("settings-export-detail"),
+                            primary_button_with_id(
+                                "settings-export",
+                                i18n.text("action-export"),
+                                cx.listener(RootView::open_export_modal),
+                            )
+                            .into_any_element(),
                         )
                         .into_any_element(),
                         settings_row(
                             theme,
-                            "Reset local data",
-                            "Remove local entries, keys, settings, and backup state from this device."
-                                .to_string(),
-                            danger_button("Reset", cx.listener(RootView::request_local_reset))
-                                .into_any_element(),
+                            i18n.text("settings-reset-local-data"),
+                            i18n.text("settings-reset-local-data-detail"),
+                            danger_button_with_id(
+                                "settings-reset",
+                                i18n.text("action-reset"),
+                                cx.listener(RootView::request_local_reset),
+                            )
+                            .into_any_element(),
                         )
                         .into_any_element(),
                     ],
                 ))
                 .child(settings_section(
                     theme,
-                    "Support",
+                    i18n.text("settings-support"),
                     vec![
                         settings_row(
                             theme,
-                            "How to use",
-                            "Open the Baryon project page and documentation.".to_string(),
+                            i18n.text("settings-how-to-use"),
+                            i18n.text("settings-how-to-use-detail"),
                             secondary_button_with_id(
                                 "support-how-to-use-open",
-                                "Open",
+                                i18n.text("action-open"),
                                 cx.listener(RootView::open_how_to_use),
                             )
                             .into_any_element(),
@@ -5863,11 +6421,11 @@ fn settings_page(
                         .into_any_element(),
                         settings_row(
                             theme,
-                            "Report an issue",
-                            "Open the Baryon Radicle issue tracker.".to_string(),
+                            i18n.text("settings-report-issue"),
+                            i18n.text("settings-report-issue-detail"),
                             secondary_button_with_id(
                                 "support-report-issue-open",
-                                "Open",
+                                i18n.text("action-open"),
                                 cx.listener(RootView::open_report_issue),
                             )
                             .into_any_element(),
@@ -5875,11 +6433,11 @@ fn settings_page(
                         .into_any_element(),
                         settings_row(
                             theme,
-                            "View logs",
-                            "Open the native log folder containing baryon.log.".to_string(),
+                            i18n.text("settings-view-logs"),
+                            i18n.text("settings-view-logs-detail"),
                             secondary_button_with_id(
                                 "support-view-logs-open",
-                                "Open",
+                                i18n.text("action-open"),
                                 cx.listener(RootView::open_logs_folder),
                             )
                             .into_any_element(),
@@ -5887,7 +6445,7 @@ fn settings_page(
                         .into_any_element(),
                     ],
                 ))
-                .child(about_baryon_section(theme)),
+                .child(about_baryon_section(theme, i18n)),
         );
 
     div()
@@ -5897,10 +6455,10 @@ fn settings_page(
         .child(settings_scrollbar(theme, &props.scroll_handle).into_any_element())
 }
 
-fn about_baryon_section(theme: Theme) -> impl IntoElement {
+fn about_baryon_section(theme: Theme, i18n: &I18n) -> impl IntoElement {
     settings_section(
         theme,
-        "About Baryon",
+        i18n.text("settings-about"),
         vec![
             div()
                 .flex()
@@ -5920,13 +6478,13 @@ fn about_baryon_section(theme: Theme) -> impl IntoElement {
                             div()
                                 .text_size(px(13.0))
                                 .text_color(theme.muted_text)
-                                .child(about_baryon_version_label()),
+                                .child(about_baryon_version_label(i18n)),
                         )
                         .child(
                             div()
                                 .text_size(px(13.0))
                                 .text_color(theme.muted_text)
-                                .child(about_baryon_unofficial_note()),
+                                .child(about_baryon_unofficial_note(i18n)),
                         ),
                 )
                 .into_any_element(),
@@ -5934,17 +6492,18 @@ fn about_baryon_section(theme: Theme) -> impl IntoElement {
     )
 }
 
-fn about_baryon_version_label() -> String {
-    format!("Version {}", env!("CARGO_PKG_VERSION"))
+fn about_baryon_version_label(i18n: &I18n) -> String {
+    i18n.text_with_str("about-version", "version", env!("CARGO_PKG_VERSION"))
 }
 
-fn about_baryon_unofficial_note() -> &'static str {
-    "Unofficial native authenticator client for Proton Authenticator sync."
+fn about_baryon_unofficial_note(i18n: &I18n) -> String {
+    i18n.text("about-note")
 }
 
 fn sync_auth_modal(
     theme: Theme,
     props: ProtonSyncPanelProps<'_>,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     modal_overlay(
@@ -5955,11 +6514,11 @@ fn sync_auth_modal(
             theme,
             px(600.0),
             if props.key_unlock_required {
-                "Unlock Proton keys"
+                i18n.text("sync-modal-unlock-title")
             } else {
-                "Device sync"
+                i18n.text("sync-modal-title")
             },
-            proton_sync_panel(theme, props, cx).into_any_element(),
+            proton_sync_panel(theme, props, i18n, cx).into_any_element(),
             cx.listener(RootView::close_sync_modal),
         ),
     )
@@ -6002,6 +6561,7 @@ fn lock_modal(
     theme: Theme,
     password: Entity<TextInput>,
     confirmation: Entity<TextInput>,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     modal_overlay(
@@ -6011,8 +6571,8 @@ fn lock_modal(
             "lock-modal-panel",
             theme,
             px(520.0),
-            "App lock",
-            app_lock_panel(theme, password, confirmation, cx).into_any_element(),
+            i18n.text("modal-app-lock-title"),
+            app_lock_panel(theme, password, confirmation, i18n, cx).into_any_element(),
             cx.listener(RootView::close_lock_modal),
         ),
     )
@@ -6023,6 +6583,7 @@ fn backup_modal(
     backup_password: Entity<TextInput>,
     backup_password_confirmation: Entity<TextInput>,
     backup_directory: Option<PathBuf>,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     modal_overlay(
@@ -6032,12 +6593,13 @@ fn backup_modal(
             "backup-modal-panel",
             theme,
             px(520.0),
-            "Automatic backups",
+            i18n.text("modal-backups-title"),
             backup_panel(
                 theme,
                 backup_password,
                 backup_password_confirmation,
                 backup_directory,
+                i18n,
                 cx,
             )
             .into_any_element(),
@@ -6055,6 +6617,7 @@ fn import_modal(
     import_password_visible: bool,
     import_camera_scanning: bool,
     import_camera_preview: Option<Arc<Image>>,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let (title, width, body) = import_modal_body(
@@ -6066,6 +6629,7 @@ fn import_modal(
         import_password_visible,
         import_camera_scanning,
         import_camera_preview,
+        i18n,
         cx,
     );
     modal_overlay(
@@ -6091,19 +6655,24 @@ fn import_modal_body(
     import_password_visible: bool,
     import_camera_scanning: bool,
     import_camera_preview: Option<Arc<Image>>,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> (SharedString, gpui::Pixels, AnyElement) {
     match step {
         ImportModalStep::SourcePicker => (
-            SharedString::from("Import codes"),
+            SharedString::from(i18n.text("import-codes-title")),
             px(360.0),
-            import_source_picker(theme, cx).into_any_element(),
+            import_source_picker(theme, i18n, cx).into_any_element(),
         ),
         ImportModalStep::Instructions => {
             let title = if import_source_supported(import_source) {
-                format!("Import codes from {}", import_source_label(import_source))
+                i18n.text_with_str(
+                    "import-codes-from",
+                    "source",
+                    import_source_label(import_source),
+                )
             } else {
-                "No export available".to_string()
+                i18n.text("import-no-export-title")
             };
             (
                 SharedString::from(title),
@@ -6114,13 +6683,14 @@ fn import_modal_body(
                     import_feedback,
                     import_camera_scanning,
                     import_camera_preview,
+                    i18n,
                     cx,
                 )
                 .into_any_element(),
             )
         }
         ImportModalStep::Password => (
-            SharedString::from("Protected file"),
+            SharedString::from(i18n.text("import-protected-file-title")),
             px(420.0),
             import_password_panel(
                 theme,
@@ -6128,6 +6698,7 @@ fn import_modal_body(
                 import_feedback,
                 import_password,
                 import_password_visible,
+                i18n,
                 cx,
             )
             .into_any_element(),
@@ -6140,6 +6711,7 @@ fn export_modal(
     export_password: Entity<TextInput>,
     export_password_confirmation: Entity<TextInput>,
     export_passwords_visible: bool,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     modal_overlay(
@@ -6149,12 +6721,13 @@ fn export_modal(
             "export-modal-panel",
             theme,
             px(460.0),
-            "Set export password",
+            i18n.text("modal-export-title"),
             export_panel(
                 theme,
                 export_password,
                 export_password_confirmation,
                 export_passwords_visible,
+                i18n,
                 cx,
             )
             .into_any_element(),
@@ -6166,17 +6739,22 @@ fn export_modal(
 fn sync_settings_row(
     theme: Theme,
     props: &ProtonSyncPanelProps<'_>,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let detail = match props.status {
-        ProtonAuthStatus::SignedOut => "Disabled".to_string(),
+        ProtonAuthStatus::SignedOut => i18n.text("settings-sync-disabled"),
         ProtonAuthStatus::Busy { message } => message.clone(),
-        ProtonAuthStatus::AwaitingSecondFactor { .. } => "Two-factor code required".to_string(),
-        ProtonAuthStatus::Authenticated { username } => format!("Enabled for {username}"),
-        ProtonAuthStatus::Error { .. } if props.has_session => {
-            "Enabled, temporarily unavailable".to_string()
+        ProtonAuthStatus::AwaitingSecondFactor { .. } => {
+            i18n.text("settings-sync-two-factor-required")
         }
-        ProtonAuthStatus::Error { .. } => "Disabled".to_string(),
+        ProtonAuthStatus::Authenticated { username } => {
+            i18n.text_with_str("settings-sync-enabled-for", "username", username)
+        }
+        ProtonAuthStatus::Error { .. } if props.has_session => {
+            i18n.text("settings-sync-enabled-unavailable")
+        }
+        ProtonAuthStatus::Error { .. } => i18n.text("settings-sync-disabled"),
     };
     let control = sync_toggle(
         theme,
@@ -6186,10 +6764,19 @@ fn sync_settings_row(
     )
     .into_any_element();
 
-    settings_row(theme, "Sync between devices", detail, control)
+    settings_row(
+        theme,
+        i18n.text("settings-sync-between-devices"),
+        detail,
+        control,
+    )
 }
 
-fn fallback_storage_warning(theme: Theme, cx: &mut Context<RootView>) -> impl IntoElement {
+fn fallback_storage_warning(
+    theme: Theme,
+    i18n: &I18n,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
     div()
         .rounded_md()
         .border_1()
@@ -6206,38 +6793,34 @@ fn fallback_storage_warning(theme: Theme, cx: &mut Context<RootView>) -> impl In
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child("Storage key is kept locally")
+                .child(i18n.text("settings-storage-key-local-title"))
                 .child(
                     div()
                         .text_size(px(13.0))
                         .text_color(theme.muted_text)
-                        .child("Local data is encrypted, but Secret Service is safer for storing the encryption key."),
+                        .child(i18n.text("settings-storage-key-local-detail")),
                 ),
         )
-        .child(secondary_button(
-            "Secure now",
+        .child(secondary_button_with_id(
+            "secure-fallback-storage",
+            i18n.text("action-secure-now"),
             cx.listener(RootView::secure_fallback_storage),
         ))
 }
 
-fn app_lock_detail(source: Option<StorageKeySource>) -> String {
+fn app_lock_detail(source: Option<StorageKeySource>, i18n: &I18n) -> String {
     match source {
-        Some(StorageKeySource::Password) => {
-            "Current: Password. Local storage requires this password on startup.".to_string()
-        }
-        Some(StorageKeySource::Fallback) => {
-            "Current: None. Storage uses local fallback key storage.".to_string()
-        }
-        Some(StorageKeySource::Keyring) => {
-            "Current: None. Storage key is kept in Secret Service.".to_string()
-        }
-        None => "Current state is unavailable.".to_string(),
+        Some(StorageKeySource::Password) => i18n.text("settings-app-lock-password"),
+        Some(StorageKeySource::Fallback) => i18n.text("settings-app-lock-fallback"),
+        Some(StorageKeySource::Keyring) => i18n.text("settings-app-lock-keyring"),
+        None => i18n.text("settings-app-lock-unavailable"),
     }
 }
 
 fn app_lock_selector(
     theme: Theme,
     source: Option<StorageKeySource>,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let password_enabled = source == Some(StorageKeySource::Password);
@@ -6245,18 +6828,20 @@ fn app_lock_selector(
     div()
         .flex()
         .gap_1()
-        .child(choice_button(
+        .child(choice_button_with_id(
             theme,
-            "None",
+            "app-lock-none",
+            i18n.text("settings-none"),
             !password_enabled,
             cx.listener(RootView::disable_password_lock),
         ))
-        .child(choice_button(
+        .child(choice_button_with_id(
             theme,
+            "app-lock-password",
             if password_enabled {
-                "Change password"
+                i18n.text("settings-change-password")
             } else {
-                "Password"
+                i18n.text("settings-password")
             },
             password_enabled,
             cx.listener(RootView::open_lock_modal),
@@ -6267,33 +6852,48 @@ fn backup_settings_detail(
     directory: Option<&PathBuf>,
     last_backup_epoch: Option<i64>,
     now_epoch: i64,
+    i18n: &I18n,
 ) -> String {
-    let retention = "Only the last 5 daily backups are kept.";
+    let retention = i18n.text("settings-backup-retention");
     match directory {
         Some(path) => match last_backup_epoch {
-            Some(epoch) => format!(
-                "Enabled: {}. {} {}",
-                path.display(),
-                last_backup_relative_label(epoch, now_epoch),
-                retention
+            Some(epoch) => i18n.text_with_three_str(
+                "settings-backup-enabled-with-date",
+                "path",
+                &path.display().to_string(),
+                "date",
+                &last_backup_relative_label(epoch, now_epoch, i18n),
+                "retention",
+                &retention,
             ),
-            None => format!("Enabled: {}. {retention}", path.display()),
+            None => i18n.text_with_two_str(
+                "settings-backup-enabled",
+                "path",
+                &path.display().to_string(),
+                "retention",
+                &retention,
+            ),
         },
-        None => format!("Not configured. {retention}"),
+        None => i18n.text_with_str("settings-backup-not-configured", "retention", &retention),
     }
 }
 
-fn last_backup_relative_label(epoch: i64, now_epoch: i64) -> String {
+fn last_backup_relative_label(epoch: i64, now_epoch: i64, i18n: &I18n) -> String {
     let elapsed = now_epoch.saturating_sub(epoch);
     let days = elapsed / 86_400;
     match days {
-        0 => "Last backup: today.".to_string(),
-        1 => "Last backup: yesterday.".to_string(),
-        days => format!("Last backup: {days} days ago."),
+        0 => i18n.text("settings-last-backup-today"),
+        1 => i18n.text("settings-last-backup-yesterday"),
+        days => i18n.text_with_number("settings-last-backup-days", "days", days),
     }
 }
 
-fn add_form_modal(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {
+fn add_form_modal(
+    theme: Theme,
+    form: &AddForm,
+    i18n: &I18n,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
     modal_overlay(
         "entry-form-modal-overlay",
         theme,
@@ -6302,12 +6902,12 @@ fn add_form_modal(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
             theme,
             px(560.0),
             if form.editing_id.is_some() {
-                "Edit code"
+                i18n.text("add-edit-title")
             } else {
-                "New code"
+                i18n.text("add-new-title")
             },
-            add_form_panel(theme, form, cx).into_any_element(),
-            add_form_footer(theme, form, cx).into_any_element(),
+            add_form_panel(theme, form, i18n, cx).into_any_element(),
+            add_form_footer(theme, form, i18n, cx).into_any_element(),
             &form.scroll_handle,
             cx.listener(RootView::cancel_add_form),
         ),
@@ -6318,9 +6918,10 @@ fn delete_confirmation_modal(
     theme: Theme,
     id: String,
     display_name: String,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
-    let title = format!("Delete \"{display_name}\"");
+    let title = i18n.text_with_str("delete-title", "name", &display_name);
     modal_overlay(
         "delete-modal-overlay",
         theme,
@@ -6329,13 +6930,17 @@ fn delete_confirmation_modal(
             theme,
             px(460.0),
             title,
-            delete_confirmation(theme, id, cx).into_any_element(),
+            delete_confirmation(theme, id, i18n, cx).into_any_element(),
             cx.listener(RootView::cancel_delete),
         ),
     )
 }
 
-fn reset_confirmation_modal(theme: Theme, cx: &mut Context<RootView>) -> impl IntoElement {
+fn reset_confirmation_modal(
+    theme: Theme,
+    i18n: &I18n,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
     modal_overlay(
         "reset-modal-overlay",
         theme,
@@ -6343,15 +6948,20 @@ fn reset_confirmation_modal(theme: Theme, cx: &mut Context<RootView>) -> impl In
             "reset-modal-panel",
             theme,
             px(520.0),
-            "Reset local data",
-            reset_confirmation(theme, cx).into_any_element(),
+            i18n.text("reset-title"),
+            reset_confirmation(theme, i18n, cx).into_any_element(),
             cx.listener(RootView::cancel_local_reset),
         ),
     )
 }
 
-fn settings_section(theme: Theme, title: &'static str, rows: Vec<AnyElement>) -> impl IntoElement {
+fn settings_section(
+    theme: Theme,
+    title: impl Into<SharedString>,
+    rows: Vec<AnyElement>,
+) -> impl IntoElement {
     let row_count = rows.len();
+    let title = title.into();
 
     div()
         .flex()
@@ -6382,10 +6992,13 @@ fn settings_row_has_separator(index: usize, row_count: usize) -> bool {
 
 fn settings_row(
     theme: Theme,
-    label: &'static str,
-    detail: String,
+    label: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
     control: AnyElement,
 ) -> impl IntoElement {
+    let label = label.into();
+    let detail = detail.into();
+
     div()
         .flex()
         .justify_between()
@@ -6412,29 +7025,68 @@ fn settings_row(
         .child(div().flex_shrink_0().child(control))
 }
 
+fn theme_mode_label(mode: ThemeMode, i18n: &I18n) -> String {
+    match mode {
+        ThemeMode::Automatic => i18n.text("settings-theme-automatic"),
+        ThemeMode::Dark => i18n.text("settings-theme-dark"),
+        ThemeMode::Light => i18n.text("settings-theme-light"),
+    }
+}
+
+fn digit_style_label(style: DigitStyle, i18n: &I18n) -> String {
+    match style {
+        DigitStyle::Plain => i18n.text("settings-digit-style-plain"),
+        DigitStyle::Boxed => i18n.text("settings-digit-style-boxed"),
+    }
+}
+
+fn language_preference_label(language: LanguagePreference, i18n: &I18n) -> String {
+    match language {
+        LanguagePreference::System => i18n.text("language-system"),
+        other => language_label(other, i18n),
+    }
+}
+
+fn language_label(language: LanguagePreference, i18n: &I18n) -> String {
+    match language {
+        LanguagePreference::System => i18n.text("language-system"),
+        LanguagePreference::English => i18n.text("language-english"),
+        LanguagePreference::Russian => i18n.text("language-russian"),
+        LanguagePreference::Japanese => i18n.text("language-japanese"),
+        LanguagePreference::ChineseSimplified => i18n.text("language-chinese-simplified"),
+        LanguagePreference::ChineseTraditional => i18n.text("language-chinese-traditional"),
+        LanguagePreference::Spanish => i18n.text("language-spanish"),
+        LanguagePreference::German => i18n.text("language-german"),
+    }
+}
+
 fn theme_mode_selector(
     theme: Theme,
     selected: ThemeMode,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
         .flex()
         .gap_1()
-        .child(choice_button(
+        .child(choice_button_with_id(
             theme,
-            ThemeMode::Automatic.label(),
+            "theme-auto",
+            theme_mode_label(ThemeMode::Automatic, i18n),
             selected == ThemeMode::Automatic,
             cx.listener(RootView::set_theme_automatic),
         ))
-        .child(choice_button(
+        .child(choice_button_with_id(
             theme,
-            ThemeMode::Dark.label(),
+            "theme-dark",
+            theme_mode_label(ThemeMode::Dark, i18n),
             selected == ThemeMode::Dark,
             cx.listener(RootView::set_theme_dark),
         ))
-        .child(choice_button(
+        .child(choice_button_with_id(
             theme,
-            ThemeMode::Light.label(),
+            "theme-light",
+            theme_mode_label(ThemeMode::Light, i18n),
             selected == ThemeMode::Light,
             cx.listener(RootView::set_theme_light),
         ))
@@ -6443,23 +7095,159 @@ fn theme_mode_selector(
 fn digit_style_selector(
     theme: Theme,
     selected: DigitStyle,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
         .flex()
         .gap_1()
-        .child(choice_button(
+        .child(choice_button_with_id(
             theme,
-            DigitStyle::Plain.label(),
+            "digit-plain",
+            digit_style_label(DigitStyle::Plain, i18n),
             selected == DigitStyle::Plain,
             cx.listener(RootView::set_digit_style_plain),
         ))
-        .child(choice_button(
+        .child(choice_button_with_id(
             theme,
-            DigitStyle::Boxed.label(),
+            "digit-boxed",
+            digit_style_label(DigitStyle::Boxed, i18n),
             selected == DigitStyle::Boxed,
             cx.listener(RootView::set_digit_style_boxed),
         ))
+}
+
+fn language_selector(
+    theme: Theme,
+    selected: LanguagePreference,
+    open: bool,
+    i18n: &I18n,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let selected_label = language_preference_label(selected, i18n);
+    let options = LANGUAGE_CHOICES
+        .into_iter()
+        .map(|language| {
+            language_option_row(
+                theme,
+                language,
+                language_preference_label(language, i18n),
+                selected == language,
+                cx,
+            )
+            .into_any_element()
+        })
+        .collect::<Vec<_>>();
+
+    div()
+        .id("language-select")
+        .relative()
+        .w(px(260.0))
+        .child(
+            div()
+                .id("language-select-button")
+                .h(px(32.0))
+                .w_full()
+                .px_2()
+                .rounded_md()
+                .border_1()
+                .border_color(if open { theme.accent } else { theme.border })
+                .bg(theme.background)
+                .text_color(theme.text)
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .hover(move |style| style.bg(theme.panel_hover))
+                .active(|style| style.opacity(0.85))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(RootView::toggle_language_menu))
+                .child(div().min_w_0().flex_1().truncate().child(selected_label))
+                .child(lucide_icon(
+                    if open {
+                        LucideIcon::ChevronUp
+                    } else {
+                        LucideIcon::ChevronDown
+                    },
+                    16.0,
+                )),
+        )
+        .children(open.then(|| {
+            deferred(
+                anchored()
+                    .position_mode(AnchoredPositionMode::Local)
+                    .offset(point(px(0.0), px(36.0)))
+                    .snap_to_window_with_margin(Edges::all(px(8.0)))
+                    .child(
+                        div()
+                            .id("language-select-menu")
+                            .w(px(260.0))
+                            .rounded_md()
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.panel)
+                            .p(px(4.0))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                if this.language_menu_open {
+                                    this.language_menu_open = false;
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                            }))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .children(options),
+                    ),
+            )
+            .with_priority(10_000)
+        }))
+}
+
+fn language_option_row(
+    theme: Theme,
+    language: LanguagePreference,
+    label: String,
+    selected: bool,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!(
+            "language-option-{}",
+            language.as_setting()
+        )))
+        .h(px(28.0))
+        .w_full()
+        .rounded_md()
+        .px_2()
+        .text_size(px(13.0))
+        .bg(if selected {
+            theme.panel_hover
+        } else {
+            theme.background
+        })
+        .text_color(if selected {
+            theme.text
+        } else {
+            theme.muted_text
+        })
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .hover(move |style| style.bg(theme.panel_hover).text_color(theme.text))
+        .active(|style| style.opacity(0.85))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.set_language_preference(language, cx);
+        }))
+        .child(div().min_w_0().flex_1().truncate().child(label))
+        .children(selected.then(|| lucide_icon(LucideIcon::Check, 14.0)))
 }
 
 fn unlock_panel(
@@ -6468,6 +7256,7 @@ fn unlock_panel(
     password_visible: bool,
     failed_attempts: u8,
     max_attempts: u8,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -6479,15 +7268,15 @@ fn unlock_panel(
         .flex()
         .flex_col()
         .gap_3()
-        .child(div().text_xl().child("Storage is locked"))
+        .child(div().text_xl().child(i18n.text("unlock-title")))
         .child(
             div()
                 .text_color(theme.muted_text)
-                .child("Enter the password used to derive the local storage key."),
+                .child(i18n.text("unlock-message")),
         )
         .child(labeled_input_with_action(
             theme,
-            "Password",
+            i18n.text("password-placeholder"),
             password,
             password_visibility_button(
                 theme,
@@ -6500,32 +7289,36 @@ fn unlock_panel(
         .children((failed_attempts > 0).then(|| {
             let remaining_attempts = max_attempts.saturating_sub(failed_attempts);
             let attempt_word = if remaining_attempts == 1 {
-                "attempt"
+                i18n.text("unlock-attempt-one")
             } else {
-                "attempts"
+                i18n.text("unlock-attempt-other")
             };
-            div()
-                .text_color(theme.danger)
-                .child(format!(
-                    "Wrong password. {remaining_attempts} {attempt_word} left; at the limit, local data and the saved Proton session are cleared."
-                ))
+            div().text_color(theme.danger).child(i18n.text_with_two_str(
+                "unlock-wrong-password",
+                "remaining",
+                &remaining_attempts.to_string(),
+                "attempts",
+                &attempt_word,
+            ))
         }))
         .child(
             div()
                 .flex()
                 .gap_2()
-                .child(primary_button(
-                    "Unlock",
+                .child(primary_button_with_id(
+                    "unlock-storage",
+                    i18n.text("action-unlock"),
                     cx.listener(RootView::unlock_with_password),
                 ))
-                .child(danger_button(
-                    "Reset local data",
+                .child(danger_button_with_id(
+                    "unlock-reset-local-data",
+                    i18n.text("settings-reset-local-data"),
                     cx.listener(RootView::request_local_reset),
                 )),
         )
 }
 
-fn device_sync_intro(theme: Theme) -> impl IntoElement {
+fn device_sync_intro(theme: Theme, i18n: &I18n) -> impl IntoElement {
     div()
         .rounded_md()
         .border_1()
@@ -6535,28 +7328,25 @@ fn device_sync_intro(theme: Theme) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap_1()
-        .child("Device sync")
+        .child(i18n.text("sync-device-title"))
         .child(
             div()
                 .text_size(px(13.0))
                 .text_color(theme.muted_text)
-                .child(
-                    "Sync codes between devices with Proton's end-to-end encrypted Authenticator sync.",
-                ),
+                .child(i18n.text("sync-intro-detail-1")),
         )
         .child(
             div()
                 .text_size(px(13.0))
                 .text_color(theme.muted_text)
-                .child(
-                    "Baryon uses native SRP login. Proton passwords are used only for login/key unlock and are not stored.",
-                ),
+                .child(i18n.text("sync-intro-detail-2")),
         )
 }
 
 fn proton_sync_panel(
     theme: Theme,
     props: ProtonSyncPanelProps<'_>,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let show_intro = proton_sync_intro_visible(props.status, props.key_unlock_required);
@@ -6565,8 +7355,9 @@ fn proton_sync_panel(
             theme,
             props.username.clone(),
             props.password.clone(),
-            "Sign in with your Proton account to enable native sync.",
+            i18n.text("sync-sign-in-help"),
             None,
+            i18n,
             cx,
         )
         .into_any_element(),
@@ -6574,8 +7365,9 @@ fn proton_sync_panel(
             theme,
             props.username.clone(),
             props.password.clone(),
-            "Sign in again after resolving the Proton session error.",
+            i18n.text("sync-session-error-help"),
             Some(message.clone()),
+            i18n,
             cx,
         )
         .into_any_element(),
@@ -6587,14 +7379,14 @@ fn proton_sync_panel(
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .text_color(theme.muted_text)
-                    .child(format!("{account} requires a Proton two-factor code.")),
-            )
+            .child(div().text_color(theme.muted_text).child(i18n.text_with_str(
+                "sync-two-factor-required",
+                "account",
+                account,
+            )))
             .child(labeled_input(
                 theme,
-                "Two-factor code",
+                i18n.text("sync-two-factor-code"),
                 props.second_factor_code.clone(),
             ))
             .child(
@@ -6603,19 +7395,17 @@ fn proton_sync_panel(
                     .justify_end()
                     .gap_2()
                     .child(secondary_button(
-                        "Cancel",
+                        i18n.text("action-cancel"),
                         cx.listener(RootView::cancel_proton_second_factor),
                     ))
                     .child(primary_button(
-                        "Verify 2FA",
+                        i18n.text("sync-verify-2fa"),
                         cx.listener(RootView::verify_proton_second_factor),
                     )),
             )
             .into_any_element(),
         ProtonAuthStatus::Authenticated { username: account } => {
-            let signed_in_message = format!(
-                "Signed in as {account}. Session credentials are stored in Secret Service."
-            );
+            let signed_in_message = i18n.text_with_str("sync-signed-in", "account", account);
             if props.key_unlock_required {
                 div()
                     .flex()
@@ -6635,15 +7425,17 @@ fn proton_sync_panel(
                                 div()
                                     .text_color(theme.muted_text)
                                     .whitespace_normal()
-                                    .child(proton_key_unlock_help()),
+                                    .child(i18n.text("sync-key-unlock-help")),
                             )
                             .child(labeled_input(
                                 theme,
-                                "Proton password / mailbox password",
+                                i18n.text("sync-key-password"),
                                 props.key_password.clone(),
                             ))
                             .children(props.sync_in_progress.then(|| {
-                                div().text_color(theme.muted_text).child("Sync is running…")
+                                div()
+                                    .text_color(theme.muted_text)
+                                    .child(i18n.text("sync-running"))
                             }))
                             .child(
                                 div()
@@ -6651,11 +7443,11 @@ fn proton_sync_panel(
                                     .justify_end()
                                     .gap_2()
                                     .child(secondary_button(
-                                        "Disable sync",
+                                        i18n.text("sync-disable"),
                                         cx.listener(RootView::sign_out_proton),
                                     ))
                                     .child(primary_button(
-                                        "Unlock keys",
+                                        i18n.text("sync-unlock-keys"),
                                         cx.listener(RootView::unlock_proton_keys),
                                     )),
                             ),
@@ -6667,20 +7459,23 @@ fn proton_sync_panel(
                     .flex_col()
                     .gap_3()
                     .child(div().text_color(theme.muted_text).child(signed_in_message))
-                    .children(
-                        props
-                            .sync_in_progress
-                            .then(|| div().text_color(theme.muted_text).child("Sync is running…")),
-                    )
+                    .children(props.sync_in_progress.then(|| {
+                        div()
+                            .text_color(theme.muted_text)
+                            .child(i18n.text("sync-running"))
+                    }))
                     .child(
                         div()
                             .flex()
                             .gap_2()
                             .children((!props.sync_in_progress).then(|| {
-                                primary_button("Sync now", cx.listener(RootView::sync_proton_now))
+                                primary_button(
+                                    i18n.text("sync-now"),
+                                    cx.listener(RootView::sync_proton_now),
+                                )
                             }))
                             .child(secondary_button(
-                                "Disable sync",
+                                i18n.text("sync-disable"),
                                 cx.listener(RootView::sign_out_proton),
                             )),
                     )
@@ -6700,7 +7495,7 @@ fn proton_sync_panel(
                 .flex()
                 .justify_between()
                 .items_center()
-                .child("Sync between devices")
+                .child(i18n.text("settings-sync-between-devices"))
                 .child(
                     div()
                         .px_2()
@@ -6711,10 +7506,10 @@ fn proton_sync_panel(
                         .border_color(theme.border)
                         .text_size(px(12.0))
                         .text_color(theme.muted_text)
-                        .child(props.status.badge_label()),
+                        .child(proton_auth_status_badge_label(props.status, i18n)),
                 ),
         )
-        .children(show_intro.then(|| device_sync_intro(theme)))
+        .children(show_intro.then(|| device_sync_intro(theme, i18n)))
         .child(body)
 }
 
@@ -6722,16 +7517,13 @@ fn proton_sync_intro_visible(status: &ProtonAuthStatus, key_unlock_required: boo
     !matches!(status, ProtonAuthStatus::Authenticated { .. } if key_unlock_required)
 }
 
-fn proton_key_unlock_help() -> &'static str {
-    "Enter your Proton password to unlock account keys for sync. It is kept only in memory for this session."
-}
-
 fn proton_sign_in_controls(
     theme: Theme,
     username: Entity<TextInput>,
     password: Entity<TextInput>,
-    help: &'static str,
+    help: String,
     error: Option<String>,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -6747,19 +7539,27 @@ fn proton_sign_in_controls(
                 .text_color(theme.danger)
                 .child(message)
         }))
-        .child(labeled_input(theme, "Username or email", username))
-        .child(labeled_input(theme, "Password", password))
+        .child(labeled_input(
+            theme,
+            i18n.text("username-or-email-label"),
+            username,
+        ))
+        .child(labeled_input(
+            theme,
+            i18n.text("password-placeholder"),
+            password,
+        ))
         .child(
             div()
                 .flex()
                 .justify_end()
                 .gap_2()
                 .child(secondary_button(
-                    "Create account",
+                    i18n.text("sync-create-account"),
                     cx.listener(RootView::open_proton_signup),
                 ))
                 .child(primary_button(
-                    "Sign in",
+                    i18n.text("sync-sign-in"),
                     cx.listener(RootView::sign_in_proton),
                 )),
         )
@@ -6769,6 +7569,7 @@ fn app_lock_panel(
     theme: Theme,
     password: Entity<TextInput>,
     confirmation: Entity<TextInput>,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -6779,21 +7580,29 @@ fn app_lock_panel(
         .child(
             div()
                 .text_color(theme.muted_text)
-                .child("Set a password that unlocks local encrypted storage on this device."),
+                .child(i18n.text("app-lock-help")),
         )
-        .child(labeled_input(theme, "New password", password))
-        .child(labeled_input(theme, "Confirm password", confirmation))
+        .child(labeled_input(
+            theme,
+            i18n.text("new-password-placeholder"),
+            password,
+        ))
+        .child(labeled_input(
+            theme,
+            i18n.text("confirm-password-label"),
+            confirmation,
+        ))
         .child(
             div()
                 .flex()
                 .justify_end()
                 .gap_2()
                 .child(secondary_button(
-                    "Cancel",
+                    i18n.text("action-cancel"),
                     cx.listener(RootView::close_lock_modal),
                 ))
                 .child(primary_button(
-                    "Set password lock",
+                    i18n.text("app-lock-set-password"),
                     cx.listener(RootView::enable_password_lock),
                 )),
         )
@@ -6811,10 +7620,10 @@ fn import_feedback_panel(theme: Theme, feedback: &str) -> impl IntoElement {
         .child(feedback.to_string())
 }
 
-fn import_source_picker(theme: Theme, cx: &mut Context<RootView>) -> impl IntoElement {
+fn import_source_picker(theme: Theme, i18n: &I18n, cx: &mut Context<RootView>) -> impl IntoElement {
     let mut list = div().p(px(8.0)).flex().flex_col();
     for source in IMPORT_SOURCE_ORDER {
-        list = list.child(import_source_row(theme, source, cx));
+        list = list.child(import_source_row(theme, source, i18n, cx));
     }
     list
 }
@@ -6822,6 +7631,7 @@ fn import_source_picker(theme: Theme, cx: &mut Context<RootView>) -> impl IntoEl
 fn import_source_row(
     theme: Theme,
     source: ImportSource,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let supported = import_source_supported(source);
@@ -6845,7 +7655,7 @@ fn import_source_row(
             div()
                 .text_size(px(12.0))
                 .text_color(theme.muted_text)
-                .child("Not supported")
+                .child(i18n.text("import-unsupported"))
         }))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -6860,6 +7670,7 @@ fn import_instructions_panel(
     import_feedback: Option<&str>,
     import_camera_scanning: bool,
     import_camera_preview: Option<Arc<Image>>,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
     let available = import_source_supported(source);
@@ -6870,6 +7681,7 @@ fn import_instructions_panel(
             import_feedback,
             import_camera_scanning,
             import_camera_preview,
+            i18n,
             cx,
         )
         .into_any_element();
@@ -6885,17 +7697,21 @@ fn import_instructions_panel(
                 .flex()
                 .flex_col()
                 .gap_2()
-                .children(import_source_instruction(source).iter().map(|line| {
-                    div()
-                        .text_color(theme.muted_text)
-                        .whitespace_normal()
-                        .child(*line)
-                }))
+                .children(
+                    import_source_instruction_texts(source, i18n)
+                        .into_iter()
+                        .map(|line| {
+                            div()
+                                .text_color(theme.muted_text)
+                                .whitespace_normal()
+                                .child(line)
+                        }),
+                )
                 .child(
                     div()
                         .text_size(px(13.0))
                         .text_color(theme.muted_text)
-                        .child(import_source_file_hint(source)),
+                        .child(import_source_file_hint_text(source, i18n)),
                 ),
         )
         .children(import_feedback.map(|feedback| import_feedback_panel(theme, feedback)))
@@ -6905,14 +7721,15 @@ fn import_instructions_panel(
                 .flex()
                 .flex_col()
                 .gap_3()
-                .children(
-                    available.then(|| {
-                        primary_button("Import", cx.listener(RootView::choose_import_file))
-                    }),
-                )
+                .children(available.then(|| {
+                    primary_button(
+                        i18n.text("action-import"),
+                        cx.listener(RootView::choose_import_file),
+                    )
+                }))
                 .child(secondary_button_with_id(
                     "import-instructions-close",
-                    "Close",
+                    i18n.text("action-close"),
                     cx.listener(RootView::close_import_modal),
                 )),
         )
@@ -6924,6 +7741,7 @@ fn google_import_panel(
     import_feedback: Option<&str>,
     import_camera_scanning: bool,
     import_camera_preview: Option<Arc<Image>>,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -6936,12 +7754,11 @@ fn google_import_panel(
                 .text_size(px(13.0))
                 .text_color(theme.muted_text)
                 .whitespace_normal()
-                .child(
-                    "Scan a Google Authenticator QR code with the camera, or import a QR image.",
-                ),
+                .child(i18n.text("import-google-help")),
         )
         .children(
-            import_camera_scanning.then(|| camera_preview_panel(theme, import_camera_preview)),
+            import_camera_scanning
+                .then(|| camera_preview_panel(theme, import_camera_preview, i18n)),
         )
         .children(import_feedback.map(|feedback| {
             div()
@@ -6957,33 +7774,37 @@ fn google_import_panel(
                 .flex_col()
                 .gap_2()
                 .child(if import_camera_scanning {
-                    disabled_button(theme, "Scanning camera…").into_any_element()
+                    disabled_button(theme, i18n.text("import-scanning-camera")).into_any_element()
                 } else {
                     primary_button(
-                        "Scan QR with camera",
+                        i18n.text("import-scan-qr-camera"),
                         cx.listener(RootView::choose_import_camera),
                     )
                     .into_any_element()
                 })
                 .children(import_camera_scanning.then(|| {
                     secondary_button(
-                        "Cancel scan",
+                        i18n.text("import-cancel-scan"),
                         cx.listener(RootView::cancel_import_camera_scan_from_ui),
                     )
                 }))
                 .child(secondary_button(
-                    "Import QR image",
+                    i18n.text("import-qr-image"),
                     cx.listener(RootView::choose_import_file),
                 ))
                 .child(secondary_button_with_id(
                     "google-import-close",
-                    "Close",
+                    i18n.text("action-close"),
                     cx.listener(RootView::close_import_modal),
                 )),
         )
 }
 
-fn camera_preview_panel(theme: Theme, preview: Option<Arc<Image>>) -> impl IntoElement {
+fn camera_preview_panel(
+    theme: Theme,
+    preview: Option<Arc<Image>>,
+    i18n: &I18n,
+) -> impl IntoElement {
     let content = preview
         .map(|image| {
             img(image)
@@ -6995,7 +7816,7 @@ fn camera_preview_panel(theme: Theme, preview: Option<Arc<Image>>) -> impl IntoE
             div()
                 .text_size(px(13.0))
                 .text_color(theme.muted_text)
-                .child("Waiting for camera frame…")
+                .child(i18n.text("import-camera-waiting"))
                 .into_any_element()
         });
 
@@ -7020,6 +7841,7 @@ fn import_password_panel(
     import_feedback: Option<&str>,
     import_password: Entity<TextInput>,
     import_password_visible: bool,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -7031,14 +7853,15 @@ fn import_password_panel(
             div()
                 .text_color(theme.muted_text)
                 .whitespace_normal()
-                .child(format!(
-                    "Your {} import file is protected by a password. Enter it to continue.",
-                    import_source_label(source)
+                .child(i18n.text_with_str(
+                    "import-password-message",
+                    "source",
+                    import_source_label(source),
                 )),
         )
         .child(labeled_input_with_action(
             theme,
-            "Password",
+            i18n.text("password-placeholder"),
             import_password,
             password_visibility_button(
                 theme,
@@ -7056,11 +7879,11 @@ fn import_password_panel(
                 .gap_2()
                 .child(secondary_button_with_id(
                     "import-password-close",
-                    "Close",
+                    i18n.text("action-close"),
                     cx.listener(RootView::close_import_modal),
                 ))
                 .child(primary_button(
-                    "Import",
+                    i18n.text("action-import"),
                     cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.submit_import_password(cx);
@@ -7074,6 +7897,7 @@ fn export_panel(
     export_password: Entity<TextInput>,
     export_password_confirmation: Entity<TextInput>,
     export_passwords_visible: bool,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -7087,13 +7911,11 @@ fn export_panel(
                 .text_size(px(13.0))
                 .text_color(theme.muted_text)
                 .whitespace_normal()
-                .child(
-                    "This password protects only this export file. It is separate from your Proton password and app unlock password.",
-                ),
+                .child(i18n.text("export-password-help")),
         )
         .child(labeled_input_with_action(
             theme,
-            "Export password",
+            i18n.text("export-password-label"),
             export_password,
             password_visibility_button(
                 theme,
@@ -7105,7 +7927,7 @@ fn export_panel(
         ))
         .child(labeled_input(
             theme,
-            "Confirm password",
+            i18n.text("confirm-password-label"),
             export_password_confirmation,
         ))
         .child(
@@ -7115,11 +7937,11 @@ fn export_panel(
                 .items_center()
                 .gap_2()
                 .child(primary_button(
-                    "Use this password",
+                    i18n.text("export-use-password"),
                     cx.listener(RootView::choose_export_path),
                 ))
                 .child(danger_button(
-                    "Export without password",
+                    i18n.text("export-without-password"),
                     cx.listener(RootView::choose_export_without_password),
                 )),
         )
@@ -7130,16 +7952,17 @@ fn backup_panel(
     backup_password: Entity<TextInput>,
     backup_password_confirmation: Entity<TextInput>,
     backup_directory: Option<PathBuf>,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let directory_label = backup_directory
         .as_ref()
         .map(|path| path.display().to_string())
-        .unwrap_or_else(|| "No backup directory selected".to_string());
+        .unwrap_or_else(|| i18n.text("backup-folder-empty"));
     let primary_label = if backup_directory.is_some() {
-        "Update backups"
+        i18n.text("backup-update")
     } else {
-        "Enable automatic backups"
+        i18n.text("backup-enable")
     };
 
     div()
@@ -7149,18 +7972,22 @@ fn backup_panel(
         .gap_3()
         .child(settings_row(
             theme,
-            "Backup folder",
+            i18n.text("backup-folder-label"),
             directory_label,
             secondary_button(
-                "Choose folder",
+                i18n.text("backup-choose-folder"),
                 cx.listener(RootView::choose_backup_directory),
             )
             .into_any_element(),
         ))
-        .child(labeled_input(theme, "Backup password", backup_password))
         .child(labeled_input(
             theme,
-            "Confirm backup password",
+            i18n.text("backup-password-label"),
+            backup_password,
+        ))
+        .child(labeled_input(
+            theme,
+            i18n.text("backup-confirm-password-label"),
             backup_password_confirmation,
         ))
         .child(
@@ -7169,11 +7996,14 @@ fn backup_panel(
                 .justify_end()
                 .gap_2()
                 .children(backup_directory.is_some().then(|| {
-                    secondary_button("Back up now", cx.listener(RootView::run_backup_now))
+                    secondary_button(
+                        i18n.text("backup-run-now"),
+                        cx.listener(RootView::run_backup_now),
+                    )
                 }))
                 .children(backup_directory.is_some().then(|| {
                     danger_button(
-                        "Disable backups",
+                        i18n.text("backup-disable"),
                         cx.listener(RootView::disable_automatic_backup),
                     )
                 }))
@@ -7184,11 +8014,16 @@ fn backup_panel(
         )
 }
 
-fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {
+fn add_form_panel(
+    theme: Theme,
+    form: &AddForm,
+    i18n: &I18n,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
     let content = match form.mode {
-        AddFormMode::ScanQr => add_form_scan_panel(theme, form, cx).into_any_element(),
+        AddFormMode::ScanQr => add_form_scan_panel(theme, form, i18n, cx).into_any_element(),
         AddFormMode::Manual | AddFormMode::ReviewQr => {
-            add_form_fields(theme, form, cx).into_any_element()
+            add_form_fields(theme, form, i18n, cx).into_any_element()
         }
     };
 
@@ -7200,7 +8035,7 @@ fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
         .children(
             form.editing_id
                 .is_none()
-                .then(|| add_form_mode_switch(theme, form, cx)),
+                .then(|| add_form_mode_switch(theme, form, i18n, cx)),
         )
         .child(content)
         .children(
@@ -7213,6 +8048,7 @@ fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
 fn add_form_mode_switch(
     theme: Theme,
     form: &AddForm,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -7224,14 +8060,14 @@ fn add_form_mode_switch(
         .child(add_form_tab(
             theme,
             "add-form-tab-enter-key",
-            "Enter key",
+            i18n.text("add-tab-enter-key"),
             form.mode == AddFormMode::Manual,
             cx.listener(RootView::show_add_manual_mode),
         ))
         .child(add_form_tab(
             theme,
             "add-form-tab-qr-uri",
-            "QR / URI",
+            i18n.text("add-tab-qr-uri"),
             matches!(form.mode, AddFormMode::ScanQr | AddFormMode::ReviewQr),
             cx.listener(RootView::show_add_qr_mode),
         ))
@@ -7240,7 +8076,7 @@ fn add_form_mode_switch(
 fn add_form_tab(
     theme: Theme,
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     selected: bool,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -7291,7 +8127,7 @@ fn add_form_tab(
                 .h(px(2.0))
                 .bg(theme.accent)
         }))
-        .child(label)
+        .child(label.into())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |event, window, cx| {
             cx.stop_propagation();
@@ -7299,7 +8135,12 @@ fn add_form_tab(
         })
 }
 
-fn add_form_fields(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {
+fn add_form_fields(
+    theme: Theme,
+    form: &AddForm,
+    i18n: &I18n,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
     let advanced_options = form.show_advanced.then(|| {
         div()
             .flex()
@@ -7312,14 +8153,15 @@ fn add_form_fields(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> 
                     .gap_2()
                     .child(advanced_option_row(
                         theme,
-                        "Digits",
+                        i18n.text("add-digits"),
                         div()
                             .flex()
                             .gap_1()
                             .children(TOTP_DIGIT_OPTIONS.into_iter().map(|digits| {
-                                choice_button(
+                                choice_button_with_id(
                                     theme,
-                                    digit_label(digits),
+                                    format!("digits-{digits}"),
+                                    digit_label(digits, i18n),
                                     form.digits == digits,
                                     cx.listener(move |this, _, _, cx| {
                                         this.set_add_form_digits(digits, cx)
@@ -7330,14 +8172,15 @@ fn add_form_fields(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> 
                     ))
                     .child(advanced_option_row(
                         theme,
-                        "Time interval",
+                        i18n.text("add-time-interval"),
                         div()
                             .flex()
                             .gap_1()
                             .children(TOTP_PERIOD_OPTIONS.into_iter().map(|period| {
-                                choice_button(
+                                choice_button_with_id(
                                     theme,
-                                    period_label(period),
+                                    format!("period-{period}"),
+                                    period_label(period, i18n),
                                     form.period == period,
                                     cx.listener(move |this, _, _, cx| {
                                         this.set_add_form_period(period, cx)
@@ -7348,7 +8191,7 @@ fn add_form_fields(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> 
                     ))
                     .child(advanced_option_row(
                         theme,
-                        "Algorithm",
+                        i18n.text("add-algorithm"),
                         div()
                             .flex()
                             .gap_1()
@@ -7367,7 +8210,7 @@ fn add_form_fields(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> 
             }))
             .child(advanced_option_row(
                 theme,
-                "Type",
+                i18n.text("add-type"),
                 div()
                     .flex()
                     .gap_1()
@@ -7404,16 +8247,32 @@ fn add_form_fields(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> 
                 .px_3()
                 .py_2()
                 .text_color(theme.muted_text)
-                .child("Authenticator data imported. Review the details before saving.")
+                .child(i18n.text("add-review-imported"))
         }))
-        .child(labeled_input(theme, "Title", form.name.clone()))
-        .child(labeled_input(theme, "Secret", form.secret.clone()))
-        .child(labeled_input(theme, "Issuer", form.issuer.clone()))
-        .child(labeled_input(theme, "Note", form.note.clone()))
+        .child(labeled_input(
+            theme,
+            i18n.text("add-title-label"),
+            form.name.clone(),
+        ))
+        .child(labeled_input(
+            theme,
+            i18n.text("add-secret-label"),
+            form.secret.clone(),
+        ))
+        .child(labeled_input(
+            theme,
+            i18n.text("add-issuer-label"),
+            form.issuer.clone(),
+        ))
+        .child(labeled_input(
+            theme,
+            i18n.text("add-note-label"),
+            form.note.clone(),
+        ))
         .children((!form.show_advanced).then(|| {
             div().flex().child(ghost_button(
                 theme,
-                "Advanced options +",
+                i18n.text("add-advanced"),
                 cx.listener(RootView::show_add_advanced_options),
             ))
         }))
@@ -7423,6 +8282,7 @@ fn add_form_fields(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> 
 fn add_form_scan_panel(
     theme: Theme,
     form: &AddForm,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -7434,9 +8294,9 @@ fn add_form_scan_panel(
                 .text_size(px(13.0))
                 .text_color(theme.muted_text)
                 .whitespace_normal()
-                .child("Scan a QR code, choose a QR image, or paste an authenticator URI."),
+                .child(i18n.text("add-scan-help")),
         )
-        .child(camera_preview_panel(theme, form.qr_preview.clone()))
+        .child(camera_preview_panel(theme, form.qr_preview.clone(), i18n))
         .children(form.qr_status.as_ref().map(|status| {
             div()
                 .text_size(px(12.0))
@@ -7451,10 +8311,10 @@ fn add_form_scan_panel(
                 .flex_wrap()
                 .gap_2()
                 .child(if form.qr_scanning {
-                    disabled_button(theme, "Scanning camera…").into_any_element()
+                    disabled_button(theme, i18n.text("import-scanning-camera")).into_any_element()
                 } else {
                     primary_button(
-                        "Start camera",
+                        i18n.text("add-start-camera"),
                         cx.listener(|this, _, window, cx| {
                             this.start_add_qr_camera_scan(window, cx)
                         }),
@@ -7463,25 +8323,33 @@ fn add_form_scan_panel(
                 })
                 .children(form.qr_scanning.then(|| {
                     secondary_button(
-                        "Cancel scan",
+                        i18n.text("import-cancel-scan"),
                         cx.listener(RootView::cancel_add_qr_scan_from_ui),
                     )
                 }))
                 .child(secondary_button(
-                    "Choose QR image",
+                    i18n.text("add-choose-qr-image"),
                     cx.listener(RootView::choose_add_qr_image),
                 )),
         )
         .child(labeled_input_with_inline_action(
             theme,
-            "Authenticator URI",
+            i18n.text("add-authenticator-uri-label"),
             form.qr_uri.clone(),
-            primary_button("Use URI", cx.listener(RootView::apply_add_uri_to_form))
-                .into_any_element(),
+            primary_button(
+                i18n.text("add-use-uri"),
+                cx.listener(RootView::apply_add_uri_to_form),
+            )
+            .into_any_element(),
         ))
 }
 
-fn add_form_footer(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {
+fn add_form_footer(
+    theme: Theme,
+    form: &AddForm,
+    i18n: &I18n,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
     div()
         .flex_none()
         .border_t_1()
@@ -7498,7 +8366,7 @@ fn add_form_footer(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> 
                 .gap_2()
                 .children((form.mode == AddFormMode::ReviewQr).then(|| {
                     secondary_button(
-                        "Scan again",
+                        i18n.text("add-scan-again"),
                         cx.listener(|this, _, window, cx| {
                             this.start_add_qr_camera_scan(window, cx)
                         }),
@@ -7511,18 +8379,25 @@ fn add_form_footer(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> 
                 .justify_end()
                 .gap_2()
                 .child(secondary_button(
-                    "Cancel",
+                    i18n.text("action-cancel"),
                     cx.listener(RootView::cancel_add_form),
                 ))
-                .children(
-                    (form.mode != AddFormMode::ScanQr).then(|| {
-                        primary_button("Save code", cx.listener(RootView::submit_add_form))
-                    }),
-                ),
+                .children((form.mode != AddFormMode::ScanQr).then(|| {
+                    primary_button(
+                        i18n.text("add-save-code"),
+                        cx.listener(RootView::submit_add_form),
+                    )
+                })),
         )
 }
 
-fn advanced_option_row(theme: Theme, label: &'static str, control: AnyElement) -> impl IntoElement {
+fn advanced_option_row(
+    theme: Theme,
+    label: impl Into<SharedString>,
+    control: AnyElement,
+) -> impl IntoElement {
+    let label = label.into();
+
     div()
         .rounded_md()
         .border_1()
@@ -7538,21 +8413,29 @@ fn advanced_option_row(theme: Theme, label: &'static str, control: AnyElement) -
         .child(control)
 }
 
-fn labeled_input(theme: Theme, label: &str, input: Entity<TextInput>) -> impl IntoElement {
+fn labeled_input(
+    theme: Theme,
+    label: impl Into<SharedString>,
+    input: Entity<TextInput>,
+) -> impl IntoElement {
+    let label = label.into();
+
     div()
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().text_color(theme.muted_text).child(label.to_string()))
+        .child(div().text_color(theme.muted_text).child(label))
         .child(input)
 }
 
 fn labeled_input_with_action(
     theme: Theme,
-    label: &'static str,
+    label: impl Into<SharedString>,
     input: Entity<TextInput>,
     action: AnyElement,
 ) -> impl IntoElement {
+    let label = label.into();
+
     div()
         .flex()
         .flex_col()
@@ -7571,10 +8454,12 @@ fn labeled_input_with_action(
 
 fn labeled_input_with_inline_action(
     theme: Theme,
-    label: &'static str,
+    label: impl Into<SharedString>,
     input: Entity<TextInput>,
     action: AnyElement,
 ) -> impl IntoElement {
+    let label = label.into();
+
     div()
         .flex()
         .flex_col()
@@ -7590,41 +8475,46 @@ fn labeled_input_with_inline_action(
         )
 }
 
-fn delete_confirmation(_theme: Theme, id: String, cx: &mut Context<RootView>) -> impl IntoElement {
+fn delete_confirmation(
+    _theme: Theme,
+    id: String,
+    i18n: &I18n,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
     let confirm_id = id.clone();
     div()
         .p(px(18.0))
         .flex()
         .flex_col()
         .gap_4()
-        .child("Once deleted, this code cannot be recovered from local storage.")
+        .child(i18n.text("delete-warning"))
         .child(
             div()
                 .flex()
                 .justify_end()
                 .gap_2()
                 .child(secondary_button(
-                    "Cancel",
+                    i18n.text("action-cancel"),
                     cx.listener(RootView::cancel_delete),
                 ))
                 .child(danger_button(
-                    "Confirm",
+                    i18n.text("action-confirm"),
                     cx.listener(move |this, _, _, cx| this.confirm_delete(confirm_id.clone(), cx)),
                 )),
         )
 }
 
-fn reset_confirmation(theme: Theme, cx: &mut Context<RootView>) -> impl IntoElement {
+fn reset_confirmation(theme: Theme, i18n: &I18n, cx: &mut Context<RootView>) -> impl IntoElement {
     div()
         .p(px(18.0))
         .flex()
         .flex_col()
         .gap_4()
-        .child("This permanently removes local authenticator entries, storage keys, settings, and backup state from this device.")
+        .child(i18n.text("reset-warning"))
         .child(
             div()
                 .text_color(theme.danger)
-                .child("Only continue if you have an external backup or accept losing the local data."),
+                .child(i18n.text("reset-danger-warning")),
         )
         .child(
             div()
@@ -7632,17 +8522,22 @@ fn reset_confirmation(theme: Theme, cx: &mut Context<RootView>) -> impl IntoElem
                 .justify_end()
                 .gap_2()
                 .child(secondary_button(
-                    "Cancel",
+                    i18n.text("action-cancel"),
                     cx.listener(RootView::cancel_local_reset),
                 ))
                 .child(danger_button(
-                    "Confirm reset",
+                    i18n.text("action-confirm-reset"),
                     cx.listener(RootView::confirm_local_reset),
                 )),
         )
 }
 
-fn fallback_consent(theme: Theme, reason: String, cx: &mut Context<RootView>) -> impl IntoElement {
+fn fallback_consent(
+    theme: Theme,
+    reason: String,
+    i18n: &I18n,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
     div()
         .rounded_md()
         .bg(theme.panel)
@@ -7652,15 +8547,19 @@ fn fallback_consent(theme: Theme, reason: String, cx: &mut Context<RootView>) ->
         .flex()
         .flex_col()
         .gap_3()
-        .child(div().text_xl().child("Secret Service keyring is unavailable"))
+        .child(div().text_xl().child(i18n.text("fallback-title")))
         .child(div().text_color(theme.muted_text).child(reason))
-        .child("Fallback mode still encrypts local data, but the storage key is kept locally. Use it only if you accept that weaker key storage model.")
-        .child(primary_button("I accept fallback key storage", cx.listener(RootView::accept_fallback)))
+        .child(i18n.text("fallback-message"))
+        .child(primary_button(
+            i18n.text("fallback-accept"),
+            cx.listener(RootView::accept_fallback),
+        ))
 }
 
 fn fatal_error_panel(
     theme: Theme,
     message: String,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -7672,20 +8571,18 @@ fn fatal_error_panel(
         .flex()
         .flex_col()
         .gap_2()
-        .child(div().text_xl().child("Baryon could not continue"))
+        .child(div().text_xl().child(i18n.text("fatal-title")))
         .child(div().text_color(theme.muted_text).child(message))
         .child(
             div()
                 .text_size(px(13.0))
                 .text_color(theme.muted_text)
-                .child("Open logs for details, then restart Baryon after fixing the underlying problem."),
+                .child(i18n.text("fatal-help")),
         )
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .child(secondary_button("View logs", cx.listener(RootView::open_logs_folder))),
-        )
+        .child(div().flex().justify_end().child(secondary_button(
+            i18n.text("settings-view-logs"),
+            cx.listener(RootView::open_logs_folder),
+        )))
 }
 
 struct TokenCardProps<'a> {
@@ -7696,6 +8593,7 @@ struct TokenCardProps<'a> {
     animate_codes: bool,
     menu_open: bool,
     search_query: &'a str,
+    i18n: &'a I18n,
     drag_enabled: bool,
     syncing: bool,
 }
@@ -7854,7 +8752,7 @@ fn item_card(
                                 .text_size(px(12.0))
                                 .line_height(px(16.0))
                                 .text_color(theme.muted_text)
-                                .child("Next"),
+                                .child(props.i18n.text("token-next-code-label")),
                         )
                         .child(
                             div()
@@ -7872,7 +8770,11 @@ fn item_card(
                         ),
                 ),
         )
-        .children(props.menu_open.then(|| item_action_menu(item, theme, cx)))
+        .children(
+            props
+                .menu_open
+                .then(|| item_action_menu(item, theme, props.i18n, cx)),
+        )
 }
 
 fn token_drag_handle(
@@ -8168,6 +9070,7 @@ fn point_on_circle(
 fn item_action_menu(
     item: &AuthenticatorItemViewModel,
     theme: Theme,
+    i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let edit_id = item.id.clone();
@@ -8201,7 +9104,7 @@ fn item_action_menu(
         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(menu_item(
-            "Edit",
+            i18n.text("action-edit"),
             theme,
             cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -8210,7 +9113,7 @@ fn item_action_menu(
             }),
         ))
         .child(menu_item(
-            "Move up",
+            i18n.text("action-move-up"),
             theme,
             cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -8219,7 +9122,7 @@ fn item_action_menu(
             }),
         ))
         .child(menu_item(
-            "Move down",
+            i18n.text("action-move-down"),
             theme,
             cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -8228,7 +9131,7 @@ fn item_action_menu(
             }),
         ))
         .child(menu_item(
-            "Delete",
+            i18n.text("action-delete"),
             theme,
             cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -8238,12 +9141,14 @@ fn item_action_menu(
 }
 
 fn menu_item(
-    label: &'static str,
+    label: impl Into<SharedString>,
     theme: Theme,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let label = label.into();
+
     div()
-        .id(SharedString::from(format!("menu-item-{label}")))
+        .id(SharedString::from(format!("menu-item-{}", label.as_ref())))
         .rounded_md()
         .px_2()
         .py_1()
@@ -8377,8 +9282,21 @@ fn choice_button(
     selected: bool,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    choice_button_with_id(theme, label, label, selected, listener)
+}
+
+fn choice_button_with_id(
+    theme: Theme,
+    id: impl Into<String>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let id = id.into();
+    let label = label.into();
+
     div()
-        .id(SharedString::from(format!("choice-{label}")))
+        .id(SharedString::from(format!("choice-{id}")))
         .px_2()
         .py_1()
         .rounded_md()
@@ -8395,6 +9313,7 @@ fn choice_button(
             theme.muted_text
         })
         .cursor_pointer()
+        .hover(move |style| style.bg(theme.panel_hover))
         .active(|style| style.opacity(0.85))
         .child(label)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -8406,11 +9325,13 @@ fn choice_button(
 
 fn ghost_button(
     theme: Theme,
-    label: &'static str,
+    label: impl Into<SharedString>,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let label = label.into();
+
     div()
-        .id(SharedString::from(label))
+        .id(label.clone())
         .px_2()
         .py_1()
         .rounded_md()
@@ -8466,15 +9387,26 @@ fn sync_toggle(
 }
 
 fn primary_button(
-    label: &'static str,
+    label: impl Into<SharedString>,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    base_button(label, label, rgb(0x6d4aff), rgb(0xffffff), listener)
+    let label = label.into();
+    base_button(label.clone(), label, rgb(0x6d4aff), rgb(0xffffff), listener)
 }
 
-fn disabled_button(theme: Theme, label: &'static str) -> impl IntoElement {
+fn primary_button_with_id(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    base_button(id, label, rgb(0x6d4aff), rgb(0xffffff), listener)
+}
+
+fn disabled_button(theme: Theme, label: impl Into<SharedString>) -> impl IntoElement {
+    let label = label.into();
+
     div()
-        .id(SharedString::from(label))
+        .id(label.clone())
         .px_3()
         .py_1()
         .rounded_md()
@@ -8487,25 +9419,35 @@ fn disabled_button(theme: Theme, label: &'static str) -> impl IntoElement {
 }
 
 fn secondary_button(
-    label: &'static str,
+    label: impl Into<SharedString>,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    base_button(label, label, rgb(0x2a2538), rgb(0xf4f0ff), listener)
+    let label = label.into();
+    base_button(label.clone(), label, rgb(0x2a2538), rgb(0xf4f0ff), listener)
 }
 
 fn secondary_button_with_id(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     base_button(id, label, rgb(0x2a2538), rgb(0xf4f0ff), listener)
 }
 
 fn danger_button(
-    label: &'static str,
+    label: impl Into<SharedString>,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    base_button(label, label, rgb(0x40202a), rgb(0xffb6c5), listener)
+    let label = label.into();
+    base_button(label.clone(), label, rgb(0x40202a), rgb(0xffb6c5), listener)
+}
+
+fn danger_button_with_id(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    base_button(id, label, rgb(0x40202a), rgb(0xffb6c5), listener)
 }
 
 fn icon_button(
@@ -8582,14 +9524,17 @@ fn password_visibility_button(
 }
 
 fn base_button(
-    id: &'static str,
-    label: &'static str,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
     background: gpui::Rgba,
     text: gpui::Rgba,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let id = id.into();
+    let label = label.into();
+
     div()
-        .id(SharedString::from(id))
+        .id(id)
         .px_3()
         .py_1()
         .rounded_md()
@@ -8629,11 +9574,12 @@ mod tests {
         item_sync_indicator_enabled, last_backup_relative_label,
         looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
         ordered_ids_after_move, parse_keyring_fallback_service_names,
-        proton_key_unlock_failure_notification, proton_key_unlock_help, proton_sync_intro_visible,
+        proton_key_unlock_failure_notification, proton_sync_intro_visible,
         proton_sync_toggle_checked, proton_sync_toggle_loading, requires_proton_key_unlock,
         selected_token_index, settings_row_has_separator, sync_summary_message, text_input_theme,
         theme_is_light, token_drag_autoscroll_delta,
     };
+    use crate::i18n::{I18n, LanguagePreference};
     use crate::state::AuthenticatorItemViewModel;
     use authenticator_app::{ImportProvider, SyncSummary};
     use authenticator_domain::{EntryType, OtpAlgorithm};
@@ -8722,12 +9668,13 @@ mod tests {
 
     #[test]
     fn about_baryon_copy_is_stable() {
+        let i18n = I18n::new(LanguagePreference::English);
         assert_eq!(
-            about_baryon_version_label(),
+            about_baryon_version_label(&i18n),
             format!("Version {}", env!("CARGO_PKG_VERSION"))
         );
         assert_eq!(
-            about_baryon_unofficial_note(),
+            about_baryon_unofficial_note(&i18n),
             "Unofficial native authenticator client for Proton Authenticator sync."
         );
     }
@@ -8786,21 +9733,24 @@ mod tests {
 
     #[test]
     fn app_lock_detail_reports_current_storage_mode() {
-        assert!(app_lock_detail(Some(StorageKeySource::Password)).contains("Password"));
-        assert!(app_lock_detail(Some(StorageKeySource::Keyring)).contains("Secret Service"));
-        assert!(app_lock_detail(Some(StorageKeySource::Fallback)).contains("fallback"));
+        let i18n = I18n::new(LanguagePreference::English);
+        assert!(app_lock_detail(Some(StorageKeySource::Password), &i18n).contains("Password"));
+        assert!(app_lock_detail(Some(StorageKeySource::Keyring), &i18n).contains("Secret Service"));
+        assert!(app_lock_detail(Some(StorageKeySource::Fallback), &i18n).contains("fallback"));
     }
 
     #[test]
     fn backup_settings_detail_reports_last_backup_and_retention() {
+        let i18n = I18n::new(LanguagePreference::English);
         let path = PathBuf::from("/tmp/baryon-backups");
-        let detail = backup_settings_detail(Some(&path), Some(1_000_000), 1_000_000 + 86_400);
+        let detail =
+            backup_settings_detail(Some(&path), Some(1_000_000), 1_000_000 + 86_400, &i18n);
 
         assert!(detail.contains("/tmp/baryon-backups"));
         assert!(detail.contains("Last backup: yesterday."));
         assert!(detail.contains("Only the last 5 daily backups are kept."));
         assert_eq!(
-            last_backup_relative_label(1_000_000, 1_000_000),
+            last_backup_relative_label(1_000_000, 1_000_000, &i18n),
             "Last backup: today."
         );
     }
@@ -9058,12 +10008,13 @@ mod tests {
             ImportSource::Google,
             &PathBuf::from("qr.webp")
         ));
+        let i18n = I18n::new(LanguagePreference::English);
         assert_eq!(
-            import_source_extension_error(ImportSource::Aegis, &PathBuf::from("vault.csv")),
-            Some("vault.csv: Aegis import expects .json or .txt.".to_string())
+            import_source_extension_error(ImportSource::Aegis, &PathBuf::from("vault.csv"), &i18n),
+            Some("vault.csv: Aegis import expects .json / .txt.".to_string())
         );
         assert_eq!(
-            import_source_extension_error(ImportSource::Authy, &PathBuf::from("authy.json")),
+            import_source_extension_error(ImportSource::Authy, &PathBuf::from("authy.json"), &i18n),
             Some("authy.json: Authy import is not supported.".to_string())
         );
     }
@@ -9077,7 +10028,8 @@ mod tests {
             failed_files: vec!["bad.png: QR code was not found".to_string()],
             skipped_examples: vec!["row 4: missing secret".to_string()],
         };
-        let detail = import_run_detail(&report);
+        let i18n = I18n::new(LanguagePreference::English);
+        let detail = import_run_detail(&report, &i18n);
 
         assert!(detail.contains("Imported 3 entries from 2 file(s)."));
         assert!(detail.contains("Skipped 1."));
@@ -9088,7 +10040,8 @@ mod tests {
             import_failure_message(
                 ImportSource::ProtonAuthenticator,
                 "vault.json",
-                "password is required for this import"
+                "password is required for this import",
+                &i18n,
             ),
             "Proton Authenticator needs a password. Enter it and choose the file again."
         );
@@ -9096,33 +10049,43 @@ mod tests {
 
     #[test]
     fn import_result_notifications_match_original_style() {
+        let i18n = I18n::new(LanguagePreference::English);
         assert_eq!(
-            import_result_notification(&ImportRunReport {
-                files: 1,
-                imported: 1,
-                ..ImportRunReport::default()
-            }),
+            import_result_notification(
+                &ImportRunReport {
+                    files: 1,
+                    imported: 1,
+                    ..ImportRunReport::default()
+                },
+                &i18n
+            ),
             "Imported 1 code"
         );
         assert_eq!(
-            import_result_notification(&ImportRunReport {
-                files: 2,
-                imported: 3,
-                skipped: 2,
-                ..ImportRunReport::default()
-            }),
+            import_result_notification(
+                &ImportRunReport {
+                    files: 2,
+                    imported: 3,
+                    skipped: 2,
+                    ..ImportRunReport::default()
+                },
+                &i18n
+            ),
             "Imported 3 codes; 2 items skipped"
         );
         assert_eq!(
-            import_result_notification(&ImportRunReport::default()),
+            import_result_notification(&ImportRunReport::default(), &i18n),
             "Nothing to import"
         );
         assert_eq!(
-            import_result_notification(&ImportRunReport {
-                files: 1,
-                failed_files: vec!["bad.json: provider parser failed".to_string()],
-                ..ImportRunReport::default()
-            }),
+            import_result_notification(
+                &ImportRunReport {
+                    files: 1,
+                    failed_files: vec!["bad.json: provider parser failed".to_string()],
+                    ..ImportRunReport::default()
+                },
+                &i18n
+            ),
             "Codes from the selected file could not be imported"
         );
     }
@@ -9247,8 +10210,10 @@ mod tests {
             &ProtonAuthStatus::SignedOut,
             false
         ));
-        assert!(proton_key_unlock_help().len() < 120);
-        assert!(!proton_key_unlock_help().contains('\n'));
+        let i18n = I18n::new(LanguagePreference::English);
+        let help = i18n.text("sync-key-unlock-help");
+        assert!(help.len() < 140);
+        assert!(!help.contains('\n'));
     }
 
     #[test]
@@ -9303,16 +10268,20 @@ mod tests {
 
     #[test]
     fn entry_form_payload_preserves_totp_advanced_options() {
-        let payload = entry_form_payload_from_values(AddFormValues {
-            entry_type: EntryType::Totp,
-            issuer: " GitHub ".to_string(),
-            name: " alice@example.test ".to_string(),
-            secret: " JBSWY3DPEHPK3PXP ".to_string(),
-            note: "work account".to_string(),
-            period: 60,
-            digits: 8,
-            algorithm: OtpAlgorithm::Sha512,
-        })
+        let i18n = I18n::new(LanguagePreference::English);
+        let payload = entry_form_payload_from_values(
+            AddFormValues {
+                entry_type: EntryType::Totp,
+                issuer: " GitHub ".to_string(),
+                name: " alice@example.test ".to_string(),
+                secret: " JBSWY3DPEHPK3PXP ".to_string(),
+                note: "work account".to_string(),
+                period: 60,
+                digits: 8,
+                algorithm: OtpAlgorithm::Sha512,
+            },
+            &i18n,
+        )
         .unwrap();
 
         assert_eq!(payload.entry_type, EntryType::Totp);
@@ -9327,16 +10296,20 @@ mod tests {
 
     #[test]
     fn entry_form_payload_normalizes_steam_options() {
-        let payload = entry_form_payload_from_values(AddFormValues {
-            entry_type: EntryType::Steam,
-            issuer: "Ignored".to_string(),
-            name: "Steam account".to_string(),
-            secret: "J5GEIX2TIVBVERKU".to_string(),
-            note: String::new(),
-            period: 60,
-            digits: 8,
-            algorithm: OtpAlgorithm::Sha512,
-        })
+        let i18n = I18n::new(LanguagePreference::English);
+        let payload = entry_form_payload_from_values(
+            AddFormValues {
+                entry_type: EntryType::Steam,
+                issuer: "Ignored".to_string(),
+                name: "Steam account".to_string(),
+                secret: "J5GEIX2TIVBVERKU".to_string(),
+                note: String::new(),
+                period: 60,
+                digits: 8,
+                algorithm: OtpAlgorithm::Sha512,
+            },
+            &i18n,
+        )
         .unwrap();
 
         assert_eq!(payload.entry_type, EntryType::Steam);
@@ -9348,6 +10321,7 @@ mod tests {
 
     #[test]
     fn entry_form_payload_rejects_authenticator_uri_in_manual_secret() {
+        let i18n = I18n::new(LanguagePreference::English);
         let error = entry_form_payload_from_values(AddFormValues {
             entry_type: EntryType::Totp,
             issuer: String::new(),
@@ -9357,7 +10331,7 @@ mod tests {
             period: 30,
             digits: 6,
             algorithm: OtpAlgorithm::Sha1,
-        })
+        }, &i18n)
         .unwrap_err();
 
         assert!(error.contains("QR / URI"));
@@ -9377,9 +10351,11 @@ mod tests {
 
     #[test]
     fn add_form_uri_helper_rejects_google_migration_qr() {
+        let i18n = I18n::new(LanguagePreference::English);
         let error = add_form_item_from_authenticator_uri(
             "otpauth-migration://offline?data=abc",
             String::new(),
+            &i18n,
         )
         .unwrap_err();
 
@@ -9388,9 +10364,11 @@ mod tests {
 
     #[test]
     fn add_form_uri_helper_accepts_single_otpauth_qr() {
+        let i18n = I18n::new(LanguagePreference::English);
         let item = add_form_item_from_authenticator_uri(
             "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example&algorithm=SHA256&digits=8&period=60",
             "from qr".to_string(),
+            &i18n,
         )
         .unwrap();
 
@@ -9495,17 +10473,21 @@ mod tests {
 
     #[test]
     fn sync_summary_message_reports_counts() {
-        let message = sync_summary_message(&SyncSummary {
-            fetched_remote_entries: 3,
-            local_upserts: 2,
-            local_deletes: 1,
-            remote_creates: 4,
-            remote_updates: 5,
-            remote_deletes: 6,
-            remote_reorders: 7,
-            pending_order_retained: true,
-            ..SyncSummary::default()
-        });
+        let i18n = I18n::new(LanguagePreference::English);
+        let message = sync_summary_message(
+            &SyncSummary {
+                fetched_remote_entries: 3,
+                local_upserts: 2,
+                local_deletes: 1,
+                remote_creates: 4,
+                remote_updates: 5,
+                remote_deletes: 6,
+                remote_reorders: 7,
+                pending_order_retained: true,
+                ..SyncSummary::default()
+            },
+            &i18n,
+        );
 
         assert!(message.contains("3 remote entries fetched"));
         assert!(message.contains("2 local upserts"));
@@ -9536,8 +10518,10 @@ mod tests {
 
     #[test]
     fn key_unlock_failure_notification_hides_technical_key_ids() {
+        let i18n = I18n::new(LanguagePreference::English);
         let message = proton_key_unlock_failure_notification(
             "unable to locate passphrase for user key EXconz8aLRZhGm2wIInMhWSRjxuG8nddol3rW-WYltPOdKnKZLd8jKQ5saS5YVskokX0i0g-KOfFjNcrVrD1DQ==",
+            &i18n,
         );
 
         assert!(message.contains("Proton key unlock failed"));
@@ -9548,19 +10532,21 @@ mod tests {
 
     #[test]
     fn key_unlock_failure_notification_preserves_http_errors_compactly() {
+        let i18n = I18n::new(LanguagePreference::English);
         let raw = "HTTP status client error (422 Unprocessable Entity) for url (https://drive-api.proton.me/core/v4/keys/salts): {\"Code\":1234,\"Error\":\"Example\"}";
-        let message = proton_key_unlock_failure_notification(raw);
+        let message = proton_key_unlock_failure_notification(raw, &i18n);
 
         assert!(message.contains("422"));
         assert!(message.contains("core/v4/keys/salts"));
         assert!(message.len() < 230);
-        assert!(compact_notification_error("").contains("unknown Proton error"));
+        assert!(compact_notification_error("", &i18n).contains("unknown Proton error"));
     }
 
     #[test]
     fn key_unlock_failure_notification_names_wrong_proton_password() {
+        let i18n = I18n::new(LanguagePreference::English);
         let raw = "HTTP status client error (422 Unprocessable Entity) for url (https://drive-api.proton.me/core/v4/users/unlock): {\"Code\":8002,\"Error\":\"Incorrect login credentials\"}";
-        let message = proton_key_unlock_failure_notification(raw);
+        let message = proton_key_unlock_failure_notification(raw, &i18n);
 
         assert_eq!(message, "Proton password was not accepted. Try again.");
     }
