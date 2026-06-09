@@ -95,6 +95,7 @@ const SETTING_THEME: &str = "theme";
 const SETTING_DIGIT_STYLE: &str = "digitStyle";
 const SETTING_LANGUAGE: &str = "language";
 const SETTING_HIDE_CODES: &str = "hideCodes";
+const SETTING_PRIVACY_HIDE_INACTIVE: &str = "privacyHideInactive";
 const SETTING_ANIMATE_CODES: &str = "animateCodes";
 const JAPANESE_UI_FONT_FAMILIES: &[&str] = &[
     "Noto Sans CJK JP",
@@ -194,6 +195,7 @@ pub fn run() {
                 .update(cx, |view, window, cx| {
                     window.set_window_title("Baryon");
                     view.observe_window_appearance(window, cx);
+                    view.observe_window_activation(window, cx);
                     view.start_ticker(cx);
                     view.start_initial_proton_sync(cx);
                 })
@@ -1139,6 +1141,13 @@ fn load_ui_settings(runtime: &Runtime, service: &UiService) -> UiSettings {
         .as_deref()
         .and_then(bool_from_setting)
         .unwrap_or_default();
+    let privacy_hide_inactive = runtime
+        .block_on(service.get_setting(SETTING_PRIVACY_HIDE_INACTIVE))
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(bool_from_setting)
+        .unwrap_or(true);
     let digit_style = runtime
         .block_on(service.get_setting(SETTING_DIGIT_STYLE))
         .ok()
@@ -1164,6 +1173,7 @@ fn load_ui_settings(runtime: &Runtime, service: &UiService) -> UiSettings {
     UiSettings {
         theme_mode,
         hide_codes,
+        privacy_hide_inactive,
         digit_style,
         animate_codes,
         language,
@@ -1596,6 +1606,7 @@ impl DigitStyle {
 struct UiSettings {
     theme_mode: ThemeMode,
     hide_codes: bool,
+    privacy_hide_inactive: bool,
     digit_style: DigitStyle,
     animate_codes: bool,
     language: LanguagePreference,
@@ -1606,6 +1617,7 @@ impl Default for UiSettings {
         Self {
             theme_mode: ThemeMode::Automatic,
             hide_codes: false,
+            privacy_hide_inactive: true,
             digit_style: DigitStyle::Plain,
             animate_codes: false,
             language: LanguagePreference::System,
@@ -1687,6 +1699,7 @@ struct RootView {
     search_input: Entity<TextInput>,
     _search_subscription: Subscription,
     _appearance_subscription: Option<Subscription>,
+    _activation_subscription: Option<Subscription>,
     settings_scroll_handle: ScrollHandle,
     token_grid_scroll_handle: ScrollHandle,
     proton_username: Entity<TextInput>,
@@ -1728,7 +1741,9 @@ struct RootView {
     lock_modal_open: bool,
     item_menu_open: Option<String>,
     language_menu_open: bool,
+    window_active: bool,
     hide_codes: bool,
+    privacy_hide_inactive: bool,
     digit_style: DigitStyle,
     animate_codes: bool,
 }
@@ -1854,6 +1869,7 @@ impl RootView {
             search_input,
             _search_subscription: search_subscription,
             _appearance_subscription: None,
+            _activation_subscription: None,
             settings_scroll_handle: ScrollHandle::new(),
             token_grid_scroll_handle: ScrollHandle::new(),
             proton_username,
@@ -1895,7 +1911,9 @@ impl RootView {
             lock_modal_open: false,
             item_menu_open: None,
             language_menu_open: false,
+            window_active: true,
             hide_codes: ui_settings.hide_codes,
+            privacy_hide_inactive: ui_settings.privacy_hide_inactive,
             digit_style: ui_settings.digit_style,
             animate_codes: ui_settings.animate_codes,
         };
@@ -1914,6 +1932,18 @@ impl RootView {
                 this.theme = Theme::for_mode(this.theme_mode, this.system_appearance);
                 this.apply_text_input_theme(cx);
                 cx.notify();
+            }));
+    }
+
+    fn observe_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_active = window.is_window_active();
+        self._activation_subscription =
+            Some(cx.observe_window_activation(window, |this, window, cx| {
+                let active = window.is_window_active();
+                if this.window_active != active {
+                    this.window_active = active;
+                    cx.notify();
+                }
             }));
     }
 
@@ -3074,6 +3104,20 @@ impl RootView {
     ) {
         self.hide_codes = !self.hide_codes;
         self.persist_ui_setting(SETTING_HIDE_CODES, bool_setting_value(self.hide_codes));
+        cx.notify();
+    }
+
+    fn toggle_privacy_hide_inactive(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.privacy_hide_inactive = !self.privacy_hide_inactive;
+        self.persist_ui_setting(
+            SETTING_PRIVACY_HIDE_INACTIVE,
+            bool_setting_value(self.privacy_hide_inactive),
+        );
         cx.notify();
     }
 
@@ -5642,6 +5686,7 @@ impl Render for RootView {
                         storage_key_source: self.storage_key_source,
                         theme_mode: self.theme_mode,
                         hide_codes: self.hide_codes,
+                        privacy_hide_inactive: self.privacy_hide_inactive,
                         digit_style: self.digit_style,
                         animate_codes: self.animate_codes,
                         language: self.language,
@@ -5703,6 +5748,12 @@ impl Render for RootView {
                         .on_click(cx.listener(Self::dismiss_notification)),
                 )
         });
+        let privacy_overlay = privacy_overlay_visible(
+            self.privacy_hide_inactive,
+            self.window_active,
+            &self.state.status,
+        )
+        .then(|| privacy_protection_overlay(theme, &self.i18n).into_any_element());
 
         div()
             .size_full()
@@ -5737,6 +5788,7 @@ impl Render for RootView {
             .children(delete_modal)
             .children(reset_modal)
             .children(notification_toast)
+            .children(privacy_overlay)
     }
 }
 
@@ -5764,6 +5816,7 @@ struct SettingsPageProps<'a> {
     storage_key_source: Option<StorageKeySource>,
     theme_mode: ThemeMode,
     hide_codes: bool,
+    privacy_hide_inactive: bool,
     digit_style: DigitStyle,
     animate_codes: bool,
     language: LanguagePreference,
@@ -6100,6 +6153,53 @@ fn centered_screen(panel: AnyElement) -> impl IntoElement {
         .child(panel)
 }
 
+fn privacy_overlay_visible(enabled: bool, window_active: bool, status: &AppStatus) -> bool {
+    enabled
+        && !window_active
+        && matches!(
+            status,
+            AppStatus::Locked | AppStatus::Ready | AppStatus::Syncing
+        )
+}
+
+fn privacy_protection_overlay(theme: Theme, i18n: &I18n) -> impl IntoElement {
+    div()
+        .id("privacy-protection-overlay")
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .bg(theme.background)
+        .text_color(theme.text)
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(24.0))
+        .child(
+            div()
+                .max_w(px(360.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .text_center()
+                .child(
+                    div()
+                        .text_color(theme.muted_text)
+                        .child(lucide_icon(LucideIcon::EyeOff, 24.0)),
+                )
+                .child(div().text_lg().child(i18n.text("privacy-overlay-title")))
+                .child(
+                    div()
+                        .text_color(theme.muted_text)
+                        .line_height(px(20.0))
+                        .child(i18n.text("privacy-overlay-message")),
+                ),
+        )
+}
+
 fn modal_overlay(id: &'static str, theme: Theme, panel: AnyElement) -> impl IntoElement {
     div()
         .id(id)
@@ -6239,6 +6339,11 @@ fn settings_page(
     } else {
         i18n.text("action-hide-codes")
     };
+    let privacy_label = if props.privacy_hide_inactive {
+        i18n.text("action-disable")
+    } else {
+        i18n.text("action-enable")
+    };
     let animate_label = if props.animate_codes {
         i18n.text("action-disable")
     } else {
@@ -6343,6 +6448,18 @@ fn settings_page(
                                 "hide-codes-toggle",
                                 hide_label,
                                 cx.listener(RootView::toggle_hide_codes),
+                            )
+                            .into_any_element(),
+                        )
+                        .into_any_element(),
+                        settings_row(
+                            theme,
+                            i18n.text("settings-privacy-protection"),
+                            i18n.text("settings-privacy-protection-detail"),
+                            secondary_button_with_id(
+                                "privacy-hide-inactive-toggle",
+                                privacy_label,
+                                cx.listener(RootView::toggle_privacy_hide_inactive),
                             )
                             .into_any_element(),
                         )
@@ -9634,13 +9751,14 @@ mod tests {
         item_sync_indicator_enabled, language_label, language_preference_label,
         last_backup_relative_label, looks_like_supported_authenticator_uri, next_focus_index,
         ordered_ids_after_drag_drop, ordered_ids_after_move, parse_keyring_fallback_service_names,
-        preferred_ui_font_family_for_language, proton_key_unlock_failure_notification,
-        proton_sync_intro_visible, proton_sync_toggle_checked, proton_sync_toggle_loading,
-        requires_proton_key_unlock, selected_token_index, settings_row_has_separator,
-        sync_summary_message, text_input_theme, theme_is_light, token_drag_autoscroll_delta,
+        preferred_ui_font_family_for_language, privacy_overlay_visible,
+        proton_key_unlock_failure_notification, proton_sync_intro_visible,
+        proton_sync_toggle_checked, proton_sync_toggle_loading, requires_proton_key_unlock,
+        selected_token_index, settings_row_has_separator, sync_summary_message, text_input_theme,
+        theme_is_light, token_drag_autoscroll_delta,
     };
     use crate::i18n::{I18n, LanguagePreference};
-    use crate::state::AuthenticatorItemViewModel;
+    use crate::state::{AppStatus, AuthenticatorItemViewModel};
     use authenticator_app::{ImportProvider, SyncSummary};
     use authenticator_domain::{EntryType, OtpAlgorithm};
     use authenticator_security::StorageKeySource;
@@ -10300,6 +10418,27 @@ mod tests {
     fn ready_tab_labels_are_stable() {
         assert_eq!(ReadyTab::Tokens.label(), "Tokens");
         assert_eq!(ReadyTab::Settings.label(), "Settings");
+    }
+
+    #[test]
+    fn privacy_overlay_only_covers_ready_inactive_windows() {
+        assert!(privacy_overlay_visible(true, false, &AppStatus::Ready));
+        assert!(privacy_overlay_visible(true, false, &AppStatus::Syncing));
+        assert!(!privacy_overlay_visible(false, false, &AppStatus::Ready));
+        assert!(!privacy_overlay_visible(true, true, &AppStatus::Ready));
+        assert!(privacy_overlay_visible(true, false, &AppStatus::Locked));
+        assert!(!privacy_overlay_visible(
+            true,
+            false,
+            &AppStatus::NeedsFallbackConsent {
+                reason: "Secret Service unavailable".to_string()
+            }
+        ));
+        assert!(!privacy_overlay_visible(
+            true,
+            false,
+            &AppStatus::Error("failed".to_string())
+        ));
     }
 
     #[test]
