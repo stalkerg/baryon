@@ -7110,13 +7110,13 @@ fn language_preference_label(language: LanguagePreference, i18n: &I18n) -> Strin
 fn language_label(language: LanguagePreference, i18n: &I18n) -> String {
     match language {
         LanguagePreference::System => i18n.text("language-system"),
-        LanguagePreference::English => i18n.text("language-english"),
-        LanguagePreference::Russian => i18n.text("language-russian"),
-        LanguagePreference::Japanese => i18n.text("language-japanese"),
-        LanguagePreference::ChineseSimplified => i18n.text("language-chinese-simplified"),
-        LanguagePreference::ChineseTraditional => i18n.text("language-chinese-traditional"),
-        LanguagePreference::Spanish => i18n.text("language-spanish"),
-        LanguagePreference::German => i18n.text("language-german"),
+        LanguagePreference::English => "English".to_string(),
+        LanguagePreference::Russian => "Русский".to_string(),
+        LanguagePreference::Japanese => "日本語".to_string(),
+        LanguagePreference::ChineseSimplified => "简体中文".to_string(),
+        LanguagePreference::ChineseTraditional => "繁體中文".to_string(),
+        LanguagePreference::Spanish => "Español".to_string(),
+        LanguagePreference::German => "Deutsch".to_string(),
     }
 }
 
@@ -9631,9 +9631,9 @@ mod tests {
         import_source_supported, inferred_user_legacy_keyring_service_name, interpolate_rgba,
         issuer_fallback_background, issuer_fallback_border, issuer_fallback_gradient_color,
         issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
-        item_sync_indicator_enabled, last_backup_relative_label,
-        looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
-        ordered_ids_after_move, parse_keyring_fallback_service_names,
+        item_sync_indicator_enabled, language_label, language_preference_label,
+        last_backup_relative_label, looks_like_supported_authenticator_uri, next_focus_index,
+        ordered_ids_after_drag_drop, ordered_ids_after_move, parse_keyring_fallback_service_names,
         preferred_ui_font_family_for_language, proton_key_unlock_failure_notification,
         proton_sync_intro_visible, proton_sync_toggle_checked, proton_sync_toggle_loading,
         requires_proton_key_unlock, selected_token_index, settings_row_has_separator,
@@ -10341,6 +10341,41 @@ mod tests {
             preferred_ui_font_family_for_language(LanguagePreference::English, &fonts).is_none()
         );
         assert!(preferred_ui_font_family_for_language(LanguagePreference::Japanese, &[]).is_none());
+    }
+
+    #[test]
+    fn language_labels_use_native_names() {
+        let i18n = I18n::new(LanguagePreference::Russian);
+
+        assert_eq!(
+            language_preference_label(LanguagePreference::System, &i18n),
+            "Системный"
+        );
+        assert_eq!(
+            language_label(LanguagePreference::English, &i18n),
+            "English"
+        );
+        assert_eq!(
+            language_label(LanguagePreference::Russian, &i18n),
+            "Русский"
+        );
+        assert_eq!(
+            language_label(LanguagePreference::Japanese, &i18n),
+            "日本語"
+        );
+        assert_eq!(
+            language_label(LanguagePreference::ChineseSimplified, &i18n),
+            "简体中文"
+        );
+        assert_eq!(
+            language_label(LanguagePreference::ChineseTraditional, &i18n),
+            "繁體中文"
+        );
+        assert_eq!(
+            language_label(LanguagePreference::Spanish, &i18n),
+            "Español"
+        );
+        assert_eq!(language_label(LanguagePreference::German, &i18n), "Deutsch");
     }
 
     #[test]
