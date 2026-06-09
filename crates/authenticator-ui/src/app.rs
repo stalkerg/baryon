@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::camera_import::{CameraScanEvent, scan_google_authenticator_qr_from_camera};
+use crate::camera_import::{
+    CameraScanEvent, scan_authenticator_qr_image, scan_google_authenticator_qr_from_camera,
+};
 use crate::components::text_input::{TextInput, TextInputTheme, bind_keys as bind_text_input_keys};
 use crate::gpui_http::BaryonGpuiHttpClient;
 use crate::state::{AppStatus, AuthenticatorAppState, AuthenticatorItemViewModel, unix_now};
@@ -971,16 +973,31 @@ fn load_last_backup_epoch(runtime: &Runtime, service: &UiService) -> Option<i64>
 
 struct AddForm {
     editing_id: Option<String>,
+    mode: AddFormMode,
     entry_type: EntryType,
     issuer: Entity<TextInput>,
     name: Entity<TextInput>,
     secret: Entity<TextInput>,
+    qr_uri: Entity<TextInput>,
     note: Entity<TextInput>,
     period: u16,
     digits: u8,
     algorithm: OtpAlgorithm,
     show_advanced: bool,
     error: Option<String>,
+    qr_scanning: bool,
+    qr_scan_id: u64,
+    qr_cancel: Option<Arc<AtomicBool>>,
+    qr_preview: Option<Arc<Image>>,
+    qr_status: Option<String>,
+    scroll_handle: ScrollHandle,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AddFormMode {
+    Manual,
+    ScanQr,
+    ReviewQr,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1052,9 +1069,7 @@ impl From<NewItem> for EntryFormPayload {
 
 fn entry_form_payload_from_values(values: AddFormValues) -> Result<EntryFormPayload, String> {
     if looks_like_supported_authenticator_uri(&values.secret) {
-        return NewItem::from_uri(&values.secret, values.note)
-            .map(EntryFormPayload::from)
-            .map_err(|error| error.to_string());
+        return Err("Paste authenticator links from the QR / URI tab.".to_string());
     }
 
     let entry_type = values.entry_type;
@@ -1091,6 +1106,48 @@ fn entry_form_payload_from_values(values: AddFormValues) -> Result<EntryFormPayl
 fn looks_like_supported_authenticator_uri(value: &str) -> bool {
     let lower = value.trim().to_ascii_lowercase();
     lower.starts_with("otpauth://") || lower.starts_with("steam://")
+}
+
+fn add_form_item_from_authenticator_uri(uri: &str, note: String) -> Result<NewItem, String> {
+    let trimmed = uri.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("otpauth-migration://") {
+        return Err(
+            "This is a Google Authenticator export QR. Use Import to add multiple codes."
+                .to_string(),
+        );
+    }
+    if !looks_like_supported_authenticator_uri(trimmed) {
+        return Err("Expected an otpauth:// or steam:// authenticator URI.".to_string());
+    }
+
+    NewItem::from_uri(trimmed, note).map_err(|error| error.to_string())
+}
+
+fn cancel_add_form_qr_scan(form: &mut AddForm) {
+    if let Some(cancelled) = form.qr_cancel.take() {
+        cancelled.store(true, Ordering::Relaxed);
+    }
+    form.qr_scanning = false;
+    form.qr_preview = None;
+    form.qr_scan_id = form.qr_scan_id.wrapping_add(1);
+}
+
+fn populate_add_form_from_new_item(form: &mut AddForm, item: NewItem, cx: &mut Context<RootView>) {
+    form.entry_type = item.entry_type;
+    form.period = item.period;
+    form.digits = item.digits;
+    form.algorithm = item.algorithm;
+    form.show_advanced = true;
+    form.error = None;
+    form.issuer
+        .update(cx, |input, cx| input.set_text(item.issuer.clone(), cx));
+    form.name
+        .update(cx, |input, cx| input.set_text(item.name.clone(), cx));
+    form.secret
+        .update(cx, |input, cx| input.set_text(item.secret.clone(), cx));
+    form.note
+        .update(cx, |input, cx| input.set_text(item.note.clone(), cx));
 }
 
 #[derive(Clone, Copy)]
@@ -1652,6 +1709,7 @@ impl RootView {
             fields.extend([
                 form.name.clone(),
                 form.secret.clone(),
+                form.qr_uri.clone(),
                 form.issuer.clone(),
                 form.note.clone(),
             ]);
@@ -2063,6 +2121,12 @@ impl RootView {
         self.import_camera_scan_id = self.import_camera_scan_id.wrapping_add(1);
     }
 
+    fn cancel_add_qr_scan(&mut self) {
+        if let Some(form) = self.add_form.as_mut() {
+            cancel_add_form_qr_scan(form);
+        }
+    }
+
     fn toggle_import_password_visibility(
         &mut self,
         _event: &gpui::ClickEvent,
@@ -2159,18 +2223,27 @@ impl RootView {
     fn show_add_form(&mut self, cx: &mut Context<Self>) {
         self.item_menu_open = None;
         self.ready_tab = ReadyTab::Tokens;
+        self.cancel_add_qr_scan();
         self.add_form = Some(AddForm {
             editing_id: None,
+            mode: AddFormMode::Manual,
             entry_type: EntryType::Totp,
             issuer: cx.new(|cx| TextInput::new("Issuer", cx)),
             name: cx.new(|cx| TextInput::new("Title, account, or label", cx)),
-            secret: cx.new(|cx| TextInput::new("Secret key or otpauth:// URI", cx)),
+            secret: cx.new(|cx| TextInput::new("Secret key", cx)),
+            qr_uri: cx.new(|cx| TextInput::new("otpauth:// or steam:// URI", cx)),
             note: cx.new(|cx| TextInput::new("Note", cx)),
             period: 30,
             digits: 6,
             algorithm: OtpAlgorithm::Sha1,
             show_advanced: false,
             error: None,
+            qr_scanning: false,
+            qr_scan_id: 0,
+            qr_cancel: None,
+            qr_preview: None,
+            qr_status: None,
+            scroll_handle: ScrollHandle::new(),
         });
         self.apply_text_input_theme(cx);
         cx.notify();
@@ -2267,6 +2340,9 @@ impl RootView {
         }
 
         if let Some(form) = self.add_form.as_ref() {
+            if form.mode == AddFormMode::ScanQr {
+                return vec![form.qr_uri.clone()];
+            }
             return vec![
                 form.name.clone(),
                 form.secret.clone(),
@@ -2472,7 +2548,9 @@ impl RootView {
             cx.notify();
             return;
         }
-        if self.add_form.take().is_some() {
+        if self.add_form.is_some() {
+            self.cancel_add_qr_scan();
+            self.add_form = None;
             cx.notify();
             return;
         }
@@ -2595,6 +2673,7 @@ impl RootView {
     }
 
     fn open_edit_form(&mut self, id: String, cx: &mut Context<Self>) {
+        self.cancel_add_qr_scan();
         let Some(item) = self.loaded_items.iter().find(|item| item.id == id).cloned() else {
             self.state.notification = Some("Entry was not found".to_string());
             cx.notify();
@@ -2607,24 +2686,34 @@ impl RootView {
         let name = cx.new(|cx| TextInput::new("Title, account, or label", cx));
         name.update(cx, |input, cx| input.set_text(item.name.clone(), cx));
 
-        let secret = cx.new(|cx| TextInput::new("Secret key or otpauth:// URI", cx));
+        let secret = cx.new(|cx| TextInput::new("Secret key", cx));
         secret.update(cx, |input, cx| input.set_text(item.secret.clone(), cx));
+
+        let qr_uri = cx.new(|cx| TextInput::new("otpauth:// or steam:// URI", cx));
 
         let note = cx.new(|cx| TextInput::new("Note", cx));
         note.update(cx, |input, cx| input.set_text(item.note.clone(), cx));
 
         self.add_form = Some(AddForm {
             editing_id: Some(item.id),
+            mode: AddFormMode::Manual,
             entry_type: item.entry_type,
             issuer,
             name,
             secret,
+            qr_uri,
             note,
             period: item.period,
             digits: item.digits,
             algorithm: item.algorithm,
             show_advanced: false,
             error: None,
+            qr_scanning: false,
+            qr_scan_id: 0,
+            qr_cancel: None,
+            qr_preview: None,
+            qr_status: None,
+            scroll_handle: ScrollHandle::new(),
         });
         self.apply_text_input_theme(cx);
         cx.notify();
@@ -2636,6 +2725,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_add_qr_scan();
         self.add_form = None;
         cx.notify();
     }
@@ -2694,7 +2784,7 @@ impl RootView {
         cx.notify();
     }
 
-    fn apply_secret_uri_to_add_form(
+    fn apply_add_uri_to_form(
         &mut self,
         _event: &gpui::ClickEvent,
         _window: &mut Window,
@@ -2704,30 +2794,312 @@ impl RootView {
             return;
         };
 
-        let secret = form.secret.read(cx).text();
-        let note = form.note.read(cx).text();
-        match NewItem::from_uri(&secret, note) {
-            Ok(item) => {
-                form.entry_type = item.entry_type;
-                form.period = item.period;
-                form.digits = item.digits;
-                form.algorithm = item.algorithm;
-                form.show_advanced = true;
-                form.error = None;
-                form.issuer
-                    .update(cx, |input, cx| input.set_text(item.issuer.clone(), cx));
-                form.name
-                    .update(cx, |input, cx| input.set_text(item.name.clone(), cx));
-                form.secret
-                    .update(cx, |input, cx| input.set_text(item.secret.clone(), cx));
-                form.note
-                    .update(cx, |input, cx| input.set_text(item.note.clone(), cx));
+        let uri = form.qr_uri.read(cx).text();
+        if uri.trim().is_empty() {
+            form.error = Some("Paste an authenticator URI first.".to_string());
+            cx.notify();
+            return;
+        }
+
+        self.apply_add_qr_text(uri, cx);
+        cx.notify();
+    }
+
+    fn show_add_manual_mode(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(form) = self.add_form.as_mut() {
+            cancel_add_form_qr_scan(form);
+            form.mode = AddFormMode::Manual;
+            form.error = None;
+            form.qr_status = None;
+            form.scroll_handle
+                .set_offset(point(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
+        }
+        cx.notify();
+    }
+
+    fn show_add_qr_mode(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(form) = self.add_form.as_mut() {
+            if form.editing_id.is_some() {
+                return;
             }
-            Err(error) => {
-                form.error = Some(format!("Could not read authenticator URI: {error}"));
+            form.mode = AddFormMode::ScanQr;
+            form.error = None;
+            form.qr_status = Some("Scan a QR code or paste an authenticator URI.".to_string());
+            form.scroll_handle
+                .set_offset(point(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
+        }
+        cx.notify();
+    }
+
+    fn start_add_qr_camera_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.add_form.as_mut() else {
+            return;
+        };
+        if form.editing_id.is_some() {
+            return;
+        }
+
+        cancel_add_form_qr_scan(form);
+        form.mode = AddFormMode::ScanQr;
+        form.scroll_handle
+            .set_offset(point(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
+        let scan_id = form.qr_scan_id;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        form.qr_cancel = Some(cancelled.clone());
+        form.qr_scanning = true;
+        form.qr_status = Some("Requesting camera access…".to_string());
+        form.error = None;
+
+        self.state.notification = Some("Scanning camera for QR code…".to_string());
+        self.notification_lifetime = NotificationLifetime::default();
+        tracing::info!(scan_id, "starting add-code camera QR scan");
+
+        let runtime = self.runtime.clone();
+        let (result_sender, result_receiver) = futures::channel::oneshot::channel();
+        let (event_sender, mut event_receiver) = tokio::sync::mpsc::unbounded_channel();
+        runtime.spawn(async move {
+            let result = scan_google_authenticator_qr_from_camera(
+                CAMERA_SCAN_TIMEOUT,
+                event_sender,
+                cancelled,
+            )
+            .await;
+            let _ = result_sender.send(result);
+        });
+
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                while let Some(event) = event_receiver.recv().await {
+                    let _ = cx.update(|_, cx| {
+                        view.update(cx, |view, cx| {
+                            view.apply_add_qr_scan_event(scan_id, event, cx);
+                        });
+                    });
+                }
+            })
+            .detach();
+
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = result_receiver
+                    .await
+                    .unwrap_or_else(|_| Err("Camera scan channel closed".to_string()));
+                let _ = cx.update(|_, cx| {
+                    view.update(cx, |view, cx| {
+                        view.finish_add_qr_camera_scan(scan_id, result, cx);
+                    });
+                });
+            })
+            .detach();
+        cx.notify();
+    }
+
+    fn cancel_add_qr_scan_from_ui(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(form) = self.add_form.as_mut()
+            && form.qr_scanning
+        {
+            tracing::debug!("cancelling add-code camera QR scan");
+            cancel_add_form_qr_scan(form);
+            form.mode = AddFormMode::ScanQr;
+            form.qr_status = Some("Camera scan cancelled.".to_string());
+            self.state.notification = Some("Camera scan cancelled.".to_string());
+            self.notification_lifetime = NotificationLifetime::default();
+        }
+        cx.notify();
+    }
+
+    fn apply_add_qr_scan_event(
+        &mut self,
+        scan_id: u64,
+        event: CameraScanEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.add_form.as_mut() else {
+            return;
+        };
+        if scan_id != form.qr_scan_id || form.mode != AddFormMode::ScanQr {
+            return;
+        }
+
+        match event {
+            CameraScanEvent::Status(status) => {
+                tracing::info!(scan_id, status = %status, "add-code camera QR scan status");
+                form.qr_status = Some(status);
+            }
+            CameraScanEvent::Preview(preview) => {
+                tracing::debug!(
+                    scan_id,
+                    width = preview.width,
+                    height = preview.height,
+                    "add-code camera QR scan preview received"
+                );
+                form.qr_preview = Some(Arc::new(Image::from_bytes(ImageFormat::Png, preview.png)));
             }
         }
         cx.notify();
+    }
+
+    fn finish_add_qr_camera_scan(
+        &mut self,
+        scan_id: u64,
+        result: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.add_form.as_mut() else {
+            return;
+        };
+        if scan_id != form.qr_scan_id || form.mode != AddFormMode::ScanQr {
+            tracing::debug!(scan_id, "discarding stale add-code camera QR scan result");
+            return;
+        }
+
+        form.qr_scanning = false;
+        form.qr_cancel = None;
+
+        let text = match result {
+            Ok(text) => text,
+            Err(error) => {
+                form.qr_status = Some(error.clone());
+                form.error = Some(error.clone());
+                self.state.notification = Some(error);
+                self.notification_lifetime = NotificationLifetime::default();
+                cx.notify();
+                return;
+            }
+        };
+        self.apply_add_qr_text(text, cx);
+        cx.notify();
+    }
+
+    fn choose_add_qr_image(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.add_form.as_mut() else {
+            return;
+        };
+        if form.editing_id.is_some() {
+            return;
+        }
+        cancel_add_form_qr_scan(form);
+        form.mode = AddFormMode::ScanQr;
+        form.scroll_handle
+            .set_offset(point(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
+        form.error = None;
+        form.qr_status = Some("Choose a PNG or JPEG QR image.".to_string());
+
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open QR image".into()),
+        });
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = receiver.await;
+                let _ = cx.update(|_, cx| {
+                    view.update(cx, |view, cx| match result {
+                        Ok(Ok(Some(paths))) => {
+                            if let Some(path) = paths.into_iter().next() {
+                                view.apply_add_qr_image(path, cx);
+                            }
+                        }
+                        Ok(Ok(None)) => {
+                            cx.notify();
+                        }
+                        Ok(Err(err)) => {
+                            if let Some(form) = view.add_form.as_mut() {
+                                form.error = Some(format!("Could not open file picker: {err}"));
+                            }
+                            cx.notify();
+                        }
+                        Err(_) => {
+                            if let Some(form) = view.add_form.as_mut() {
+                                form.error = Some("QR image dialog channel closed".to_string());
+                            }
+                            cx.notify();
+                        }
+                    });
+                });
+            })
+            .detach();
+        cx.notify();
+    }
+
+    fn apply_add_qr_image(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let extension_ok = file_extension(&path)
+            .as_deref()
+            .is_some_and(|extension| IMPORT_EXT_GOOGLE.contains(&extension));
+        if !extension_ok {
+            if let Some(form) = self.add_form.as_mut() {
+                form.error = Some(format!(
+                    "{}: QR image expects .png, .jpg, or .jpeg.",
+                    display_file_name(&path)
+                ));
+            }
+            cx.notify();
+            return;
+        }
+
+        match fs::read(&path)
+            .map_err(|error| format!("failed to read {}: {error}", display_file_name(&path)))
+            .and_then(|bytes| scan_authenticator_qr_image(&bytes))
+        {
+            Ok(text) => {
+                self.apply_add_qr_text(text, cx);
+                cx.notify();
+            }
+            Err(error) => {
+                if let Some(form) = self.add_form.as_mut() {
+                    form.error = Some(format!("Could not read QR image: {error}"));
+                    form.qr_status = None;
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn apply_add_qr_text(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(form) = self.add_form.as_mut() else {
+            return;
+        };
+        let note = form.note.read(cx).text();
+        match add_form_item_from_authenticator_uri(&text, note) {
+            Ok(item) => {
+                populate_add_form_from_new_item(form, item, cx);
+                form.mode = AddFormMode::ReviewQr;
+                form.scroll_handle
+                    .set_offset(point(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
+                form.qr_status =
+                    Some("Authenticator data read. Review the details, then save.".to_string());
+                self.state.notification = Some("Authenticator data read.".to_string());
+                self.notification_lifetime = NotificationLifetime::default();
+            }
+            Err(error) => {
+                form.error = Some(format!("Could not use authenticator data: {error}"));
+                form.qr_status = None;
+            }
+        }
     }
 
     fn submit_add_form(
@@ -2776,6 +3148,7 @@ impl RootView {
 
                 match result {
                     Ok(_) => {
+                        self.cancel_add_qr_scan();
                         self.add_form = None;
                         self.reload_after_syncable_local_change(
                             "Saved local entry".to_string(),
@@ -4674,7 +5047,7 @@ impl Render for RootView {
                 .py_2()
                 .text_color(theme.text)
                 .flex()
-                .items_start()
+                .items_center()
                 .gap_2()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -4686,12 +5059,18 @@ impl Render for RootView {
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_normal()
+                        .line_height(px(20.0))
                         .child(message.clone()),
                 )
                 .child(
                     div()
                         .id("dismiss-notification")
-                        .px_1()
+                        .w(px(24.0))
+                        .h(px(24.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .rounded_md()
                         .cursor_pointer()
                         .hover(move |style| style.bg(theme.panel_hover))
@@ -5128,6 +5507,70 @@ fn modal_panel(
                 .child(icon_button(theme, LucideIcon::X, close_id, close)),
         )
         .child(div().min_w_0().child(body))
+        .into_any_element()
+}
+
+fn modal_panel_with_footer(
+    id: &'static str,
+    theme: Theme,
+    width: gpui::Pixels,
+    title: impl Into<SharedString>,
+    body: AnyElement,
+    footer: AnyElement,
+    scroll_handle: &ScrollHandle,
+    close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let title = title.into();
+    let close_id = SharedString::from(format!("{id}-close"));
+    div()
+        .id(id)
+        .w_full()
+        .max_w(width)
+        .max_h(px(DEFAULT_WINDOW_HEIGHT - 48.0))
+        .min_w_0()
+        .min_h_0()
+        .rounded_md()
+        .bg(theme.panel)
+        .border_1()
+        .border_color(theme.border)
+        .flex()
+        .flex_col()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .border_b_1()
+                .border_color(theme.border)
+                .px_4()
+                .py_2()
+                .gap_3()
+                .flex_none()
+                .child(div().flex_1().min_w_0().text_xl().truncate().child(title))
+                .child(icon_button(theme, LucideIcon::X, close_id, close)),
+        )
+        .child(
+            div()
+                .relative()
+                .min_w_0()
+                .min_h_0()
+                .flex_1()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-body")))
+                        .size_full()
+                        .overflow_y_scroll()
+                        .scrollbar_width(px(8.0))
+                        .track_scroll(scroll_handle)
+                        .child(body),
+                )
+                .child(settings_scrollbar(theme, scroll_handle).into_any_element()),
+        )
+        .child(footer)
         .into_any_element()
 }
 
@@ -5741,7 +6184,7 @@ fn add_form_modal(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
     modal_overlay(
         "entry-form-modal-overlay",
         theme,
-        modal_panel(
+        modal_panel_with_footer(
             "entry-form-modal-panel",
             theme,
             px(560.0),
@@ -5751,6 +6194,8 @@ fn add_form_modal(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
                 "New code"
             },
             add_form_panel(theme, form, cx).into_any_element(),
+            add_form_footer(theme, form, cx).into_any_element(),
+            &form.scroll_handle,
             cx.listener(RootView::cancel_add_form),
         ),
     )
@@ -6214,10 +6659,10 @@ fn app_lock_panel(
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
-        .p(px(18.0))
+        .p(px(14.0))
         .flex()
         .flex_col()
-        .gap_3()
+        .gap_2()
         .child(
             div()
                 .text_color(theme.muted_text)
@@ -6627,6 +7072,121 @@ fn backup_panel(
 }
 
 fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {
+    let content = match form.mode {
+        AddFormMode::ScanQr => add_form_scan_panel(theme, form, cx).into_any_element(),
+        AddFormMode::Manual | AddFormMode::ReviewQr => {
+            add_form_fields(theme, form, cx).into_any_element()
+        }
+    };
+
+    div()
+        .p(px(18.0))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .children(
+            form.editing_id
+                .is_none()
+                .then(|| add_form_mode_switch(theme, form, cx)),
+        )
+        .child(content)
+        .children(
+            form.error
+                .iter()
+                .map(|error| div().text_color(theme.danger).child(error.clone())),
+        )
+}
+
+fn add_form_mode_switch(
+    theme: Theme,
+    form: &AddForm,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_end()
+        .gap_0()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(add_form_tab(
+            theme,
+            "add-form-tab-enter-key",
+            "Enter key",
+            form.mode == AddFormMode::Manual,
+            cx.listener(RootView::show_add_manual_mode),
+        ))
+        .child(add_form_tab(
+            theme,
+            "add-form-tab-qr-uri",
+            "QR / URI",
+            matches!(form.mode, AddFormMode::ScanQr | AddFormMode::ReviewQr),
+            cx.listener(RootView::show_add_qr_mode),
+        ))
+}
+
+fn add_form_tab(
+    theme: Theme,
+    id: &'static str,
+    label: &'static str,
+    selected: bool,
+    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .relative()
+        .mb(px(-1.0))
+        .w(px(120.0))
+        .h(px(38.0))
+        .px_3()
+        .border_1()
+        .border_color(theme.border)
+        .bg(if selected {
+            theme.panel
+        } else {
+            theme.background
+        })
+        .text_color(if selected {
+            theme.text
+        } else {
+            theme.muted_text
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .cursor_pointer()
+        .hover(move |style| {
+            if selected {
+                style
+                    .bg(theme.panel)
+                    .border_color(theme.border)
+                    .text_color(theme.text)
+            } else {
+                style
+                    .bg(theme.panel_hover)
+                    .border_color(theme.panel_hover)
+                    .text_color(theme.text)
+            }
+        })
+        .active(|style| style.opacity(0.85))
+        .children(selected.then(|| {
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(px(2.0))
+                .bg(theme.accent)
+        }))
+        .child(label)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            listener(event, window, cx);
+        })
+}
+
+fn add_form_fields(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {
     let advanced_options = form.show_advanced.then(|| {
         div()
             .flex()
@@ -6719,22 +7279,22 @@ fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
     });
 
     div()
-        .p(px(18.0))
         .flex()
         .flex_col()
-        .gap_3()
+        .gap_2()
+        .children((form.mode == AddFormMode::ReviewQr).then(|| {
+            div()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .px_3()
+                .py_2()
+                .text_color(theme.muted_text)
+                .child("Authenticator data imported. Review the details before saving.")
+        }))
         .child(labeled_input(theme, "Title", form.name.clone()))
-        .child(labeled_input_with_action(
-            theme,
-            "Secret",
-            form.secret.clone(),
-            ghost_button(
-                theme,
-                "Use URI",
-                cx.listener(RootView::apply_secret_uri_to_add_form),
-            )
-            .into_any_element(),
-        ))
+        .child(labeled_input(theme, "Secret", form.secret.clone()))
         .child(labeled_input(theme, "Issuer", form.issuer.clone()))
         .child(labeled_input(theme, "Note", form.note.clone()))
         .children((!form.show_advanced).then(|| {
@@ -6745,10 +7305,92 @@ fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
             ))
         }))
         .children(advanced_options)
-        .children(
-            form.error
-                .iter()
-                .map(|error| div().text_color(theme.danger).child(error.clone())),
+}
+
+fn add_form_scan_panel(
+    theme: Theme,
+    form: &AddForm,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.muted_text)
+                .whitespace_normal()
+                .child("Scan a QR code, choose a QR image, or paste an authenticator URI."),
+        )
+        .child(camera_preview_panel(theme, form.qr_preview.clone()))
+        .children(form.qr_status.as_ref().map(|status| {
+            div()
+                .text_size(px(12.0))
+                .text_color(theme.muted_text)
+                .whitespace_normal()
+                .child(status.clone())
+        }))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(if form.qr_scanning {
+                    disabled_button(theme, "Scanning camera…").into_any_element()
+                } else {
+                    primary_button(
+                        "Start camera",
+                        cx.listener(|this, _, window, cx| {
+                            this.start_add_qr_camera_scan(window, cx)
+                        }),
+                    )
+                    .into_any_element()
+                })
+                .children(form.qr_scanning.then(|| {
+                    secondary_button(
+                        "Cancel scan",
+                        cx.listener(RootView::cancel_add_qr_scan_from_ui),
+                    )
+                }))
+                .child(secondary_button(
+                    "Choose QR image",
+                    cx.listener(RootView::choose_add_qr_image),
+                )),
+        )
+        .child(labeled_input_with_inline_action(
+            theme,
+            "Authenticator URI",
+            form.qr_uri.clone(),
+            primary_button("Use URI", cx.listener(RootView::apply_add_uri_to_form))
+                .into_any_element(),
+        ))
+}
+
+fn add_form_footer(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> impl IntoElement {
+    div()
+        .flex_none()
+        .border_t_1()
+        .border_color(theme.border)
+        .px_4()
+        .py_2()
+        .flex()
+        .justify_between()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .children((form.mode == AddFormMode::ReviewQr).then(|| {
+                    secondary_button(
+                        "Scan again",
+                        cx.listener(|this, _, window, cx| {
+                            this.start_add_qr_camera_scan(window, cx)
+                        }),
+                    )
+                })),
         )
         .child(
             div()
@@ -6759,10 +7401,11 @@ fn add_form_panel(theme: Theme, form: &AddForm, cx: &mut Context<RootView>) -> i
                     "Cancel",
                     cx.listener(RootView::cancel_add_form),
                 ))
-                .child(primary_button(
-                    "Save code",
-                    cx.listener(RootView::submit_add_form),
-                )),
+                .children(
+                    (form.mode != AddFormMode::ScanQr).then(|| {
+                        primary_button("Save code", cx.listener(RootView::submit_add_form))
+                    }),
+                ),
         )
 }
 
@@ -6811,6 +7454,27 @@ fn labeled_input_with_action(
                 .child(action),
         )
         .child(input)
+}
+
+fn labeled_input_with_inline_action(
+    theme: Theme,
+    label: &'static str,
+    input: Entity<TextInput>,
+    action: AnyElement,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_color(theme.muted_text).child(label))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(input))
+                .child(action),
+        )
 }
 
 fn delete_confirmation(_theme: Theme, id: String, cx: &mut Context<RootView>) -> impl IntoElement {
@@ -7838,19 +8502,20 @@ mod tests {
         ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS,
         TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING,
         TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, about_baryon_unofficial_note,
-        about_baryon_version_label, app_lock_detail, auto_proton_sync_action,
-        backup_settings_detail, bool_from_setting, bool_setting_value, compact_notification_error,
-        countdown_label, dismiss_open_item_menu, entry_form_payload_from_values,
-        import_error_bad_password, import_error_needs_password, import_failure_message,
-        import_result_notification, import_run_detail, import_source_allows_multiple_files,
-        import_source_can_retry_with_password, import_source_extension_error,
-        import_source_file_hint, import_source_has_valid_extension, import_source_instruction,
-        import_source_label, import_source_provider_for_path, import_source_supported,
-        inferred_user_legacy_keyring_service_name, interpolate_rgba, issuer_fallback_background,
-        issuer_fallback_border, issuer_fallback_gradient_color, issuer_fallback_warm_bottom,
-        issuer_icon_url, issuer_initials, item_display_name, item_sync_indicator_enabled,
-        last_backup_relative_label, looks_like_supported_authenticator_uri, next_focus_index,
-        ordered_ids_after_drag_drop, ordered_ids_after_move, parse_keyring_fallback_service_names,
+        about_baryon_version_label, add_form_item_from_authenticator_uri, app_lock_detail,
+        auto_proton_sync_action, backup_settings_detail, bool_from_setting, bool_setting_value,
+        compact_notification_error, countdown_label, dismiss_open_item_menu,
+        entry_form_payload_from_values, import_error_bad_password, import_error_needs_password,
+        import_failure_message, import_result_notification, import_run_detail,
+        import_source_allows_multiple_files, import_source_can_retry_with_password,
+        import_source_extension_error, import_source_file_hint, import_source_has_valid_extension,
+        import_source_instruction, import_source_label, import_source_provider_for_path,
+        import_source_supported, inferred_user_legacy_keyring_service_name, interpolate_rgba,
+        issuer_fallback_background, issuer_fallback_border, issuer_fallback_gradient_color,
+        issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
+        item_sync_indicator_enabled, last_backup_relative_label,
+        looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
+        ordered_ids_after_move, parse_keyring_fallback_service_names,
         proton_key_unlock_failure_notification, proton_key_unlock_help, proton_sync_intro_visible,
         proton_sync_toggle_checked, proton_sync_toggle_loading, requires_proton_key_unlock,
         selected_token_index, settings_row_has_separator, sync_summary_message, text_input_theme,
@@ -8569,8 +9234,8 @@ mod tests {
     }
 
     #[test]
-    fn entry_form_payload_reads_otpauth_uri_options() {
-        let payload = entry_form_payload_from_values(AddFormValues {
+    fn entry_form_payload_rejects_authenticator_uri_in_manual_secret() {
+        let error = entry_form_payload_from_values(AddFormValues {
             entry_type: EntryType::Totp,
             issuer: String::new(),
             name: String::new(),
@@ -8580,15 +9245,9 @@ mod tests {
             digits: 6,
             algorithm: OtpAlgorithm::Sha1,
         })
-        .unwrap();
+        .unwrap_err();
 
-        assert_eq!(payload.entry_type, EntryType::Totp);
-        assert_eq!(payload.issuer, "GitHub");
-        assert_eq!(payload.name, "alice@example.test");
-        assert_eq!(payload.period, 60);
-        assert_eq!(payload.digits, 8);
-        assert_eq!(payload.algorithm, OtpAlgorithm::Sha256);
-        assert_eq!(payload.note, "from uri");
+        assert!(error.contains("QR / URI"));
     }
 
     #[test]
@@ -8601,6 +9260,35 @@ mod tests {
             "OTPAUTH://totp/Test?secret=ABC"
         ));
         assert!(!looks_like_supported_authenticator_uri("JBSWY3DPEHPK3PXP"));
+    }
+
+    #[test]
+    fn add_form_uri_helper_rejects_google_migration_qr() {
+        let error = add_form_item_from_authenticator_uri(
+            "otpauth-migration://offline?data=abc",
+            String::new(),
+        )
+        .unwrap_err();
+
+        assert!(error.contains("Use Import"));
+    }
+
+    #[test]
+    fn add_form_uri_helper_accepts_single_otpauth_qr() {
+        let item = add_form_item_from_authenticator_uri(
+            "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example&algorithm=SHA256&digits=8&period=60",
+            "from qr".to_string(),
+        )
+        .unwrap();
+
+        assert_eq!(item.entry_type, EntryType::Totp);
+        assert_eq!(item.issuer, "Example");
+        assert_eq!(item.name, "alice");
+        assert_eq!(item.secret, "JBSWY3DPEHPK3PXP");
+        assert_eq!(item.note, "from qr");
+        assert_eq!(item.period, 60);
+        assert_eq!(item.digits, 8);
+        assert_eq!(item.algorithm, OtpAlgorithm::Sha256);
     }
 
     #[test]

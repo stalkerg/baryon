@@ -1,5 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use proton_authenticator::qr::parse_qr_code;
+
+pub(crate) fn scan_authenticator_qr_image(bytes: &[u8]) -> Result<String, String> {
+    parse_qr_code(bytes)
+        .filter(|text| is_authenticator_qr_text(text))
+        .ok_or_else(|| "No authenticator QR code was found in the image.".to_string())
+}
+
+fn is_authenticator_qr_text(text: &str) -> bool {
+    text.starts_with("otpauth-migration://")
+        || text.starts_with("otpauth://")
+        || text.starts_with("steam://")
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use ashpd::desktop::camera::Camera;
@@ -1208,7 +1222,9 @@ mod linux {
     }
 
     fn is_authenticator_qr_text(text: &str) -> bool {
-        text.starts_with("otpauth-migration://") || text.starts_with("otpauth://")
+        text.starts_with("otpauth-migration://")
+            || text.starts_with("otpauth://")
+            || text.starts_with("steam://")
     }
 
     fn maybe_send_preview(
@@ -1522,6 +1538,7 @@ mod linux {
             assert!(is_authenticator_qr_text(
                 "otpauth://totp/Example?secret=abc"
             ));
+            assert!(is_authenticator_qr_text("steam://J5GEIX2TIVBVERKU"));
             assert!(!is_authenticator_qr_text("https://example.com"));
         }
 
