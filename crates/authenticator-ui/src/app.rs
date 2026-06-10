@@ -7787,6 +7787,21 @@ fn unlock_panel(
     i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
+    let unlock_error_message = (failed_attempts > 0).then(|| {
+        let remaining_attempts = max_attempts.saturating_sub(failed_attempts);
+        let attempt_word = if remaining_attempts == 1 {
+            i18n.text("unlock-attempt-one")
+        } else {
+            i18n.text("unlock-attempt-other")
+        };
+        i18n.text_with_two_str(
+            "unlock-wrong-password",
+            "remaining",
+            &remaining_attempts.to_string(),
+            "attempts",
+            &attempt_word,
+        )
+    });
     let biometric_button = biometric_unlock_enabled.then(|| {
         if biometric_unlock_busy {
             disabled_button(theme, i18n.text("biometric-waiting")).into_any_element()
@@ -7801,6 +7816,7 @@ fn unlock_panel(
     });
 
     div()
+        .w(px(500.0))
         .rounded_md()
         .bg(theme.panel)
         .border_1()
@@ -7827,20 +7843,14 @@ fn unlock_panel(
             )
             .into_any_element(),
         ))
-        .children((failed_attempts > 0).then(|| {
-            let remaining_attempts = max_attempts.saturating_sub(failed_attempts);
-            let attempt_word = if remaining_attempts == 1 {
-                i18n.text("unlock-attempt-one")
-            } else {
-                i18n.text("unlock-attempt-other")
-            };
-            div().text_color(theme.danger).child(i18n.text_with_two_str(
-                "unlock-wrong-password",
-                "remaining",
-                &remaining_attempts.to_string(),
-                "attempts",
-                &attempt_word,
-            ))
+        .children(unlock_error_message.map(|message| {
+            div()
+                .max_w(px(464.0))
+                .text_size(px(13.0))
+                .line_height(px(18.0))
+                .whitespace_normal()
+                .text_color(theme.danger)
+                .child(message)
         }))
         .child(
             div()

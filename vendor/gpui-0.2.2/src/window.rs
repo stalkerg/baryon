@@ -50,7 +50,7 @@ use std::{
     time::{Duration, Instant},
 };
 use util::post_inc;
-use util::{ResultExt, measure};
+use util::measure;
 use uuid::Uuid;
 
 mod prompts;
@@ -59,6 +59,21 @@ use crate::util::atomic_incr_if_not_zero;
 pub use prompts::*;
 
 pub(crate) const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1536.), px(864.));
+
+fn log_window_update_result<T>(result: Result<T>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            if !error
+                .chain()
+                .any(|cause| cause.to_string() == "window not found")
+            {
+                log::error!("{error:?}");
+            }
+            None
+        }
+    }
+}
 
 /// Represents the two different phases when dispatching events.
 #[derive(Default, Copy, Clone, Debug, Eq, PartialEq)]
@@ -1025,13 +1040,12 @@ impl Window {
             move |request_frame_options| {
                 let next_frame_callbacks = next_frame_callbacks.take();
                 if !next_frame_callbacks.is_empty() {
-                    handle
+                    log_window_update_result(handle
                         .update(&mut cx, |_, window, cx| {
                             for callback in next_frame_callbacks {
                                 callback(window, cx);
                             }
-                        })
-                        .log_err();
+                        }));
                 }
 
                 // Keep presenting the current scene for 1 extra second since the
@@ -1043,56 +1057,54 @@ impl Window {
 
                 if invalidator.is_dirty() || request_frame_options.force_render {
                     measure("frame duration", || {
-                        handle
+                        log_window_update_result(handle
                             .update(&mut cx, |_, window, cx| {
                                 let arena_clear_needed = window.draw(cx);
                                 window.present();
                                 // drop the arena elements after present to reduce latency
                                 arena_clear_needed.clear();
-                            })
-                            .log_err();
+                            }));
                     })
                 } else if needs_present {
-                    handle
+                    log_window_update_result(handle
                         .update(&mut cx, |_, window, _| window.present())
-                        .log_err();
+                    );
                 }
 
-                handle
+                log_window_update_result(handle
                     .update(&mut cx, |_, window, _| {
                         window.complete_frame();
-                    })
-                    .log_err();
+                    }));
             }
         }));
         platform_window.on_resize(Box::new({
             let mut cx = cx.to_async();
             move |_, _| {
-                handle
+                log_window_update_result(handle
                     .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
-                    .log_err();
+                );
             }
         }));
         platform_window.on_moved(Box::new({
             let mut cx = cx.to_async();
             move || {
-                handle
+                log_window_update_result(handle
                     .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
-                    .log_err();
+                );
             }
         }));
         platform_window.on_appearance_changed(Box::new({
             let mut cx = cx.to_async();
             move || {
-                handle
+                log_window_update_result(handle
                     .update(&mut cx, |_, window, cx| window.appearance_changed(cx))
-                    .log_err();
+                );
             }
         }));
         platform_window.on_active_status_change(Box::new({
             let mut cx = cx.to_async();
             move |active| {
-                handle
+                log_window_update_result(handle
                     .update(&mut cx, |_, window, cx| {
                         window.active.set(active);
                         window.modifiers = window.platform_window.modifiers();
@@ -1106,34 +1118,32 @@ impl Window {
                         window.refresh();
 
                         SystemWindowTabController::update_last_active(cx, window.handle.id);
-                    })
-                    .log_err();
+                    }));
             }
         }));
         platform_window.on_hover_status_change(Box::new({
             let mut cx = cx.to_async();
             move |active| {
-                handle
+                log_window_update_result(handle
                     .update(&mut cx, |_, window, _| {
                         window.hovered.set(active);
                         window.refresh();
-                    })
-                    .log_err();
+                    }));
             }
         }));
         platform_window.on_input({
             let mut cx = cx.to_async();
             Box::new(move |event| {
-                handle
+                log_window_update_result(handle
                     .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
-                    .log_err()
+                )
                     .unwrap_or(DispatchEventResult::default())
             })
         });
         platform_window.on_hit_test_window_control({
             let mut cx = cx.to_async();
             Box::new(move || {
-                handle
+                log_window_update_result(handle
                     .update(&mut cx, |_, window, _cx| {
                         for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
                             if window.mouse_hit_test.ids.contains(&hitbox.id) {
@@ -1141,60 +1151,54 @@ impl Window {
                             }
                         }
                         None
-                    })
-                    .log_err()
+                    }))
                     .unwrap_or(None)
             })
         });
         platform_window.on_move_tab_to_new_window({
             let mut cx = cx.to_async();
             Box::new(move || {
-                handle
+                log_window_update_result(handle
                     .update(&mut cx, |_, _window, cx| {
                         SystemWindowTabController::move_tab_to_new_window(cx, handle.window_id());
-                    })
-                    .log_err();
+                    }));
             })
         });
         platform_window.on_merge_all_windows({
             let mut cx = cx.to_async();
             Box::new(move || {
-                handle
+                log_window_update_result(handle
                     .update(&mut cx, |_, _window, cx| {
                         SystemWindowTabController::merge_all_windows(cx, handle.window_id());
-                    })
-                    .log_err();
+                    }));
             })
         });
         platform_window.on_select_next_tab({
             let mut cx = cx.to_async();
             Box::new(move || {
-                handle
+                log_window_update_result(handle
                     .update(&mut cx, |_, _window, cx| {
                         SystemWindowTabController::select_next_tab(cx, handle.window_id());
-                    })
-                    .log_err();
+                    }));
             })
         });
         platform_window.on_select_previous_tab({
             let mut cx = cx.to_async();
             Box::new(move || {
-                handle
+                log_window_update_result(handle
                     .update(&mut cx, |_, _window, cx| {
                         SystemWindowTabController::select_previous_tab(cx, handle.window_id())
-                    })
-                    .log_err();
+                    }));
             })
         });
         platform_window.on_toggle_tab_bar({
             let mut cx = cx.to_async();
             Box::new(move || {
-                handle
+                log_window_update_result(handle
                     .update(&mut cx, |_, window, cx| {
                         let tab_bar_visible = window.platform_window.tab_bar_visible();
                         SystemWindowTabController::set_visible(cx, tab_bar_visible);
-                    })
-                    .log_err();
+                    }));
             })
         });
 
@@ -1478,12 +1482,11 @@ impl Window {
 
         let window = self.handle;
         cx.defer(move |cx| {
-            window
+            log_window_update_result(window
                 .update(cx, |_, window, cx| {
                     let node_id = window.focus_node_id_in_rendered_frame(focus_id);
                     window.dispatch_action_on_node(node_id, action.as_ref(), cx);
-                })
-                .log_err();
+                }));
         })
     }
 
@@ -3803,7 +3806,7 @@ impl Window {
             currently_pending.focus = self.focus;
             currently_pending.timer = Some(self.spawn(cx, async move |cx| {
                 cx.background_executor.timer(Duration::from_secs(1)).await;
-                cx.update(move |window, cx| {
+                log_window_update_result(cx.update(move |window, cx| {
                     let Some(currently_pending) = window
                         .pending_input
                         .take()
@@ -3822,8 +3825,7 @@ impl Window {
 
                     window.pending_input_changed(cx);
                     window.replay_pending_input(to_replay, cx)
-                })
-                .log_err();
+                }));
             }));
             self.pending_input = Some(currently_pending);
             self.pending_input_changed(cx);
