@@ -44,6 +44,8 @@ action-enable = Aktivieren
 action-disable = Deaktivieren
 action-show-codes = Codes anzeigen
 action-hide-codes = Codes ausblenden
+biometric-use-fingerprint = Fingerabdruck verwenden
+biometric-waiting = Warte auf Fingerabdruck…
 
 nav-codes = Codes
 nav-settings = Einstellungen
@@ -85,6 +87,11 @@ settings-app-lock-password = Aktuell: Passwort. Lokaler Speicher benötigt diese
 settings-app-lock-fallback = Aktuell: Keines. Speicher nutzt lokale Ersatz-Schlüsselspeicherung.
 settings-app-lock-keyring = Aktuell: Keines. Der Speicherschlüssel liegt in Secret Service.
 settings-app-lock-unavailable = Aktueller Status ist nicht verfügbar.
+settings-biometric-unlock = Entsperren per Fingerabdruck
+settings-biometric-unlock-enabled = Aktiviert: Der Fingerabdruck kann dieses Gerät nach Bestätigung entsperren.
+settings-biometric-unlock-disabled = Deaktiviert: Beim Start ist weiterhin das App-Sperrpasswort nötig.
+settings-biometric-unlock-needs-password = Aktiviere zuerst die App-Sperre mit Passwort.
+settings-biometric-unlock-warning = Reines Passwort-Entsperren ist sicherer. Fingerabdruck-Entsperren speichert ein zusätzliches lokales Entsperrgeheimnis in Secret Service; die Sicherheit hängt vom Secret-Manager und seinen Bestätigungsabfragen ab.
 settings-none = Keines
 settings-password = Passwort
 settings-change-password = Passwort ändern
@@ -340,6 +347,13 @@ notification-enter-lock-password = Gib ein Passwort ein, bevor du die App-Sperre
 notification-password-confirmation-mismatch = Die Passwortbestätigung stimmt nicht überein
 
 notification-password-lock-updated = Passwortsperre aktualisiert. Der Speicher wurde mit dem vom Passwort abgeleiteten Schlüssel neu verschlüsselt.
+notification-biometric-touch-reader = Berühre den Fingerabdruckleser…
+notification-biometric-enabled = Fingerabdruck-Entsperren aktiviert. Passwort-Entsperren bleibt verfügbar.
+notification-biometric-disabled = Fingerabdruck-Entsperren deaktiviert.
+notification-biometric-unlocked = Speicher per Fingerabdruck entsperrt.
+notification-biometric-failed = Fingerabdruck fehlgeschlagen: {$error}
+notification-biometric-requires-password-lock = Aktiviere die App-Sperre, bevor du Fingerabdruck aktivierst.
+notification-biometric-not-enabled = Fingerabdruck-Entsperren ist nicht aktiviert.
 
 notification-proton-sync-started = Proton Synchronisierung gestartet
 

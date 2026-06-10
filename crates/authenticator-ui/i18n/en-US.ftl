@@ -44,6 +44,8 @@ action-enable = Enable
 action-disable = Disable
 action-show-codes = Show codes
 action-hide-codes = Hide codes
+biometric-use-fingerprint = Use fingerprint
+biometric-waiting = Waiting for fingerprint…
 
 nav-codes = Codes
 nav-settings = Settings
@@ -85,6 +87,11 @@ settings-app-lock-password = Current: Password. Local storage requires this pass
 settings-app-lock-fallback = Current: None. Storage uses local fallback key storage.
 settings-app-lock-keyring = Current: None. Storage key is kept in Secret Service.
 settings-app-lock-unavailable = Current state is unavailable.
+settings-biometric-unlock = Fingerprint unlock
+settings-biometric-unlock-enabled = Enabled: fingerprint can unlock this device after approval.
+settings-biometric-unlock-disabled = Disabled: startup still requires the app-lock password.
+settings-biometric-unlock-needs-password = Enable password app lock before adding fingerprint unlock.
+settings-biometric-unlock-warning = Password-only unlock is stronger. Fingerprint unlock stores an extra local unlock secret in Secret Service; safety depends on your secret manager and approval prompts.
 settings-none = None
 settings-password = Password
 settings-change-password = Change password
@@ -340,6 +347,13 @@ notification-enter-lock-password = Enter a password before enabling app lock
 notification-password-confirmation-mismatch = Password confirmation does not match
 
 notification-password-lock-updated = Password lock updated. Storage was re-encrypted with the password-derived key.
+notification-biometric-touch-reader = Touch the fingerprint reader…
+notification-biometric-enabled = Fingerprint unlock enabled. Password unlock remains available.
+notification-biometric-disabled = Fingerprint unlock disabled.
+notification-biometric-unlocked = Storage unlocked with fingerprint.
+notification-biometric-failed = Fingerprint failed: {$error}
+notification-biometric-requires-password-lock = Enable app lock before enabling fingerprint unlock.
+notification-biometric-not-enabled = Fingerprint unlock is not enabled.
 
 notification-proton-sync-started = Proton sync started
 

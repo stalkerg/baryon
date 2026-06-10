@@ -44,6 +44,8 @@ action-enable = Activar
 action-disable = Desactivar
 action-show-codes = Mostrar códigos
 action-hide-codes = Ocultar códigos
+biometric-use-fingerprint = Usar huella
+biometric-waiting = Esperando huella…
 
 nav-codes = Códigos
 nav-settings = Ajustes
@@ -85,6 +87,11 @@ settings-app-lock-password = Actual: Contraseña. El almacén local la requiere 
 settings-app-lock-fallback = Actual: Ninguno. Se usa almacenamiento local de clave de respaldo.
 settings-app-lock-keyring = Actual: Ninguno. La clave está en Secret Service.
 settings-app-lock-unavailable = El estado actual no está disponible.
+settings-biometric-unlock = Desbloqueo con huella
+settings-biometric-unlock-enabled = Activado: la huella puede desbloquear este dispositivo tras la aprobación.
+settings-biometric-unlock-disabled = Desactivado: el inicio sigue requiriendo la contraseña de bloqueo.
+settings-biometric-unlock-needs-password = Activa primero el bloqueo con contraseña de la app.
+settings-biometric-unlock-warning = El desbloqueo solo con contraseña es más seguro. La huella guarda un secreto local adicional en Secret Service; su seguridad depende de tu gestor de secretos y sus avisos de aprobación.
 settings-none = Ninguno
 settings-password = Contraseña
 settings-change-password = Cambiar contraseña
@@ -340,6 +347,13 @@ notification-enter-lock-password = Introduce una contraseña antes de activar el
 notification-password-confirmation-mismatch = La confirmación de la contraseña no coincide
 
 notification-password-lock-updated = Bloqueo de contraseña actualizado. El almacenamiento se volvió a cifrar con la clave derivada de la contraseña.
+notification-biometric-touch-reader = Toca el lector de huellas…
+notification-biometric-enabled = Desbloqueo con huella activado. La contraseña sigue disponible.
+notification-biometric-disabled = Desbloqueo con huella desactivado.
+notification-biometric-unlocked = Almacenamiento desbloqueado con huella.
+notification-biometric-failed = Error de huella: {$error}
+notification-biometric-requires-password-lock = Activa el bloqueo de la app antes de activar la huella.
+notification-biometric-not-enabled = El desbloqueo con huella no está activado.
 
 notification-proton-sync-started = Proton sincronización iniciada
 

@@ -614,6 +614,7 @@ dependencies = [
  "tracing",
  "unic-langid",
  "unicode-segmentation",
+ "zbus",
 ]
 
 [[package]]

@@ -385,6 +385,18 @@ fn open_log_folder(path: PathBuf) {
     );
 }
 
+#[cfg(target_os = "linux")]
+async fn verify_fingerprint_for_unlock() -> Result<(), String> {
+    crate::biometric::verify_fingerprint()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn verify_fingerprint_for_unlock() -> Result<(), String> {
+    Err("fingerprint unlock is unavailable".to_string())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ImportSource {
     TwoFas,
@@ -1188,6 +1200,14 @@ fn load_storage_key_source(runtime: &Runtime, service: &UiService) -> Option<Sto
         .and_then(|service| runtime.block_on(service.storage_key_source()).ok())
 }
 
+fn load_biometric_unlock_enabled(runtime: &Runtime, service: &UiService) -> bool {
+    service
+        .as_ref()
+        .ok()
+        .and_then(|service| runtime.block_on(service.biometric_unlock_enabled()).ok())
+        .unwrap_or_default()
+}
+
 fn load_last_backup_epoch(runtime: &Runtime, service: &UiService) -> Option<i64> {
     service
         .as_ref()
@@ -1728,6 +1748,8 @@ struct RootView {
     backup_directory: Option<PathBuf>,
     last_backup_epoch: Option<i64>,
     storage_key_source: Option<StorageKeySource>,
+    biometric_unlock_enabled: bool,
+    biometric_unlock_busy: bool,
     autofocused_password_prompt: Option<PasswordPromptFocusTarget>,
     add_form: Option<AddForm>,
     pending_delete: Option<String>,
@@ -1804,6 +1826,7 @@ impl RootView {
             });
         let last_backup_epoch = load_last_backup_epoch(&runtime, &service);
         let storage_key_source = load_storage_key_source(&runtime, &service);
+        let biometric_unlock_enabled = load_biometric_unlock_enabled(&runtime, &service);
         let initial_theme = Theme::for_mode(ui_settings.theme_mode, system_appearance);
         let initial_input_theme = text_input_theme(initial_theme);
         for input in [
@@ -1898,6 +1921,8 @@ impl RootView {
             backup_directory,
             last_backup_epoch,
             storage_key_source,
+            biometric_unlock_enabled,
+            biometric_unlock_busy: false,
             autofocused_password_prompt: None,
             add_form: None,
             pending_delete: None,
@@ -2030,6 +2055,7 @@ impl RootView {
 
     fn refresh_security_state(&mut self) {
         self.storage_key_source = load_storage_key_source(&self.runtime, &self.service);
+        self.biometric_unlock_enabled = load_biometric_unlock_enabled(&self.runtime, &self.service);
     }
 
     fn refresh_backup_state(&mut self) {
@@ -3824,6 +3850,9 @@ impl RootView {
                     if reset_from_locked_storage {
                         notification = self.drop_proton_session_after_local_wipe(notification, cx);
                     }
+                    self.biometric_unlock_busy = false;
+                    self.refresh_security_state();
+                    self.refresh_backup_state();
                     self.reload_current_items(notification);
                 }
                 Err(err) => {
@@ -4137,6 +4166,9 @@ impl RootView {
                     self.i18n.text("notification-max-unlock-attempts-reset"),
                     cx,
                 );
+                self.biometric_unlock_busy = false;
+                self.refresh_security_state();
+                self.refresh_backup_state();
                 self.reload_current_items(notification);
             }
             Ok((Err(err), attempts, max_attempts, startup_status)) => {
@@ -4153,6 +4185,219 @@ impl RootView {
                 self.autofocused_password_prompt = None;
             }
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err)),
+        }
+        cx.notify();
+    }
+
+    fn start_enable_biometric_unlock(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.biometric_unlock_busy {
+            return;
+        }
+        if self.storage_key_source != Some(StorageKeySource::Password) {
+            self.state.notification = Some(
+                self.i18n
+                    .text("notification-biometric-requires-password-lock"),
+            );
+            cx.notify();
+            return;
+        }
+        match self.service.as_ref() {
+            Ok(service) if service.is_ready() => {}
+            Ok(_) => {
+                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"));
+                cx.notify();
+                return;
+            }
+            Err(err) => {
+                self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone()));
+                cx.notify();
+                return;
+            }
+        }
+
+        self.biometric_unlock_busy = true;
+        self.state.notification = Some(self.i18n.text("notification-biometric-touch-reader"));
+        self.notification_lifetime = NotificationLifetime::default();
+        let task = self
+            .runtime
+            .spawn(async move { verify_fingerprint_for_unlock().await });
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = task
+                    .await
+                    .map_err(|err| format!("fingerprint task failed: {err}"))
+                    .and_then(|result| result);
+                let _ = cx.update(|_, cx| {
+                    view.update(cx, |view, cx| {
+                        view.finish_enable_biometric_unlock(result, cx);
+                    });
+                });
+            })
+            .detach();
+        cx.notify();
+    }
+
+    fn finish_enable_biometric_unlock(
+        &mut self,
+        verification_result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.biometric_unlock_busy = false;
+        match verification_result {
+            Ok(()) => match self.service.as_mut() {
+                Ok(service) if service.is_ready() => {
+                    match self.runtime.block_on(service.enable_biometric_unlock()) {
+                        Ok(()) => {
+                            self.refresh_security_state();
+                            self.state.notification =
+                                Some(self.i18n.text("notification-biometric-enabled"));
+                        }
+                        Err(err) => {
+                            self.state.notification = Some(self.i18n.text_with_str(
+                                "notification-biometric-failed",
+                                "error",
+                                &compact_notification_error(&err.to_string(), &self.i18n),
+                            ));
+                        }
+                    }
+                }
+                Ok(_) => {
+                    self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
+                }
+                Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+            },
+            Err(error) => {
+                self.state.notification = Some(self.i18n.text_with_str(
+                    "notification-biometric-failed",
+                    "error",
+                    &compact_notification_error(&error, &self.i18n),
+                ));
+            }
+        }
+        cx.notify();
+    }
+
+    fn disable_biometric_unlock(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.biometric_unlock_busy {
+            return;
+        }
+        match self.service.as_mut() {
+            Ok(service) if service.is_ready() => {
+                match self.runtime.block_on(service.disable_biometric_unlock()) {
+                    Ok(()) => {
+                        self.refresh_security_state();
+                        self.state.notification =
+                            Some(self.i18n.text("notification-biometric-disabled"));
+                    }
+                    Err(err) => {
+                        self.state.notification = Some(self.i18n.text_with_str(
+                            "notification-biometric-failed",
+                            "error",
+                            &compact_notification_error(&err.to_string(), &self.i18n),
+                        ));
+                    }
+                }
+            }
+            Ok(_) => {
+                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
+            }
+            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+        }
+        cx.notify();
+    }
+
+    fn unlock_with_biometric(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.biometric_unlock_busy {
+            return;
+        }
+        if !self.biometric_unlock_enabled {
+            self.state.notification = Some(self.i18n.text("notification-biometric-not-enabled"));
+            cx.notify();
+            return;
+        }
+        self.biometric_unlock_busy = true;
+        self.state.notification = Some(self.i18n.text("notification-biometric-touch-reader"));
+        self.notification_lifetime = NotificationLifetime::default();
+        let task = self
+            .runtime
+            .spawn(async move { verify_fingerprint_for_unlock().await });
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = task
+                    .await
+                    .map_err(|err| format!("fingerprint task failed: {err}"))
+                    .and_then(|result| result);
+                let _ = cx.update(|_, cx| {
+                    view.update(cx, |view, cx| {
+                        view.finish_biometric_unlock(result, cx);
+                    });
+                });
+            })
+            .detach();
+        cx.notify();
+    }
+
+    fn finish_biometric_unlock(
+        &mut self,
+        verification_result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.biometric_unlock_busy = false;
+        match verification_result {
+            Ok(()) => match self.service.as_mut() {
+                Ok(service) => match self
+                    .runtime
+                    .block_on(service.unlock_with_biometric_secret())
+                {
+                    Ok(()) => {
+                        self.unlock_password
+                            .update(cx, |input, cx| input.set_text("", cx));
+                        self.set_unlock_password_visible(false, cx);
+                        self.refresh_security_state();
+                        self.refresh_backup_state();
+                        self.reload_current_items(
+                            self.i18n.text("notification-biometric-unlocked"),
+                        );
+                        self.request_automatic_proton_sync(
+                            Some(self.i18n.text("notification-proton-sync-started")),
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        self.refresh_security_state();
+                        self.state.notification = Some(self.i18n.text_with_str(
+                            "notification-biometric-failed",
+                            "error",
+                            &compact_notification_error(&err.to_string(), &self.i18n),
+                        ));
+                    }
+                },
+                Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+            },
+            Err(error) => {
+                self.state.notification = Some(self.i18n.text_with_str(
+                    "notification-biometric-failed",
+                    "error",
+                    &compact_notification_error(&error, &self.i18n),
+                ));
+            }
         }
         cx.notify();
     }
@@ -5644,6 +5889,8 @@ impl Render for RootView {
                         self.unlock_password_visible,
                         failed_attempts,
                         max_attempts,
+                        self.biometric_unlock_enabled,
+                        self.biometric_unlock_busy,
                         &self.i18n,
                         cx,
                     )
@@ -5684,6 +5931,8 @@ impl Render for RootView {
                         backup_directory: self.backup_directory.clone(),
                         last_backup_epoch: self.last_backup_epoch,
                         storage_key_source: self.storage_key_source,
+                        biometric_unlock_enabled: self.biometric_unlock_enabled,
+                        biometric_unlock_busy: self.biometric_unlock_busy,
                         theme_mode: self.theme_mode,
                         hide_codes: self.hide_codes,
                         privacy_hide_inactive: self.privacy_hide_inactive,
@@ -5814,6 +6063,8 @@ struct SettingsPageProps<'a> {
     backup_directory: Option<PathBuf>,
     last_backup_epoch: Option<i64>,
     storage_key_source: Option<StorageKeySource>,
+    biometric_unlock_enabled: bool,
+    biometric_unlock_busy: bool,
     theme_mode: ThemeMode,
     hide_codes: bool,
     privacy_hide_inactive: bool,
@@ -6440,6 +6691,15 @@ fn settings_page(
                                 .into_any_element(),
                         )
                         .into_any_element(),
+                        biometric_unlock_row(
+                            theme,
+                            props.storage_key_source,
+                            props.biometric_unlock_enabled,
+                            props.biometric_unlock_busy,
+                            i18n,
+                            cx,
+                        )
+                        .into_any_element(),
                         settings_row(
                             theme,
                             i18n.text("settings-hide-codes"),
@@ -7006,6 +7266,95 @@ fn app_lock_selector(
         ))
 }
 
+fn biometric_unlock_row(
+    theme: Theme,
+    source: Option<StorageKeySource>,
+    enabled: bool,
+    busy: bool,
+    i18n: &I18n,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let detail = biometric_unlock_detail(source, enabled, i18n);
+    let warning = i18n.text("settings-biometric-unlock-warning");
+    let control = biometric_unlock_selector(theme, source, enabled, busy, i18n, cx);
+
+    div()
+        .flex()
+        .justify_between()
+        .items_center()
+        .gap_4()
+        .px_3()
+        .py_3()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(i18n.text("settings-biometric-unlock"))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .line_height(px(18.0))
+                        .text_color(theme.muted_text)
+                        .whitespace_normal()
+                        .child(detail),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .line_height(px(18.0))
+                        .text_color(theme.muted_text)
+                        .whitespace_normal()
+                        .child(warning),
+                ),
+        )
+        .child(div().flex_shrink_0().child(control))
+}
+
+fn biometric_unlock_detail(source: Option<StorageKeySource>, enabled: bool, i18n: &I18n) -> String {
+    if source != Some(StorageKeySource::Password) {
+        return i18n.text("settings-biometric-unlock-needs-password");
+    }
+    if enabled {
+        i18n.text("settings-biometric-unlock-enabled")
+    } else {
+        i18n.text("settings-biometric-unlock-disabled")
+    }
+}
+
+fn biometric_unlock_selector(
+    theme: Theme,
+    source: Option<StorageKeySource>,
+    enabled: bool,
+    busy: bool,
+    i18n: &I18n,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    if busy {
+        return disabled_button(theme, i18n.text("biometric-waiting")).into_any_element();
+    }
+    if source != Some(StorageKeySource::Password) {
+        return disabled_button(theme, i18n.text("action-enable")).into_any_element();
+    }
+    if enabled {
+        secondary_button_with_id(
+            "biometric-unlock-disable",
+            i18n.text("action-disable"),
+            cx.listener(RootView::disable_biometric_unlock),
+        )
+        .into_any_element()
+    } else {
+        secondary_button_with_id(
+            "biometric-unlock-enable",
+            i18n.text("action-enable"),
+            cx.listener(RootView::start_enable_biometric_unlock),
+        )
+        .into_any_element()
+    }
+}
+
 fn backup_settings_detail(
     directory: Option<&PathBuf>,
     last_backup_epoch: Option<i64>,
@@ -7433,9 +7782,24 @@ fn unlock_panel(
     password_visible: bool,
     failed_attempts: u8,
     max_attempts: u8,
+    biometric_unlock_enabled: bool,
+    biometric_unlock_busy: bool,
     i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
+    let biometric_button = biometric_unlock_enabled.then(|| {
+        if biometric_unlock_busy {
+            disabled_button(theme, i18n.text("biometric-waiting")).into_any_element()
+        } else {
+            secondary_button_with_id(
+                "unlock-with-biometric",
+                i18n.text("biometric-use-fingerprint"),
+                cx.listener(RootView::unlock_with_biometric),
+            )
+            .into_any_element()
+        }
+    });
+
     div()
         .rounded_md()
         .bg(theme.panel)
@@ -7487,6 +7851,7 @@ fn unlock_panel(
                     i18n.text("action-unlock"),
                     cx.listener(RootView::unlock_with_password),
                 ))
+                .children(biometric_button)
                 .child(danger_button_with_id(
                     "unlock-reset-local-data",
                     i18n.text("settings-reset-local-data"),

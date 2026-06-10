@@ -28,3 +28,4 @@ image.workspace = true
 libc.workspace = true
 pipewire.workspace = true
 rscam.workspace = true
+zbus.workspace = true

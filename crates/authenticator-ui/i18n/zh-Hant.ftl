@@ -44,6 +44,8 @@ action-enable = 啟用
 action-disable = 停用
 action-show-codes = 显示代碼
 action-hide-codes = 隐藏代碼
+biometric-use-fingerprint = 使用指紋
+biometric-waiting = 正在等待指紋…
 
 nav-codes = 代碼
 nav-settings = 設定
@@ -85,6 +87,11 @@ settings-app-lock-password = 目前：密碼。本機儲存会在啟動时要求
 settings-app-lock-fallback = 目前：無。存储使用本地备用金鑰保存。
 settings-app-lock-keyring = 目前：無。存储金鑰儲存在 Secret Service 中。
 settings-app-lock-unavailable = 目前状态不可用。
+settings-biometric-unlock = 指紋解鎖
+settings-biometric-unlock-enabled = 已啟用：核准後可用指紋解鎖此裝置。
+settings-biometric-unlock-disabled = 已停用：啟動時仍需要應用程式鎖定密碼。
+settings-biometric-unlock-needs-password = 加入指紋解鎖前，請先啟用密碼應用程式鎖定。
+settings-biometric-unlock-warning = 僅使用密碼解鎖更安全。指紋解鎖會在 Secret Service 中儲存一個額外的本機解鎖秘密；安全性取決於你的秘密管理器及其核准提示。
 settings-none = 無
 settings-password = 密碼
 settings-change-password = 變更密碼
@@ -340,6 +347,13 @@ notification-enter-lock-password = 啟用應用程式鎖定前請先輸入密碼
 notification-password-confirmation-mismatch = 密碼確認不匹配
 
 notification-password-lock-updated = 密碼鎖已更新。使用密碼派生金鑰重新加密儲存。
+notification-biometric-touch-reader = 請觸摸指紋讀取器…
+notification-biometric-enabled = 指紋解鎖已啟用。仍可使用密碼解鎖。
+notification-biometric-disabled = 指紋解鎖已停用。
+notification-biometric-unlocked = 已使用指紋解鎖儲存。
+notification-biometric-failed = 指紋失敗：{$error}
+notification-biometric-requires-password-lock = 啟用指紋解鎖前，請先啟用應用程式鎖定。
+notification-biometric-not-enabled = 指紋解鎖未啟用。
 
 notification-proton-sync-started = Proton 同步開始
 

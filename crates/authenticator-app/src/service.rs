@@ -9,7 +9,7 @@ use authenticator_import::{
 };
 use authenticator_security::{
     CipherTag, OfflineVerifier, PasswordKdf, PasswordVerifier, SecretStore, StorageKey,
-    StorageKeyRef, StorageKeySource, decrypt, encrypt,
+    StorageKeyRef, StorageKeySource, decrypt, encrypt, keyring_store::SecretStoreError,
 };
 use authenticator_storage::{ItemRepository, LibsqlItemRepository, StorageError};
 use authenticator_sync::{
@@ -31,6 +31,8 @@ const LEGACY_BACKUP_DIRECTORY_KEY: &str = "directory";
 const BACKUP_PASSWORD_KEY: &str = "password";
 const LAST_BACKUP_EPOCH_KEY: &str = "lastBackupEpoch";
 const FAILED_UNLOCK_ATTEMPTS_KEY: &str = "failedUnlockAttempts";
+const BIOMETRIC_UNLOCK_KEY_ID_KEY: &str = "biometricUnlockKeyId";
+const BIOMETRIC_UNLOCK_SECRET_PREFIX: &str = "adapter::biometric::";
 const MAX_FAILED_UNLOCK_ATTEMPTS: u8 = 10;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -64,6 +66,10 @@ pub enum AppError {
     Crypto(#[from] authenticator_security::crypto::CryptoError),
     #[error("storage key ref does not contain a password verifier")]
     MissingPasswordVerifier,
+    #[error("fingerprint unlock requires password app lock")]
+    BiometricRequiresPasswordLock,
+    #[error("fingerprint unlock is not enabled")]
+    BiometricUnlockNotEnabled,
     #[error("import/export error: {0}")]
     ImportExport(#[from] authenticator_import::ImportError),
     #[error("maximum unlock attempts reached; local app data was reset")]
@@ -279,6 +285,7 @@ where
         let old_key = self.storage_key()?.clone();
         let (new_key, verifier) = self.password_verifier.create(password)?;
         let key_ref = StorageKeyRef::new_password(verifier.salt, verifier.encrypted_payload);
+        self.disable_biometric_unlock().await?;
         self.repository
             .rotate_storage_key(&old_key, &new_key, &key_ref)
             .await?;
@@ -292,7 +299,61 @@ where
         if self.storage_key_source().await? != StorageKeySource::Password {
             return Ok(());
         }
+        self.disable_biometric_unlock().await?;
         self.rotate_current_storage_key_to_keyring().await?;
+        self.startup_status = StartupStatus::Ready;
+        self.set_failed_unlock_attempts(0).await?;
+        Ok(())
+    }
+
+    pub async fn biometric_unlock_enabled(&self) -> Result<bool, AppError> {
+        Ok(self
+            .repository
+            .get_setting(BIOMETRIC_UNLOCK_KEY_ID_KEY)
+            .await?
+            .is_some())
+    }
+
+    pub async fn enable_biometric_unlock(&mut self) -> Result<(), AppError> {
+        if self.storage_key_source().await? != StorageKeySource::Password {
+            return Err(AppError::BiometricRequiresPasswordLock);
+        }
+        let key = self.storage_key()?.clone();
+        self.disable_biometric_unlock().await?;
+
+        let key_id = format!("{BIOMETRIC_UNLOCK_SECRET_PREFIX}{}", Uuid::new_v4());
+        self.secret_store.set_secret(&key_id, key.as_bytes())?;
+        self.repository
+            .put_setting(BIOMETRIC_UNLOCK_KEY_ID_KEY, &key_id)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn disable_biometric_unlock(&mut self) -> Result<(), AppError> {
+        let Some(key_id) = self
+            .repository
+            .get_setting(BIOMETRIC_UNLOCK_KEY_ID_KEY)
+            .await?
+        else {
+            return Ok(());
+        };
+        self.delete_secret_ignoring_not_found(&key_id)?;
+        self.repository
+            .delete_setting(BIOMETRIC_UNLOCK_KEY_ID_KEY)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn unlock_with_biometric_secret(&mut self) -> Result<(), AppError> {
+        let Some(key_id) = self
+            .repository
+            .get_setting(BIOMETRIC_UNLOCK_KEY_ID_KEY)
+            .await?
+        else {
+            return Err(AppError::BiometricUnlockNotEnabled);
+        };
+        let secret = self.secret_store.get_secret(&key_id)?;
+        self.storage_key = Some(StorageKey::from_slice(&secret)?);
         self.startup_status = StartupStatus::Ready;
         self.set_failed_unlock_attempts(0).await?;
         Ok(())
@@ -339,6 +400,7 @@ where
     }
 
     pub async fn reset_local_data(&mut self) -> Result<(), AppError> {
+        self.disable_biometric_unlock().await?;
         if let Ok(key_ref) = self.repository.get_storage_key_ref().await {
             self.delete_keyring_secret_if_needed(&key_ref)?;
         }
@@ -987,10 +1049,12 @@ where
             .adapter_key_id
             .as_ref()
             .ok_or(AppError::MissingAdapterKeyId)?;
+        self.delete_secret_ignoring_not_found(key_id)
+    }
+
+    fn delete_secret_ignoring_not_found(&self, key_id: &str) -> Result<(), AppError> {
         match self.secret_store.delete_secret(key_id) {
-            Ok(()) | Err(authenticator_security::keyring_store::SecretStoreError::NotFound) => {
-                Ok(())
-            }
+            Ok(()) | Err(SecretStoreError::NotFound) => Ok(()),
             Err(err) => Err(AppError::SecretStore(err)),
         }
     }
@@ -1640,6 +1704,127 @@ mod tests {
         );
         let restored = service.list_items().await.unwrap();
         assert_eq!(restored[0].id, item.id);
+    }
+
+    #[tokio::test]
+    async fn biometric_unlock_requires_password_lock() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let mut service = LocalAuthenticatorService::open_with_password_kdf(
+            repo,
+            MemorySecretStore::default(),
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            service.enable_biometric_unlock().await,
+            Err(AppError::BiometricRequiresPasswordLock)
+        ));
+    }
+
+    #[tokio::test]
+    async fn biometric_unlock_stores_secondary_secret_for_password_locked_storage() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let mut service = LocalAuthenticatorService::open_with_password_kdf(
+            repo.clone(),
+            store.clone(),
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+        let item = service.add_item(new_item("alice")).await.unwrap();
+        service.enable_password_lock("correct").await.unwrap();
+        service.enable_biometric_unlock().await.unwrap();
+        assert!(service.biometric_unlock_enabled().await.unwrap());
+
+        let key_id = service
+            .repository()
+            .get_setting(BIOMETRIC_UNLOCK_KEY_ID_KEY)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(key_id.starts_with(BIOMETRIC_UNLOCK_SECRET_PREFIX));
+        assert!(store.get_secret(&key_id).is_ok());
+
+        let mut locked = LocalAuthenticatorService::open_with_password_kdf(
+            repo,
+            store,
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(locked.startup_status(), &StartupStatus::Locked);
+        locked.unlock_with_biometric_secret().await.unwrap();
+        let restored = locked.list_items().await.unwrap();
+        assert_eq!(restored[0].id, item.id);
+        assert_eq!(locked.failed_unlock_attempts(), 0);
+    }
+
+    #[tokio::test]
+    async fn disabling_biometric_unlock_removes_setting_and_secret() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let mut service = LocalAuthenticatorService::open_with_password_kdf(
+            repo,
+            store.clone(),
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+
+        service.enable_password_lock("correct").await.unwrap();
+        service.enable_biometric_unlock().await.unwrap();
+        let key_id = service
+            .repository()
+            .get_setting(BIOMETRIC_UNLOCK_KEY_ID_KEY)
+            .await
+            .unwrap()
+            .unwrap();
+
+        service.disable_biometric_unlock().await.unwrap();
+
+        assert!(!service.biometric_unlock_enabled().await.unwrap());
+        assert!(matches!(
+            store.get_secret(&key_id),
+            Err(SecretStoreError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn reset_local_data_removes_biometric_unlock_secret() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let mut service = LocalAuthenticatorService::open_with_password_kdf(
+            repo,
+            store.clone(),
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+
+        service.enable_password_lock("correct").await.unwrap();
+        service.enable_biometric_unlock().await.unwrap();
+        let key_id = service
+            .repository()
+            .get_setting(BIOMETRIC_UNLOCK_KEY_ID_KEY)
+            .await
+            .unwrap()
+            .unwrap();
+
+        service.reset_local_data().await.unwrap();
+
+        assert!(!service.biometric_unlock_enabled().await.unwrap());
+        assert!(matches!(
+            store.get_secret(&key_id),
+            Err(SecretStoreError::NotFound)
+        ));
     }
 
     #[tokio::test]

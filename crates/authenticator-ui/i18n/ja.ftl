@@ -44,6 +44,8 @@ action-enable = 有効化
 action-disable = 無効化
 action-show-codes = コードを表示
 action-hide-codes = コードを隠す
+biometric-use-fingerprint = 指紋を使用
+biometric-waiting = 指紋を待機中…
 
 nav-codes = コード
 nav-settings = 設定
@@ -85,6 +87,11 @@ settings-app-lock-password = 現在: パスワード。起動時にローカル�
 settings-app-lock-fallback = 現在: なし。ローカルのフォールバックキー保存を使用しています。
 settings-app-lock-keyring = 現在: なし。ストレージキーは Secret Service に保存されています。
 settings-app-lock-unavailable = 現在の状態を取得できません。
+settings-biometric-unlock = 指紋ロック解除
+settings-biometric-unlock-enabled = 有効: 承認後、このデバイスを指紋でロック解除できます。
+settings-biometric-unlock-disabled = 無効: 起動時には引き続きアプリロックのパスワードが必要です。
+settings-biometric-unlock-needs-password = 指紋ロック解除を追加する前に、パスワードのアプリロックを有効にしてください。
+settings-biometric-unlock-warning = パスワードのみのロック解除の方が安全です。指紋ロック解除は追加のローカル解除シークレットを Secret Service に保存します。安全性はシークレットマネージャーと承認プロンプトに依存します。
 settings-none = なし
 settings-password = パスワード
 settings-change-password = パスワードを変更
@@ -340,6 +347,13 @@ notification-enter-lock-password = アプリロックを有効にする前にパ
 notification-password-confirmation-mismatch = パスワード確認が一致しません
 
 notification-password-lock-updated = パスワードロックが更新されました。ストレージはパスワード派生キーを使用して再暗号化されました。
+notification-biometric-touch-reader = 指紋リーダーに触れてください…
+notification-biometric-enabled = 指紋ロック解除を有効にしました。パスワード解除も引き続き使用できます。
+notification-biometric-disabled = 指紋ロック解除を無効にしました。
+notification-biometric-unlocked = 指紋でストレージをロック解除しました。
+notification-biometric-failed = 指紋に失敗しました: {$error}
+notification-biometric-requires-password-lock = 指紋ロック解除を有効にする前に、アプリロックを有効にしてください。
+notification-biometric-not-enabled = 指紋ロック解除は有効ではありません。
 
 notification-proton-sync-started = Proton 同期が開始されました
 

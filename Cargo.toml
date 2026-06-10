@@ -35,6 +35,7 @@ lucide-icons = "1.17.0"
 libsql = { version = "0.9", default-features = false, features = ["core"] }
 keyring-core = "1"
 zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
+zbus = "5.16.0"
 
 argon2 = "0.5"
 aes-gcm = "0.10"

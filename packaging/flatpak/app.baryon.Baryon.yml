@@ -19,6 +19,8 @@ finish-args:
   # Webcam QR import uses the xdg-desktop-portal Camera portal and PipeWire.
   # Linux Secret Service keyring access.
   - --talk-name=org.freedesktop.secrets
+  # Optional fingerprint unlock uses fprintd over the system bus.
+  - --system-talk-name=net.reactivated.Fprint
   # File chooser portals for import/export/backups.
   - --talk-name=org.freedesktop.portal.Desktop
 modules:

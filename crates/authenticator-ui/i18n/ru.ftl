@@ -44,6 +44,8 @@ action-enable = Включить
 action-disable = Отключить
 action-show-codes = Показать коды
 action-hide-codes = Скрыть коды
+biometric-use-fingerprint = Использовать отпечаток
+biometric-waiting = Ожидание отпечатка…
 
 nav-codes = Коды
 nav-settings = Настройки
@@ -85,6 +87,11 @@ settings-app-lock-password = Сейчас: Пароль. Локальное хр
 settings-app-lock-fallback = Сейчас: Нет. Используется локальное резервное хранение ключа.
 settings-app-lock-keyring = Сейчас: Нет. Ключ хранилища находится в Secret Service.
 settings-app-lock-unavailable = Текущее состояние недоступно.
+settings-biometric-unlock = Разблокировка отпечатком
+settings-biometric-unlock-enabled = Включено: отпечаток может разблокировать это устройство после подтверждения.
+settings-biometric-unlock-disabled = Выключено: при запуске по-прежнему нужен пароль блокировки.
+settings-biometric-unlock-needs-password = Сначала включите блокировку приложения паролем.
+settings-biometric-unlock-warning = Разблокировка только паролем надёжнее. Отпечаток сохраняет дополнительный локальный секрет разблокировки в Secret Service; безопасность зависит от вашего менеджера секретов и его запросов подтверждения.
 settings-none = Нет
 settings-password = Пароль
 settings-change-password = Сменить пароль
@@ -340,6 +347,13 @@ notification-enter-lock-password = Введите пароль перед вкл
 notification-password-confirmation-mismatch = Подтверждение пароля не совпадает
 
 notification-password-lock-updated = Парольная блокировка обновлена. Хранилище повторно зашифровано ключом, полученным из пароля.
+notification-biometric-touch-reader = Приложите палец к сканеру…
+notification-biometric-enabled = Разблокировка отпечатком включена. Пароль остаётся доступен.
+notification-biometric-disabled = Разблокировка отпечатком отключена.
+notification-biometric-unlocked = Хранилище разблокировано отпечатком.
+notification-biometric-failed = Ошибка отпечатка: {$error}
+notification-biometric-requires-password-lock = Сначала включите блокировку приложения паролем.
+notification-biometric-not-enabled = Разблокировка отпечатком не включена.
 
 notification-proton-sync-started = Синхронизация Proton запущена
 
