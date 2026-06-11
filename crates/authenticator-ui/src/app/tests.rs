@@ -1,0 +1,1065 @@
+use super::{
+    AddFormValues, AutoProtonSyncAction, BARYON_APP_ICON_PNG, BARYON_ISSUES_URL,
+    BARYON_PROJECT_URL, DEFAULT_WINDOW_WIDTH, DigitStyle, IMPORT_SOURCE_ORDER,
+    ISSUER_FALLBACK_GRADIENT_SLICES, ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportRunReport,
+    ImportSource, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, PROTON_SIGNUP_URL,
+    ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP,
+    TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
+    about_baryon_unofficial_note, about_baryon_version_label, add_form_item_from_authenticator_uri,
+    app_lock_detail, auto_proton_sync_action, backup_settings_detail, bool_from_setting,
+    bool_setting_value, compact_notification_error, countdown_label, dismiss_open_item_menu,
+    entry_form_payload_from_values, import_error_bad_password, import_error_needs_password,
+    import_failure_message, import_result_notification, import_run_detail,
+    import_source_allows_multiple_files, import_source_can_retry_with_password,
+    import_source_extension_error, import_source_file_hint, import_source_has_valid_extension,
+    import_source_instruction, import_source_label, import_source_provider_for_path,
+    import_source_supported, inferred_user_legacy_keyring_service_name, interpolate_rgba,
+    issuer_fallback_background, issuer_fallback_border, issuer_fallback_gradient_color,
+    issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
+    item_sync_indicator_enabled, language_label, language_preference_label,
+    last_backup_relative_label, looks_like_supported_authenticator_uri, next_focus_index,
+    ordered_ids_after_drag_drop, ordered_ids_after_move, parse_keyring_fallback_service_names,
+    preferred_ui_font_family_for_language, privacy_overlay_visible,
+    proton_key_unlock_failure_notification, proton_sync_intro_visible, proton_sync_toggle_checked,
+    proton_sync_toggle_loading, requires_proton_key_unlock, selected_token_index,
+    settings_row_has_separator, sync_summary_message, text_input_theme, theme_is_light,
+    token_drag_autoscroll_delta,
+};
+use crate::i18n::{I18n, LanguagePreference};
+use crate::state::{AppStatus, AuthenticatorItemViewModel};
+use authenticator_app::{ImportProvider, SyncSummary};
+use authenticator_domain::{EntryType, OtpAlgorithm};
+use authenticator_security::StorageKeySource;
+use gpui::{Bounds, point, px, rgb, rgba};
+use std::path::PathBuf;
+
+#[test]
+fn issuer_initials_match_original_otp_logo_fallback() {
+    assert_eq!(issuer_initials("Proton Mail"), "P");
+    assert_eq!(issuer_initials("GitHub"), "G");
+    assert_eq!(issuer_initials("  "), "-");
+    assert_eq!(issuer_initials("42 services"), "4");
+    assert_eq!(issuer_initials("Яндекс"), "-");
+}
+
+#[test]
+fn issuer_icon_url_uses_original_issuer_mapper_catalog() {
+    assert_eq!(
+        issuer_icon_url("protonMail").as_deref(),
+        Some("https://proton.me/favicons/apple-touch-icon.png")
+    );
+    assert!(issuer_icon_url("non existing domain").is_none());
+    assert!(issuer_icon_url(" ").is_none());
+}
+
+#[test]
+fn issuer_fallback_gradient_uses_purple_top_and_warm_bottom() {
+    let theme = crate::theme::Theme::dark();
+    let middle =
+        issuer_fallback_gradient_color(theme, ISSUER_FALLBACK_GRADIENT_SLICES / 2).to_rgb();
+    let top = theme.accent.to_rgb();
+    let bottom = issuer_fallback_warm_bottom().to_rgb();
+
+    assert_eq!(issuer_fallback_gradient_color(theme, 0), theme.accent);
+    assert_eq!(
+        issuer_fallback_gradient_color(theme, ISSUER_FALLBACK_GRADIENT_SLICES - 1),
+        issuer_fallback_warm_bottom()
+    );
+    assert_eq!(
+        issuer_fallback_warm_bottom(),
+        rgb(ISSUER_FALLBACK_WARM_BOTTOM_HEX).into()
+    );
+    assert!(middle.r > top.r && middle.r < bottom.r);
+    assert!(middle.g > top.g && middle.g < bottom.g);
+    assert!(middle.b < top.b && middle.b > bottom.b);
+}
+
+#[test]
+fn issuer_fallback_gradient_interpolation_clamps_bounds() {
+    let start = rgba(0x000000ff);
+    let end = rgba(0xffffffff);
+
+    assert_eq!(interpolate_rgba(start, end, -1.0), start);
+    assert_eq!(interpolate_rgba(start, end, 2.0), end);
+}
+
+#[test]
+fn issuer_fallback_light_theme_uses_darker_badge_background() {
+    let light = crate::theme::Theme::light();
+    let dark = crate::theme::Theme::dark();
+
+    let light_badge = issuer_fallback_background(light).to_rgb();
+    let light_hover = light.panel_hover.to_rgb();
+
+    assert!(theme_is_light(light));
+    assert!(!theme_is_light(dark));
+    assert!(light_badge.r < light_hover.r);
+    assert!(light_badge.g < light_hover.g);
+    assert!(light_badge.b < light_hover.b);
+    assert_eq!(issuer_fallback_border(light), rgb(0xd6cbed).into());
+    assert_eq!(issuer_fallback_background(dark), dark.panel_hover);
+}
+
+#[test]
+fn sync_indicator_matches_original_unsynced_item_rule() {
+    assert!(item_sync_indicator_enabled(true, false));
+    assert!(!item_sync_indicator_enabled(true, true));
+    assert!(!item_sync_indicator_enabled(false, false));
+}
+
+#[test]
+fn embedded_baryon_icon_is_png_for_ui_surfaces() {
+    assert_eq!(&BARYON_APP_ICON_PNG[0..8], b"\x89PNG\r\n\x1a\n");
+}
+
+#[test]
+fn about_baryon_copy_is_stable() {
+    let i18n = I18n::new(LanguagePreference::English);
+    assert_eq!(
+        about_baryon_version_label(&i18n),
+        format!("Version {}", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(
+        about_baryon_unofficial_note(&i18n),
+        "Unofficial native authenticator client for Proton Authenticator sync."
+    );
+}
+
+#[test]
+fn support_links_are_stable() {
+    assert!(BARYON_PROJECT_URL.contains("rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt"));
+    assert_eq!(
+        BARYON_ISSUES_URL,
+        "https://radicle.network/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt/issues"
+    );
+    assert_eq!(PROTON_SIGNUP_URL, "https://account.proton.me/signup");
+}
+
+#[test]
+fn keyring_fallback_service_names_parse_comma_separated_env_value() {
+    assert_eq!(
+        parse_keyring_fallback_service_names(" legacy.one,legacy.two, legacy.one ,, "),
+        vec!["legacy.one".to_string(), "legacy.two".to_string()]
+    );
+}
+
+#[test]
+fn inferred_legacy_keyring_service_name_matches_old_local_namespace() {
+    assert_eq!(
+        inferred_user_legacy_keyring_service_name("alice", true),
+        Some("dev.alice.baryon.dev".to_string())
+    );
+    assert_eq!(
+        inferred_user_legacy_keyring_service_name("alice", false),
+        Some("dev.alice.baryon".to_string())
+    );
+    assert_eq!(
+        inferred_user_legacy_keyring_service_name("bad/user", true),
+        None
+    );
+}
+
+#[test]
+fn text_inputs_follow_current_theme_colors() {
+    let theme = crate::theme::Theme::light();
+    let input_theme = text_input_theme(theme);
+
+    assert_eq!(input_theme.background, theme.background);
+    assert_eq!(input_theme.border, theme.border);
+    assert_eq!(input_theme.focused_border, theme.accent);
+    assert_eq!(input_theme.text, theme.text);
+    assert_eq!(input_theme.placeholder, theme.muted_text);
+}
+
+#[test]
+fn countdown_label_displays_remaining_seconds() {
+    assert_eq!(countdown_label(30), "30");
+    assert_eq!(countdown_label(7), "7");
+}
+
+#[test]
+fn app_lock_detail_reports_current_storage_mode() {
+    let i18n = I18n::new(LanguagePreference::English);
+    assert!(app_lock_detail(Some(StorageKeySource::Password), &i18n).contains("Password"));
+    assert!(app_lock_detail(Some(StorageKeySource::Keyring), &i18n).contains("Secret Service"));
+    assert!(app_lock_detail(Some(StorageKeySource::Fallback), &i18n).contains("fallback"));
+}
+
+#[test]
+fn backup_settings_detail_reports_last_backup_and_retention() {
+    let i18n = I18n::new(LanguagePreference::English);
+    let path = PathBuf::from("/tmp/baryon-backups");
+    let detail = backup_settings_detail(Some(&path), Some(1_000_000), 1_000_000 + 86_400, &i18n);
+
+    assert!(detail.contains("/tmp/baryon-backups"));
+    assert!(detail.contains("Last backup: yesterday."));
+    assert!(detail.contains("Only the last 5 daily backups are kept."));
+    assert_eq!(
+        last_backup_relative_label(1_000_000, 1_000_000, &i18n),
+        "Last backup: today."
+    );
+}
+
+#[test]
+fn import_source_order_matches_original_dropdown() {
+    let labels = IMPORT_SOURCE_ORDER
+        .iter()
+        .copied()
+        .map(import_source_label)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        labels,
+        vec![
+            "2FAS",
+            "Aegis",
+            "Authy",
+            "Bitwarden",
+            "Ente",
+            "Google",
+            "LastPass",
+            "Microsoft",
+            "Proton Authenticator",
+            "Proton Pass"
+        ]
+    );
+    assert!(!import_source_supported(ImportSource::Authy));
+    assert!(!import_source_supported(ImportSource::Microsoft));
+}
+
+#[test]
+fn import_source_guidance_matches_provider_contracts() {
+    assert!(import_source_allows_multiple_files(ImportSource::Google));
+    assert!(!import_source_allows_multiple_files(
+        ImportSource::ProtonAuthenticator
+    ));
+    assert!(import_source_instruction(ImportSource::Google)[1].contains("QR codes"));
+    assert!(import_source_file_hint(ImportSource::Google).contains("camera"));
+    assert!(import_source_file_hint(ImportSource::ProtonPass).contains(".zip"));
+    assert!(import_source_can_retry_with_password(ImportSource::TwoFas));
+    assert!(import_source_can_retry_with_password(ImportSource::Aegis));
+    assert!(import_source_can_retry_with_password(ImportSource::Ente));
+    assert!(import_source_can_retry_with_password(
+        ImportSource::ProtonAuthenticator
+    ));
+    assert!(!import_source_can_retry_with_password(
+        ImportSource::Bitwarden
+    ));
+    assert_eq!(
+        import_source_provider_for_path(ImportSource::Aegis, &PathBuf::from("vault.txt"), false),
+        Some(ImportProvider::AegisTxt)
+    );
+    assert_eq!(
+        import_source_provider_for_path(ImportSource::Aegis, &PathBuf::from("vault.json"), false),
+        Some(ImportProvider::AegisJson)
+    );
+    assert_eq!(
+        import_source_provider_for_path(
+            ImportSource::ProtonAuthenticator,
+            &PathBuf::from("authenticator.json"),
+            true
+        ),
+        Some(ImportProvider::ProtonAuthenticatorEncryptedJson)
+    );
+    assert!(import_error_needs_password(
+        "provider parser failed: MissingPassword"
+    ));
+    assert!(import_error_bad_password(
+        "provider parser failed: BadPassword"
+    ));
+}
+
+#[test]
+fn import_source_provider_mapping_covers_supported_sources() {
+    for (source, path, has_password, provider) in [
+        (
+            ImportSource::TwoFas,
+            "backup.2fas",
+            false,
+            ImportProvider::TwoFas,
+        ),
+        (
+            ImportSource::Aegis,
+            "vault.json",
+            false,
+            ImportProvider::AegisJson,
+        ),
+        (
+            ImportSource::Aegis,
+            "vault.txt",
+            false,
+            ImportProvider::AegisTxt,
+        ),
+        (
+            ImportSource::Bitwarden,
+            "export.json",
+            false,
+            ImportProvider::BitwardenJson,
+        ),
+        (
+            ImportSource::Bitwarden,
+            "export.csv",
+            false,
+            ImportProvider::BitwardenCsv,
+        ),
+        (
+            ImportSource::Ente,
+            "ente.txt",
+            false,
+            ImportProvider::EnteTxt,
+        ),
+        (
+            ImportSource::Ente,
+            "ente.txt",
+            true,
+            ImportProvider::EnteEncrypted,
+        ),
+        (
+            ImportSource::Google,
+            "qr.png",
+            false,
+            ImportProvider::GoogleAuthenticatorQrImage,
+        ),
+        (
+            ImportSource::LastPass,
+            "lastpass.json",
+            false,
+            ImportProvider::LastPassJson,
+        ),
+        (
+            ImportSource::ProtonAuthenticator,
+            "authenticator.json",
+            false,
+            ImportProvider::ProtonAuthenticatorJson,
+        ),
+        (
+            ImportSource::ProtonAuthenticator,
+            "authenticator.json",
+            true,
+            ImportProvider::ProtonAuthenticatorEncryptedJson,
+        ),
+        (
+            ImportSource::ProtonPass,
+            "pass.zip",
+            false,
+            ImportProvider::ProtonPassZip,
+        ),
+    ] {
+        assert_eq!(
+            import_source_provider_for_path(source, &PathBuf::from(path), has_password),
+            Some(provider),
+            "{source:?} should map {path} to {provider:?}"
+        );
+    }
+
+    assert_eq!(
+        import_source_provider_for_path(ImportSource::Authy, &PathBuf::from("authy.json"), false),
+        None
+    );
+    assert_eq!(
+        import_source_provider_for_path(
+            ImportSource::Microsoft,
+            &PathBuf::from("microsoft.json"),
+            false
+        ),
+        None
+    );
+}
+
+#[test]
+fn import_source_validates_file_extensions_before_parsing() {
+    assert!(import_source_has_valid_extension(
+        ImportSource::TwoFas,
+        &PathBuf::from("backup.2fas")
+    ));
+    assert!(import_source_has_valid_extension(
+        ImportSource::Aegis,
+        &PathBuf::from("vault.json")
+    ));
+    assert!(import_source_has_valid_extension(
+        ImportSource::Aegis,
+        &PathBuf::from("vault.TXT")
+    ));
+    assert!(import_source_has_valid_extension(
+        ImportSource::Bitwarden,
+        &PathBuf::from("export.csv")
+    ));
+    assert!(import_source_has_valid_extension(
+        ImportSource::Bitwarden,
+        &PathBuf::from("export.json")
+    ));
+    assert!(import_source_has_valid_extension(
+        ImportSource::Ente,
+        &PathBuf::from("ente.txt")
+    ));
+    assert!(import_source_has_valid_extension(
+        ImportSource::ProtonPass,
+        &PathBuf::from("pass.zip")
+    ));
+    assert!(import_source_has_valid_extension(
+        ImportSource::Google,
+        &PathBuf::from("qr.png")
+    ));
+    assert!(import_source_has_valid_extension(
+        ImportSource::Google,
+        &PathBuf::from("qr.jpg")
+    ));
+    assert!(import_source_has_valid_extension(
+        ImportSource::Google,
+        &PathBuf::from("qr.JPEG")
+    ));
+    assert!(import_source_has_valid_extension(
+        ImportSource::LastPass,
+        &PathBuf::from("lastpass.json")
+    ));
+    assert!(import_source_has_valid_extension(
+        ImportSource::ProtonAuthenticator,
+        &PathBuf::from("authenticator.json")
+    ));
+
+    assert!(!import_source_has_valid_extension(
+        ImportSource::TwoFas,
+        &PathBuf::from("backup.json")
+    ));
+    assert!(!import_source_has_valid_extension(
+        ImportSource::Aegis,
+        &PathBuf::from("vault.csv")
+    ));
+    assert!(!import_source_has_valid_extension(
+        ImportSource::Bitwarden,
+        &PathBuf::from("export.txt")
+    ));
+    assert!(!import_source_has_valid_extension(
+        ImportSource::Ente,
+        &PathBuf::from("ente.json")
+    ));
+    assert!(!import_source_has_valid_extension(
+        ImportSource::ProtonPass,
+        &PathBuf::from("pass.json")
+    ));
+    assert!(!import_source_has_valid_extension(
+        ImportSource::Google,
+        &PathBuf::from("qr.webp")
+    ));
+    let i18n = I18n::new(LanguagePreference::English);
+    assert_eq!(
+        import_source_extension_error(ImportSource::Aegis, &PathBuf::from("vault.csv"), &i18n),
+        Some("vault.csv: Aegis import expects .json / .txt.".to_string())
+    );
+    assert_eq!(
+        import_source_extension_error(ImportSource::Authy, &PathBuf::from("authy.json"), &i18n),
+        Some("authy.json: Authy import is not supported.".to_string())
+    );
+}
+
+#[test]
+fn import_report_detail_keeps_modal_retry_information() {
+    let report = ImportRunReport {
+        files: 2,
+        imported: 3,
+        skipped: 1,
+        failed_files: vec!["bad.png: QR code was not found".to_string()],
+        skipped_examples: vec!["row 4: missing secret".to_string()],
+    };
+    let i18n = I18n::new(LanguagePreference::English);
+    let detail = import_run_detail(&report, &i18n);
+
+    assert!(detail.contains("Imported 3 entries from 2 file(s)."));
+    assert!(detail.contains("Skipped 1."));
+    assert!(detail.contains("Failed files: 1."));
+    assert!(detail.contains("bad.png: QR code was not found"));
+    assert!(detail.contains("row 4: missing secret"));
+    assert_eq!(
+        import_failure_message(
+            ImportSource::ProtonAuthenticator,
+            "vault.json",
+            "password is required for this import",
+            &i18n,
+        ),
+        "Proton Authenticator needs a password. Enter it and choose the file again."
+    );
+}
+
+#[test]
+fn import_result_notifications_match_original_style() {
+    let i18n = I18n::new(LanguagePreference::English);
+    assert_eq!(
+        import_result_notification(
+            &ImportRunReport {
+                files: 1,
+                imported: 1,
+                ..ImportRunReport::default()
+            },
+            &i18n
+        ),
+        "Imported 1 code"
+    );
+    assert_eq!(
+        import_result_notification(
+            &ImportRunReport {
+                files: 2,
+                imported: 3,
+                skipped: 2,
+                ..ImportRunReport::default()
+            },
+            &i18n
+        ),
+        "Imported 3 codes; 2 items skipped"
+    );
+    assert_eq!(
+        import_result_notification(&ImportRunReport::default(), &i18n),
+        "Nothing to import"
+    );
+    assert_eq!(
+        import_result_notification(
+            &ImportRunReport {
+                files: 1,
+                failed_files: vec!["bad.json: provider parser failed".to_string()],
+                ..ImportRunReport::default()
+            },
+            &i18n
+        ),
+        "Codes from the selected file could not be imported"
+    );
+}
+
+#[test]
+fn item_display_name_uses_available_fields() {
+    assert_eq!(item_display_name("Proton", "alice"), "Proton / alice");
+    assert_eq!(item_display_name("Proton", ""), "Proton");
+    assert_eq!(item_display_name("", "alice"), "alice");
+    assert_eq!(item_display_name("", ""), "code");
+}
+
+#[test]
+fn selected_token_index_prefers_selected_or_first_visible_item() {
+    let items = vec![
+        AuthenticatorItemViewModel {
+            id: "a".to_string(),
+            issuer: "A".to_string(),
+            name: "alice".to_string(),
+            current_code: "111111".to_string(),
+            next_code: "222222".to_string(),
+            period: 30,
+            remaining_seconds: 12,
+            has_sync_metadata: false,
+        },
+        AuthenticatorItemViewModel {
+            id: "b".to_string(),
+            issuer: "B".to_string(),
+            name: "bob".to_string(),
+            current_code: "333333".to_string(),
+            next_code: "444444".to_string(),
+            period: 30,
+            remaining_seconds: 11,
+            has_sync_metadata: false,
+        },
+    ];
+
+    assert_eq!(selected_token_index(&items, Some("b")), Some(1));
+    assert_eq!(selected_token_index(&items, Some("missing")), Some(0));
+    assert_eq!(selected_token_index(&items, None), Some(0));
+    assert_eq!(selected_token_index(&[], Some("missing")), None);
+}
+
+#[test]
+fn item_menu_dismissal_reports_when_state_changed() {
+    let mut open = Some("item-1".to_string());
+    assert!(dismiss_open_item_menu(&mut open));
+    assert_eq!(open, None);
+    assert!(!dismiss_open_item_menu(&mut open));
+}
+
+#[test]
+fn proton_auth_status_badge_labels_are_stable() {
+    assert_eq!(ProtonAuthStatus::SignedOut.badge_label(), "Not signed in");
+    assert_eq!(
+        ProtonAuthStatus::AwaitingSecondFactor {
+            username: "alice@example.test".to_string()
+        }
+        .badge_label(),
+        "2FA required"
+    );
+    assert_eq!(
+        ProtonAuthStatus::Authenticated {
+            username: "alice@example.test".to_string()
+        }
+        .badge_label(),
+        "Connected"
+    );
+}
+
+#[test]
+fn proton_sync_toggle_matches_original_sync_state_contract() {
+    assert!(!proton_sync_toggle_checked(
+        &ProtonAuthStatus::SignedOut,
+        false
+    ));
+    assert!(proton_sync_toggle_checked(
+        &ProtonAuthStatus::Authenticated {
+            username: "alice@example.test".to_string()
+        },
+        true
+    ));
+    assert!(proton_sync_toggle_checked(
+        &ProtonAuthStatus::Error {
+            message: "temporarily offline".to_string()
+        },
+        true
+    ));
+    assert!(!proton_sync_toggle_checked(
+        &ProtonAuthStatus::Error {
+            message: "sign-in failed".to_string()
+        },
+        false
+    ));
+    assert!(!proton_sync_toggle_loading(
+        &ProtonAuthStatus::Authenticated {
+            username: "alice@example.test".to_string()
+        },
+        false
+    ));
+    assert!(proton_sync_toggle_loading(
+        &ProtonAuthStatus::Busy {
+            message: "Disabling device sync…".to_string()
+        },
+        false
+    ));
+    assert!(proton_sync_toggle_loading(
+        &ProtonAuthStatus::SignedOut,
+        true
+    ));
+}
+
+#[test]
+fn proton_key_unlock_copy_stays_compact_for_modal_layout() {
+    assert!(!proton_sync_intro_visible(
+        &ProtonAuthStatus::Authenticated {
+            username: "alice@example.test".to_string()
+        },
+        true
+    ));
+    assert!(proton_sync_intro_visible(
+        &ProtonAuthStatus::SignedOut,
+        false
+    ));
+    let i18n = I18n::new(LanguagePreference::English);
+    let help = i18n.text("sync-key-unlock-help");
+    assert!(help.len() < 140);
+    assert!(!help.contains('\n'));
+}
+
+#[test]
+fn automatic_proton_sync_starts_only_when_session_and_storage_are_ready() {
+    assert_eq!(
+        auto_proton_sync_action(true, true, false),
+        AutoProtonSyncAction::Start
+    );
+    assert_eq!(
+        auto_proton_sync_action(true, true, true),
+        AutoProtonSyncAction::Queue
+    );
+    assert_eq!(
+        auto_proton_sync_action(false, true, false),
+        AutoProtonSyncAction::Skip
+    );
+    assert_eq!(
+        auto_proton_sync_action(true, false, false),
+        AutoProtonSyncAction::Skip
+    );
+}
+
+#[test]
+fn ready_tab_labels_are_stable() {
+    assert_eq!(ReadyTab::Tokens.label(), "Tokens");
+    assert_eq!(ReadyTab::Settings.label(), "Settings");
+}
+
+#[test]
+fn privacy_overlay_only_covers_ready_inactive_windows() {
+    assert!(privacy_overlay_visible(true, false, &AppStatus::Ready));
+    assert!(privacy_overlay_visible(true, false, &AppStatus::Syncing));
+    assert!(!privacy_overlay_visible(false, false, &AppStatus::Ready));
+    assert!(!privacy_overlay_visible(true, true, &AppStatus::Ready));
+    assert!(privacy_overlay_visible(true, false, &AppStatus::Locked));
+    assert!(!privacy_overlay_visible(
+        true,
+        false,
+        &AppStatus::NeedsFallbackConsent {
+            reason: "Secret Service unavailable".to_string()
+        }
+    ));
+    assert!(!privacy_overlay_visible(
+        true,
+        false,
+        &AppStatus::Error("failed".to_string())
+    ));
+}
+
+#[test]
+fn persisted_ui_setting_values_match_original_keys() {
+    assert_eq!(DigitStyle::Plain.as_setting(), "plain");
+    assert_eq!(DigitStyle::Boxed.as_setting(), "boxed");
+    assert_eq!(DigitStyle::from_setting("plain"), Some(DigitStyle::Plain));
+    assert_eq!(DigitStyle::from_setting("boxed"), Some(DigitStyle::Boxed));
+    assert_eq!(DigitStyle::from_setting("cards"), None);
+
+    assert_eq!(bool_setting_value(true), "true");
+    assert_eq!(bool_setting_value(false), "false");
+    assert_eq!(bool_from_setting("true"), Some(true));
+    assert_eq!(bool_from_setting("0"), Some(false));
+    assert_eq!(bool_from_setting("maybe"), None);
+}
+
+#[test]
+fn cjk_languages_prefer_available_cjk_ui_fonts() {
+    let fonts = vec![
+        "Noto Sans JP".to_string(),
+        "IPAPGothic".to_string(),
+        "M+1 Nerd Font Propo".to_string(),
+        "Droid Sans Fallback".to_string(),
+        "Noto Sans CJK SC".to_string(),
+    ];
+
+    assert_eq!(
+        preferred_ui_font_family_for_language(LanguagePreference::Japanese, &fonts)
+            .map(|family| family.to_string()),
+        Some("IPAPGothic".to_string())
+    );
+    assert_eq!(
+        preferred_ui_font_family_for_language(LanguagePreference::ChineseSimplified, &fonts)
+            .map(|family| family.to_string()),
+        Some("Noto Sans CJK SC".to_string())
+    );
+    assert!(preferred_ui_font_family_for_language(LanguagePreference::English, &fonts).is_none());
+    assert!(preferred_ui_font_family_for_language(LanguagePreference::Japanese, &[]).is_none());
+}
+
+#[test]
+fn language_labels_use_native_names() {
+    let i18n = I18n::new(LanguagePreference::Russian);
+
+    assert_eq!(
+        language_preference_label(LanguagePreference::System, &i18n),
+        "Системный"
+    );
+    assert_eq!(
+        language_label(LanguagePreference::English, &i18n),
+        "English"
+    );
+    assert_eq!(
+        language_label(LanguagePreference::Russian, &i18n),
+        "Русский"
+    );
+    assert_eq!(
+        language_label(LanguagePreference::Japanese, &i18n),
+        "日本語"
+    );
+    assert_eq!(
+        language_label(LanguagePreference::ChineseSimplified, &i18n),
+        "简体中文"
+    );
+    assert_eq!(
+        language_label(LanguagePreference::ChineseTraditional, &i18n),
+        "繁體中文"
+    );
+    assert_eq!(
+        language_label(LanguagePreference::Spanish, &i18n),
+        "Español"
+    );
+    assert_eq!(language_label(LanguagePreference::German, &i18n), "Deutsch");
+}
+
+#[test]
+fn settings_rows_separate_only_between_rows() {
+    assert!(!settings_row_has_separator(0, 0));
+    assert!(!settings_row_has_separator(0, 1));
+    assert!(settings_row_has_separator(0, 3));
+    assert!(settings_row_has_separator(1, 3));
+    assert!(!settings_row_has_separator(2, 3));
+}
+
+#[test]
+fn entry_form_payload_preserves_totp_advanced_options() {
+    let i18n = I18n::new(LanguagePreference::English);
+    let payload = entry_form_payload_from_values(
+        AddFormValues {
+            entry_type: EntryType::Totp,
+            issuer: " GitHub ".to_string(),
+            name: " alice@example.test ".to_string(),
+            secret: " JBSWY3DPEHPK3PXP ".to_string(),
+            note: "work account".to_string(),
+            period: 60,
+            digits: 8,
+            algorithm: OtpAlgorithm::Sha512,
+        },
+        &i18n,
+    )
+    .unwrap();
+
+    assert_eq!(payload.entry_type, EntryType::Totp);
+    assert_eq!(payload.issuer, "GitHub");
+    assert_eq!(payload.name, "alice@example.test");
+    assert_eq!(payload.secret, "JBSWY3DPEHPK3PXP");
+    assert_eq!(payload.note, "work account");
+    assert_eq!(payload.period, 60);
+    assert_eq!(payload.digits, 8);
+    assert_eq!(payload.algorithm, OtpAlgorithm::Sha512);
+}
+
+#[test]
+fn entry_form_payload_normalizes_steam_options() {
+    let i18n = I18n::new(LanguagePreference::English);
+    let payload = entry_form_payload_from_values(
+        AddFormValues {
+            entry_type: EntryType::Steam,
+            issuer: "Ignored".to_string(),
+            name: "Steam account".to_string(),
+            secret: "J5GEIX2TIVBVERKU".to_string(),
+            note: String::new(),
+            period: 60,
+            digits: 8,
+            algorithm: OtpAlgorithm::Sha512,
+        },
+        &i18n,
+    )
+    .unwrap();
+
+    assert_eq!(payload.entry_type, EntryType::Steam);
+    assert_eq!(payload.issuer, "Steam");
+    assert_eq!(payload.period, 30);
+    assert_eq!(payload.digits, 5);
+    assert_eq!(payload.algorithm, OtpAlgorithm::Sha1);
+}
+
+#[test]
+fn entry_form_payload_rejects_authenticator_uri_in_manual_secret() {
+    let i18n = I18n::new(LanguagePreference::English);
+    let error = entry_form_payload_from_values(AddFormValues {
+            entry_type: EntryType::Totp,
+            issuer: String::new(),
+            name: String::new(),
+            secret: "otpauth://totp/GitHub%3Aalice%40example.test?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&algorithm=SHA256&digits=8&period=60".to_string(),
+            note: "from uri".to_string(),
+            period: 30,
+            digits: 6,
+            algorithm: OtpAlgorithm::Sha1,
+        }, &i18n)
+        .unwrap_err();
+
+    assert!(error.contains("QR / URI"));
+}
+
+#[test]
+fn authenticator_uri_detection_accepts_supported_schemes_only() {
+    assert!(looks_like_supported_authenticator_uri(
+        "otpauth://totp/Test?secret=ABC"
+    ));
+    assert!(looks_like_supported_authenticator_uri(" steam://ABC "));
+    assert!(looks_like_supported_authenticator_uri(
+        "OTPAUTH://totp/Test?secret=ABC"
+    ));
+    assert!(!looks_like_supported_authenticator_uri("JBSWY3DPEHPK3PXP"));
+}
+
+#[test]
+fn add_form_uri_helper_rejects_google_migration_qr() {
+    let i18n = I18n::new(LanguagePreference::English);
+    let error = add_form_item_from_authenticator_uri(
+        "otpauth-migration://offline?data=abc",
+        String::new(),
+        &i18n,
+    )
+    .unwrap_err();
+
+    assert!(error.contains("Use Import"));
+}
+
+#[test]
+fn add_form_uri_helper_accepts_single_otpauth_qr() {
+    let i18n = I18n::new(LanguagePreference::English);
+    let item = add_form_item_from_authenticator_uri(
+            "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example&algorithm=SHA256&digits=8&period=60",
+            "from qr".to_string(),
+            &i18n,
+        )
+        .unwrap();
+
+    assert_eq!(item.entry_type, EntryType::Totp);
+    assert_eq!(item.issuer, "Example");
+    assert_eq!(item.name, "alice");
+    assert_eq!(item.secret, "JBSWY3DPEHPK3PXP");
+    assert_eq!(item.note, "from qr");
+    assert_eq!(item.period, 60);
+    assert_eq!(item.digits, 8);
+    assert_eq!(item.algorithm, OtpAlgorithm::Sha256);
+}
+
+#[test]
+fn default_window_token_grid_fits_two_cards() {
+    let grid_width = DEFAULT_WINDOW_WIDTH
+        - READY_SIDEBAR_WIDTH
+        - TOKEN_GRID_LEFT_PADDING
+        - TOKEN_GRID_RIGHT_PADDING
+        - TOKEN_GRID_SCROLLBAR_WIDTH;
+    let two_columns = TOKEN_CARD_BASIS * 2.0 + TOKEN_GRID_GAP;
+    let three_columns = TOKEN_CARD_BASIS * 3.0 + TOKEN_GRID_GAP * 2.0;
+
+    assert!(two_columns <= grid_width);
+    assert!(three_columns > grid_width);
+    assert_eq!(
+        TOKEN_GRID_RIGHT_PADDING + TOKEN_GRID_SCROLLBAR_WIDTH,
+        TOKEN_GRID_LEFT_PADDING
+    );
+}
+
+#[test]
+fn reorder_helpers_move_items_by_action_or_drop_target() {
+    let ids = ["a", "b", "c", "d"]
+        .into_iter()
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        ordered_ids_after_move(&ids, "c", super::MoveDirection::Up).unwrap(),
+        vec!["a", "c", "b", "d"]
+    );
+    assert_eq!(
+        ordered_ids_after_move(&ids, "b", super::MoveDirection::Down).unwrap(),
+        vec!["a", "c", "b", "d"]
+    );
+    assert!(ordered_ids_after_move(&ids, "a", super::MoveDirection::Up).is_none());
+    assert!(ordered_ids_after_move(&ids, "missing", super::MoveDirection::Down).is_none());
+
+    assert_eq!(
+        ordered_ids_after_drag_drop(&ids, "a", "c").unwrap(),
+        vec!["b", "c", "a", "d"]
+    );
+    assert_eq!(
+        ordered_ids_after_drag_drop(&ids, "d", "b").unwrap(),
+        vec!["a", "d", "b", "c"]
+    );
+    assert!(ordered_ids_after_drag_drop(&ids, "b", "b").is_none());
+    assert!(ordered_ids_after_drag_drop(&ids, "missing", "b").is_none());
+}
+
+#[test]
+fn drag_autoscroll_delta_uses_top_and_bottom_edges() {
+    let bounds = Bounds::from_corners(point(px(0.0), px(100.0)), point(px(300.0), px(500.0)));
+
+    assert_eq!(
+        token_drag_autoscroll_delta(px(110.0), bounds),
+        px(TOKEN_DRAG_AUTOSCROLL_STEP)
+    );
+    assert_eq!(token_drag_autoscroll_delta(px(250.0), bounds), px(0.0));
+    assert_eq!(
+        token_drag_autoscroll_delta(px(490.0), bounds),
+        -px(TOKEN_DRAG_AUTOSCROLL_STEP)
+    );
+}
+
+#[test]
+fn tab_focus_index_wraps_in_both_directions() {
+    assert_eq!(next_focus_index(0, None, false), None);
+    assert_eq!(next_focus_index(2, None, false), Some(0));
+    assert_eq!(next_focus_index(2, None, true), Some(1));
+    assert_eq!(next_focus_index(2, Some(0), false), Some(1));
+    assert_eq!(next_focus_index(2, Some(1), false), Some(0));
+    assert_eq!(next_focus_index(2, Some(1), true), Some(0));
+    assert_eq!(next_focus_index(2, Some(0), true), Some(1));
+}
+
+#[test]
+fn notification_lifetime_clears_stale_notifications() {
+    let mut lifetime = NotificationLifetime::default();
+    let mut notification = Some("Proton 2FA accepted".to_string());
+
+    lifetime.advance(&mut notification);
+    assert_eq!(notification.as_deref(), Some("Proton 2FA accepted"));
+
+    for _ in 0..NOTIFICATION_VISIBLE_TICKS {
+        lifetime.advance(&mut notification);
+    }
+
+    assert_eq!(notification, None);
+}
+
+#[test]
+fn sync_summary_message_reports_counts() {
+    let i18n = I18n::new(LanguagePreference::English);
+    let message = sync_summary_message(
+        &SyncSummary {
+            fetched_remote_entries: 3,
+            local_upserts: 2,
+            local_deletes: 1,
+            remote_creates: 4,
+            remote_updates: 5,
+            remote_deletes: 6,
+            remote_reorders: 7,
+            pending_order_retained: true,
+            ..SyncSummary::default()
+        },
+        &i18n,
+    );
+
+    assert!(message.contains("3 remote entries fetched"));
+    assert!(message.contains("2 local upserts"));
+    assert!(message.contains("6 remote deletes"));
+    assert!(message.contains("7 remote reorder requests replayed"));
+    assert!(message.contains("Local order is still queued"));
+}
+
+#[test]
+fn key_unlock_detection_matches_proton_key_errors() {
+    assert!(requires_proton_key_unlock(
+        "Proton account has no unlocked user keys for Authenticator sync"
+    ));
+    assert!(requires_proton_key_unlock(
+        "At least one active user key exists, but none could be unlocked"
+    ));
+    assert!(requires_proton_key_unlock(
+        "unable to locate passphrase for user key EXconz8a"
+    ));
+    assert!(requires_proton_key_unlock(
+        "No passphrase found for address key EXconz8a"
+    ));
+    assert!(requires_proton_key_unlock(
+        "unable to unlock an active Proton user key with provided password"
+    ));
+    assert!(!requires_proton_key_unlock("network timeout"));
+}
+
+#[test]
+fn key_unlock_failure_notification_hides_technical_key_ids() {
+    let i18n = I18n::new(LanguagePreference::English);
+    let message = proton_key_unlock_failure_notification(
+        "unable to locate passphrase for user key EXconz8aLRZhGm2wIInMhWSRjxuG8nddol3rW-WYltPOdKnKZLd8jKQ5saS5YVskokX0i0g-KOfFjNcrVrD1DQ==",
+        &i18n,
+    );
+
+    assert!(message.contains("Proton key unlock failed"));
+    assert!(message.contains("mailbox password"));
+    assert!(!message.contains("EXconz8a"));
+    assert!(message.len() < 120);
+}
+
+#[test]
+fn key_unlock_failure_notification_preserves_http_errors_compactly() {
+    let i18n = I18n::new(LanguagePreference::English);
+    let raw = "HTTP status client error (422 Unprocessable Entity) for url (https://drive-api.proton.me/core/v4/keys/salts): {\"Code\":1234,\"Error\":\"Example\"}";
+    let message = proton_key_unlock_failure_notification(raw, &i18n);
+
+    assert!(message.contains("422"));
+    assert!(message.contains("core/v4/keys/salts"));
+    assert!(message.len() < 230);
+    assert!(compact_notification_error("", &i18n).contains("unknown Proton error"));
+}
+
+#[test]
+fn key_unlock_failure_notification_names_wrong_proton_password() {
+    let i18n = I18n::new(LanguagePreference::English);
+    let raw = "HTTP status client error (422 Unprocessable Entity) for url (https://drive-api.proton.me/core/v4/users/unlock): {\"Code\":8002,\"Error\":\"Incorrect login credentials\"}";
+    let message = proton_key_unlock_failure_notification(raw, &i18n);
+
+    assert_eq!(message, "Proton password was not accepted. Try again.");
+}

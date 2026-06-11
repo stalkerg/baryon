@@ -154,8 +154,8 @@ mod linux {
         }
 
         match scan_with_camera_portal(timeout, events.clone(), cancelled.clone()).await {
-            Ok(text) => return Ok(text),
-            Err(error) if cancelled.load(Ordering::Relaxed) => return Err(error),
+            Ok(text) => Ok(text),
+            Err(error) if cancelled.load(Ordering::Relaxed) => Err(error),
             Err(portal_error) => {
                 tracing::warn!(error = %portal_error, "camera portal scan failed; falling back to V4L2");
                 send_status(
@@ -163,7 +163,7 @@ mod linux {
                     "Camera portal did not return frames. Trying direct camera access…",
                 );
 
-                return tokio::task::spawn_blocking(move || {
+                tokio::task::spawn_blocking(move || {
                     scan_v4l2_devices(timeout, events, cancelled)
                 })
                 .await
@@ -172,7 +172,7 @@ mod linux {
                     format!(
                         "Camera scan failed. Camera portal: {portal_error}. Direct camera: {direct_error}"
                     )
-                });
+                })
             }
         }
     }
@@ -837,7 +837,6 @@ mod linux {
                 let Some(props) = global.props else {
                     return;
                 };
-                let props = props.as_ref();
                 let role = property_value(props, "media.role");
                 let media_class = property_value(props, "media.class");
                 if role.as_deref() == Some("Camera")
@@ -1045,6 +1044,7 @@ mod linux {
         Err("no supported camera format produced a QR code".to_string())
     }
 
+    #[allow(clippy::type_complexity)]
     fn device_configs(device: &Path) -> Result<Vec<(FrameFormat, (u32, u32))>, String> {
         let camera = rscam::Camera::new(
             device
@@ -1332,9 +1332,8 @@ mod linux {
             packed_yuy2_to_luma(frame, width, height, stride, false)
         } else if format == VideoFormat::UYVY {
             packed_yuy2_to_luma(frame, width, height, stride, true)
-        } else if format == VideoFormat::GRAY8 {
-            gray8_to_luma(frame, width, height, stride)
-        } else if format == VideoFormat::I420
+        } else if format == VideoFormat::GRAY8
+            || format == VideoFormat::I420
             || format == VideoFormat::NV12
             || format == VideoFormat::NV21
         {
@@ -1344,6 +1343,7 @@ mod linux {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn packed_rgb_to_luma(
         frame: &[u8],
         width: u32,

@@ -3,13 +3,39 @@
 use crate::camera_import::{
     CameraScanEvent, scan_authenticator_qr_image, scan_google_authenticator_qr_from_camera,
 };
+use crate::components::controls::{
+    choice_button, choice_button_with_id, danger_button, danger_button_with_id, disabled_button,
+    ghost_button, icon_button, lucide_icon, password_visibility_button, primary_button,
+    primary_button_with_id, secondary_button, secondary_button_with_id, settings_switch,
+    sidebar_button,
+};
+#[cfg(test)]
+use crate::components::selectors::language_label;
+use crate::components::selectors::{
+    DigitStyleSelectItem, LanguageSelectItem, ThemeModeSelectItem, digit_style_label,
+    digit_style_select_index, digit_style_select_items, digit_style_selector,
+    language_preference_label, language_select_index, language_select_items, language_selector,
+    theme_mode_label, theme_mode_select_index, theme_mode_select_items, theme_mode_selector,
+};
 use crate::components::text_input::{TextInput, TextInputTheme, bind_keys as bind_text_input_keys};
 use crate::gpui_http::BaryonGpuiHttpClient;
-use crate::i18n::{I18n, LANGUAGE_CHOICES, LanguagePreference};
+use crate::i18n::{I18n, LanguagePreference};
+use crate::import_flow::{
+    IMPORT_SOURCE_ORDER, ImportModalStep, ImportRunReport, ImportSource,
+    apply_import_summary_to_report, import_error_bad_password, import_error_needs_password,
+    import_failure_message, import_result_notification, import_run_detail,
+    import_source_allows_multiple_files, import_source_can_retry_with_password,
+    import_source_extension_error, import_source_file_hint_text, import_source_has_valid_extension,
+    import_source_instruction_texts, import_source_label, import_source_provider_for_path,
+    import_source_supported,
+};
+#[cfg(test)]
+use crate::import_flow::{import_source_file_hint, import_source_instruction};
+use crate::preferences::DigitStyle;
 use crate::state::{AppStatus, AuthenticatorAppState, AuthenticatorItemViewModel, unix_now};
 use crate::theme::{Theme, ThemeMode};
 use authenticator_app::{
-    ImportProvider, ImportSummary, LocalAuthenticatorService, PendingOrderReplay, SyncSummary,
+    ImportProvider, LocalAuthenticatorService, PendingOrderReplay, SyncSummary,
 };
 use authenticator_domain::{AuthenticatorItem, EntryType, ItemUpdate, NewItem, OtpAlgorithm};
 use authenticator_security::{KeyringSecretStore, StorageKeySource};
@@ -19,24 +45,41 @@ use authenticator_sync::{
 };
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
-    AnchoredPositionMode, Animation, AnimationExt as _, AnyElement, App, Application, AsyncApp,
-    Bounds, ClipboardItem, Context, Edges, Entity, Focusable, Hsla, Image, ImageFormat,
-    IntoElement, KeyBinding, MouseButton, ObjectFit, PathBuilder, PathPromptOptions, Rgba,
-    ScrollHandle, SharedString, Subscription, Timer, WeakEntity, Window, WindowAppearance,
-    WindowBounds, WindowOptions, actions, anchored, canvas, deferred, div, ease_out_quint, img,
-    point, prelude::*, px, rgb, rgba, size,
+    Animation, AnimationExt as _, AnyElement, App, Application, AsyncApp, Bounds, ClipboardItem,
+    Context, Entity, Focusable, Hsla, Image, ImageFormat, IntoElement, KeyBinding, MouseButton,
+    ObjectFit, PathBuilder, PathPromptOptions, Rgba, ScrollHandle, SharedString, Subscription,
+    Timer, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, actions, canvas, div,
+    ease_out_quint, img, point, prelude::*, px, rgb, rgba, size,
+};
+use gpui_component::{
+    Root as ComponentRoot, WindowExt as _,
+    button::ButtonVariant,
+    dialog::DialogButtonProps,
+    notification::Notification,
+    select::{SelectEvent, SelectState},
+    tab::{Tab, TabBar},
+    theme::{Theme as ComponentTheme, ThemeMode as ComponentThemeMode},
 };
 use lucide_icons::{Icon as LucideIcon, LUCIDE_FONT_BYTES};
 use proton_authenticator::TOTPIssuerMapper;
 use std::borrow::Cow;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
 use tokio::runtime::Runtime;
+
+mod modals;
+
+#[cfg(test)]
+use modals::proton_sync_intro_visible;
+use modals::{
+    add_form_modal, backup_modal, export_modal, import_modal, lock_modal, sync_auth_modal,
+    unlock_panel,
+};
 
 actions!(
     authenticator_root,
@@ -55,19 +98,21 @@ actions!(
     ]
 );
 
+const BARYON_ROOT_CONTEXT: &str = "BaryonRoot";
+
 fn bind_root_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("ctrl-n", NewEntry, Some("Root")),
-        KeyBinding::new("ctrl-f", FocusSearch, Some("Root")),
-        KeyBinding::new("ctrl-,", OpenSettings, Some("Root")),
-        KeyBinding::new("ctrl-i", OpenImport, Some("Root")),
-        KeyBinding::new("ctrl-e", OpenExport, Some("Root")),
-        KeyBinding::new("enter", CopySelectedToken, Some("Root")),
-        KeyBinding::new("space", CopySelectedToken, Some("Root")),
-        KeyBinding::new("delete", DeleteSelectedToken, Some("Root")),
-        KeyBinding::new("escape", CancelUi, Some("Root")),
-        KeyBinding::new("tab", FocusNextField, Some("Root")),
-        KeyBinding::new("shift-tab", FocusPreviousField, Some("Root")),
+        KeyBinding::new("ctrl-n", NewEntry, Some(BARYON_ROOT_CONTEXT)),
+        KeyBinding::new("ctrl-f", FocusSearch, Some(BARYON_ROOT_CONTEXT)),
+        KeyBinding::new("ctrl-,", OpenSettings, Some(BARYON_ROOT_CONTEXT)),
+        KeyBinding::new("ctrl-i", OpenImport, Some(BARYON_ROOT_CONTEXT)),
+        KeyBinding::new("ctrl-e", OpenExport, Some(BARYON_ROOT_CONTEXT)),
+        KeyBinding::new("enter", CopySelectedToken, Some(BARYON_ROOT_CONTEXT)),
+        KeyBinding::new("space", CopySelectedToken, Some(BARYON_ROOT_CONTEXT)),
+        KeyBinding::new("delete", DeleteSelectedToken, Some(BARYON_ROOT_CONTEXT)),
+        KeyBinding::new("escape", CancelUi, Some(BARYON_ROOT_CONTEXT)),
+        KeyBinding::new("tab", FocusNextField, Some(BARYON_ROOT_CONTEXT)),
+        KeyBinding::new("shift-tab", FocusPreviousField, Some(BARYON_ROOT_CONTEXT)),
         KeyBinding::new("enter", SubmitActiveForm, Some("TextInput")),
         KeyBinding::new("tab", FocusNextField, Some("TextInput")),
         KeyBinding::new("shift-tab", FocusPreviousField, Some("TextInput")),
@@ -147,6 +192,92 @@ const PROTON_SIGNUP_URL: &str = "https://account.proton.me/signup";
 static ISSUER_MAPPER: OnceLock<TOTPIssuerMapper> = OnceLock::new();
 static BARYON_APP_ICON: OnceLock<Arc<Image>> = OnceLock::new();
 
+fn component_theme_mode(
+    theme_mode: ThemeMode,
+    system_appearance: WindowAppearance,
+) -> ComponentThemeMode {
+    match theme_mode {
+        ThemeMode::Automatic => system_appearance.into(),
+        ThemeMode::Dark => ComponentThemeMode::Dark,
+        ThemeMode::Light => ComponentThemeMode::Light,
+    }
+}
+
+fn hover_tint(color: Hsla, theme: Theme) -> Hsla {
+    let overlay = if theme_is_light(theme) {
+        Hsla::black().opacity(0.07)
+    } else {
+        Hsla::white().opacity(0.10)
+    };
+    color.blend(overlay)
+}
+
+fn active_tint(color: Hsla, theme: Theme) -> Hsla {
+    let overlay = if theme_is_light(theme) {
+        Hsla::black().opacity(0.13)
+    } else {
+        Hsla::white().opacity(0.16)
+    };
+    color.blend(overlay)
+}
+
+fn apply_component_theme(
+    theme: Theme,
+    theme_mode: ThemeMode,
+    system_appearance: WindowAppearance,
+    cx: &mut App,
+) {
+    ComponentTheme::change(
+        component_theme_mode(theme_mode, system_appearance),
+        None,
+        cx,
+    );
+    let component_theme = ComponentTheme::global_mut(cx);
+
+    component_theme.colors.background = theme.background;
+    component_theme.colors.foreground = theme.text;
+    component_theme.colors.border = theme.border;
+    component_theme.colors.input = theme.border;
+    component_theme.colors.ring = theme.accent;
+    component_theme.colors.caret = theme.accent;
+    component_theme.colors.selection = theme.accent.opacity(0.18);
+
+    component_theme.colors.primary = theme.accent;
+    component_theme.colors.primary_hover = hover_tint(theme.accent, theme);
+    component_theme.colors.primary_active = active_tint(theme.accent, theme);
+    component_theme.colors.primary_foreground = rgb(0xffffff).into();
+
+    component_theme.colors.secondary = theme.panel_hover;
+    component_theme.colors.secondary_hover = hover_tint(theme.panel_hover, theme);
+    component_theme.colors.secondary_active = active_tint(theme.panel_hover, theme);
+    component_theme.colors.secondary_foreground = theme.text;
+
+    component_theme.colors.danger = theme.danger;
+    component_theme.colors.danger_hover = hover_tint(theme.danger, theme);
+    component_theme.colors.danger_active = active_tint(theme.danger, theme);
+    component_theme.colors.danger_foreground = rgb(0xffffff).into();
+
+    component_theme.colors.muted = theme.panel_hover;
+    component_theme.colors.muted_foreground = theme.muted_text;
+    component_theme.colors.popover = theme.panel;
+    component_theme.colors.popover_foreground = theme.text;
+    component_theme.colors.accent = theme.panel_hover;
+    component_theme.colors.accent_foreground = theme.text;
+    component_theme.colors.link = theme.accent;
+    component_theme.colors.link_hover = hover_tint(theme.accent, theme);
+    component_theme.colors.link_active = active_tint(theme.accent, theme);
+
+    component_theme.colors.tab = theme.panel;
+    component_theme.colors.tab_active = theme.panel_hover;
+    component_theme.colors.tab_foreground = theme.muted_text;
+    component_theme.colors.tab_active_foreground = theme.text;
+    component_theme.colors.tab_bar = theme.panel;
+    component_theme.colors.tab_bar_segmented = theme.background;
+
+    component_theme.colors.switch = theme.panel_hover;
+    component_theme.colors.switch_thumb = theme.text;
+}
+
 pub fn run() {
     let runtime = Arc::new(Runtime::new().expect("failed to create Tokio runtime"));
     let service = runtime.block_on(open_service(false));
@@ -161,6 +292,7 @@ pub fn run() {
             {
                 tracing::warn!(%error, "failed to load Lucide icon font");
             }
+            gpui_component::init(cx);
             bind_text_input_keys(cx);
             bind_root_keys(cx);
             let bounds = Bounds::centered(
@@ -170,36 +302,33 @@ pub fn run() {
             );
             let mut runtime = Some(runtime);
             let mut service = Some(service);
-            let window = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        window_min_size: Some(size(px(420.0), px(480.0))),
-                        app_id: Some("app.baryon.Baryon".to_string()),
-                        ..Default::default()
-                    },
-                    move |window, cx| {
-                        let system_appearance = window.appearance();
-                        cx.new(|cx| {
-                            RootView::new(
-                                runtime.take().expect("runtime consumed once"),
-                                service.take().expect("service consumed once"),
-                                system_appearance,
-                                cx,
-                            )
-                        })
-                    },
-                )
-                .expect("failed to open GPUI window");
-            window
-                .update(cx, |view, window, cx| {
-                    window.set_window_title("Baryon");
-                    view.observe_window_appearance(window, cx);
-                    view.observe_window_activation(window, cx);
-                    view.start_ticker(cx);
-                    view.start_initial_proton_sync(cx);
-                })
-                .expect("failed to start TOTP ticker");
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(420.0), px(480.0))),
+                    app_id: Some("app.baryon.Baryon".to_string()),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let system_appearance = window.appearance();
+                    let view = cx.new(|cx| {
+                        let mut view = RootView::new(
+                            runtime.take().expect("runtime consumed once"),
+                            service.take().expect("service consumed once"),
+                            system_appearance,
+                            cx,
+                        );
+                        window.set_window_title("Baryon");
+                        view.observe_window_appearance(window, cx);
+                        view.observe_window_activation(window, cx);
+                        view.start_ticker(cx);
+                        view.start_initial_proton_sync(cx);
+                        view
+                    });
+                    cx.new(|cx| ComponentRoot::new(view, window, cx))
+                },
+            )
+            .expect("failed to open GPUI window");
             cx.activate(true);
         });
 }
@@ -395,481 +524,6 @@ async fn verify_fingerprint_for_unlock() -> Result<(), String> {
 #[cfg(not(target_os = "linux"))]
 async fn verify_fingerprint_for_unlock() -> Result<(), String> {
     Err("fingerprint unlock is unavailable".to_string())
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ImportSource {
-    TwoFas,
-    Aegis,
-    Authy,
-    Bitwarden,
-    Ente,
-    Google,
-    LastPass,
-    Microsoft,
-    ProtonAuthenticator,
-    ProtonPass,
-}
-
-const IMPORT_SOURCE_ORDER: [ImportSource; 10] = [
-    ImportSource::TwoFas,
-    ImportSource::Aegis,
-    ImportSource::Authy,
-    ImportSource::Bitwarden,
-    ImportSource::Ente,
-    ImportSource::Google,
-    ImportSource::LastPass,
-    ImportSource::Microsoft,
-    ImportSource::ProtonAuthenticator,
-    ImportSource::ProtonPass,
-];
-
-#[cfg(test)]
-const GOOGLE_IMPORT_LINES: &[&str] = &[
-    "Go to Settings > Transfer accounts > Export accounts.",
-    "This creates one or more QR codes that can be imported here.",
-];
-#[cfg(test)]
-const TWOFAS_IMPORT_LINES: &[&str] = &[
-    "Go to Settings > 2FAS Backup > Export.",
-    "This creates a 2FAS file that can be imported here.",
-];
-#[cfg(test)]
-const AEGIS_IMPORT_LINES: &[&str] = &[
-    "Go to Settings > Import & Export > Export.",
-    "This creates a JSON or TXT file that can be imported here.",
-];
-#[cfg(test)]
-const BITWARDEN_IMPORT_LINES: &[&str] = &[
-    "Go to Settings > Export.",
-    "This creates a JSON or CSV file that can be imported here.",
-];
-#[cfg(test)]
-const ENTE_IMPORT_LINES: &[&str] = &[
-    "Go to Settings > Data > Export codes.",
-    "Choose Plain text. This creates a TXT file that can be imported here.",
-];
-#[cfg(test)]
-const LASTPASS_IMPORT_LINES: &[&str] = &[
-    "Go to Settings > Transfer accounts > Export accounts to file.",
-    "This creates a JSON file that can be imported here.",
-];
-#[cfg(test)]
-const PROTON_AUTHENTICATOR_IMPORT_LINES: &[&str] = &[
-    "Go to Settings > Export.",
-    "This creates a JSON file that can be imported here.",
-];
-#[cfg(test)]
-const PROTON_PASS_IMPORT_LINES: &[&str] = &[
-    "Go to Settings > Export.",
-    "Choose ZIP. This creates a ZIP file that can be imported here.",
-];
-#[cfg(test)]
-const AUTHY_IMPORT_LINES: &[&str] = &[
-    "Authy does not currently provide a supported bulk export.",
-    "Import your codes manually for now.",
-];
-#[cfg(test)]
-const MICROSOFT_IMPORT_LINES: &[&str] = &[
-    "Microsoft Authenticator does not currently provide a supported bulk export.",
-    "Import your codes manually for now.",
-];
-const IMPORT_EXT_2FAS: &[&str] = &["2fas"];
-const IMPORT_EXT_AEGIS: &[&str] = &["json", "txt"];
-const IMPORT_EXT_BITWARDEN: &[&str] = &["json", "csv"];
-const IMPORT_EXT_ENTE: &[&str] = &["txt"];
-const IMPORT_EXT_GOOGLE: &[&str] = &["png", "jpg", "jpeg"];
-const IMPORT_EXT_LASTPASS: &[&str] = &["json"];
-const IMPORT_EXT_PROTON_AUTHENTICATOR: &[&str] = &["json"];
-const IMPORT_EXT_PROTON_PASS: &[&str] = &["zip"];
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ImportModalStep {
-    SourcePicker,
-    Instructions,
-    Password,
-}
-
-fn import_source_label(source: ImportSource) -> &'static str {
-    match source {
-        ImportSource::TwoFas => "2FAS",
-        ImportSource::Aegis => "Aegis",
-        ImportSource::Authy => "Authy",
-        ImportSource::Bitwarden => "Bitwarden",
-        ImportSource::Ente => "Ente",
-        ImportSource::Google => "Google",
-        ImportSource::LastPass => "LastPass",
-        ImportSource::Microsoft => "Microsoft",
-        ImportSource::ProtonAuthenticator => "Proton Authenticator",
-        ImportSource::ProtonPass => "Proton Pass",
-    }
-}
-
-fn import_source_supported(source: ImportSource) -> bool {
-    !matches!(source, ImportSource::Authy | ImportSource::Microsoft)
-}
-
-fn import_source_allows_multiple_files(source: ImportSource) -> bool {
-    matches!(source, ImportSource::Google)
-}
-
-fn import_source_can_retry_with_password(source: ImportSource) -> bool {
-    matches!(
-        source,
-        ImportSource::TwoFas
-            | ImportSource::Aegis
-            | ImportSource::Ente
-            | ImportSource::ProtonAuthenticator
-    )
-}
-
-#[cfg(test)]
-fn import_source_instruction(source: ImportSource) -> &'static [&'static str] {
-    match source {
-        ImportSource::TwoFas => TWOFAS_IMPORT_LINES,
-        ImportSource::Aegis => AEGIS_IMPORT_LINES,
-        ImportSource::Authy => AUTHY_IMPORT_LINES,
-        ImportSource::Bitwarden => BITWARDEN_IMPORT_LINES,
-        ImportSource::Ente => ENTE_IMPORT_LINES,
-        ImportSource::Google => GOOGLE_IMPORT_LINES,
-        ImportSource::LastPass => LASTPASS_IMPORT_LINES,
-        ImportSource::Microsoft => MICROSOFT_IMPORT_LINES,
-        ImportSource::ProtonAuthenticator => PROTON_AUTHENTICATOR_IMPORT_LINES,
-        ImportSource::ProtonPass => PROTON_PASS_IMPORT_LINES,
-    }
-}
-
-#[cfg(test)]
-fn import_source_file_hint(source: ImportSource) -> &'static str {
-    match source {
-        ImportSource::TwoFas => "Expected file: .2fas.",
-        ImportSource::Aegis => "Expected file: .json or .txt.",
-        ImportSource::Authy => "No supported export format.",
-        ImportSource::Bitwarden => "Expected file: .json or .csv.",
-        ImportSource::Ente => "Expected file: .txt.",
-        ImportSource::Google => "Use the camera or select PNG/JPEG QR images.",
-        ImportSource::LastPass => "Expected file: .json.",
-        ImportSource::Microsoft => "No supported export format.",
-        ImportSource::ProtonAuthenticator => "Expected file: .json.",
-        ImportSource::ProtonPass => "Expected file: .zip.",
-    }
-}
-
-fn import_source_instruction_texts(source: ImportSource, i18n: &I18n) -> Vec<String> {
-    match source {
-        ImportSource::Google => vec![
-            i18n.text("import-google-instruction-1"),
-            i18n.text("import-google-instruction-2"),
-        ],
-        ImportSource::TwoFas => vec![
-            i18n.text("import-twofas-instruction-1"),
-            i18n.text("import-twofas-instruction-2"),
-        ],
-        ImportSource::Aegis => vec![
-            i18n.text("import-aegis-instruction-1"),
-            i18n.text("import-aegis-instruction-2"),
-        ],
-        ImportSource::Bitwarden => vec![
-            i18n.text("import-bitwarden-instruction-1"),
-            i18n.text("import-bitwarden-instruction-2"),
-        ],
-        ImportSource::Ente => vec![
-            i18n.text("import-ente-instruction-1"),
-            i18n.text("import-ente-instruction-2"),
-        ],
-        ImportSource::LastPass => vec![
-            i18n.text("import-lastpass-instruction-1"),
-            i18n.text("import-lastpass-instruction-2"),
-        ],
-        ImportSource::ProtonAuthenticator => vec![
-            i18n.text("import-proton-authenticator-instruction-1"),
-            i18n.text("import-proton-authenticator-instruction-2"),
-        ],
-        ImportSource::ProtonPass => vec![
-            i18n.text("import-proton-pass-instruction-1"),
-            i18n.text("import-proton-pass-instruction-2"),
-        ],
-        ImportSource::Authy => vec![
-            i18n.text("import-authy-instruction-1"),
-            i18n.text("import-authy-instruction-2"),
-        ],
-        ImportSource::Microsoft => vec![
-            i18n.text("import-microsoft-instruction-1"),
-            i18n.text("import-microsoft-instruction-2"),
-        ],
-    }
-}
-
-fn import_source_file_hint_text(source: ImportSource, i18n: &I18n) -> String {
-    match source {
-        ImportSource::TwoFas => i18n.text("import-hint-twofas"),
-        ImportSource::Aegis => i18n.text("import-hint-aegis"),
-        ImportSource::Authy => i18n.text("import-hint-unsupported"),
-        ImportSource::Bitwarden => i18n.text("import-hint-bitwarden"),
-        ImportSource::Ente => i18n.text("import-hint-ente"),
-        ImportSource::Google => i18n.text("import-hint-google"),
-        ImportSource::LastPass => i18n.text("import-hint-lastpass"),
-        ImportSource::Microsoft => i18n.text("import-hint-unsupported"),
-        ImportSource::ProtonAuthenticator => i18n.text("import-hint-proton-authenticator"),
-        ImportSource::ProtonPass => i18n.text("import-hint-proton-pass"),
-    }
-}
-
-fn import_source_allowed_extensions(source: ImportSource) -> &'static [&'static str] {
-    match source {
-        ImportSource::TwoFas => IMPORT_EXT_2FAS,
-        ImportSource::Aegis => IMPORT_EXT_AEGIS,
-        ImportSource::Authy | ImportSource::Microsoft => &[],
-        ImportSource::Bitwarden => IMPORT_EXT_BITWARDEN,
-        ImportSource::Ente => IMPORT_EXT_ENTE,
-        ImportSource::Google => IMPORT_EXT_GOOGLE,
-        ImportSource::LastPass => IMPORT_EXT_LASTPASS,
-        ImportSource::ProtonAuthenticator => IMPORT_EXT_PROTON_AUTHENTICATOR,
-        ImportSource::ProtonPass => IMPORT_EXT_PROTON_PASS,
-    }
-}
-
-fn import_source_extension_label(source: ImportSource) -> String {
-    import_source_allowed_extensions(source)
-        .iter()
-        .map(|extension| format!(".{extension}"))
-        .collect::<Vec<_>>()
-        .join(" / ")
-}
-
-fn import_source_has_valid_extension(source: ImportSource, path: &Path) -> bool {
-    let allowed = import_source_allowed_extensions(source);
-    !allowed.is_empty()
-        && file_extension(path)
-            .as_deref()
-            .is_some_and(|extension| allowed.contains(&extension))
-}
-
-fn import_source_extension_error(source: ImportSource, path: &Path, i18n: &I18n) -> Option<String> {
-    if import_source_has_valid_extension(source, path) {
-        return None;
-    }
-
-    let expected = import_source_extension_label(source);
-    if expected.is_empty() {
-        return Some(i18n.text_with_two_str(
-            "import-extension-unsupported",
-            "file",
-            &display_file_name(path),
-            "source",
-            import_source_label(source),
-        ));
-    }
-
-    Some(i18n.text_with_three_str(
-        "import-extension-expected",
-        "file",
-        &display_file_name(path),
-        "source",
-        import_source_label(source),
-        "extensions",
-        &expected,
-    ))
-}
-
-fn import_source_provider_for_path(
-    source: ImportSource,
-    path: &Path,
-    has_password: bool,
-) -> Option<ImportProvider> {
-    let extension = file_extension(path);
-    let provider = match source {
-        ImportSource::TwoFas => ImportProvider::TwoFas,
-        ImportSource::Aegis if extension.as_deref() == Some("txt") => ImportProvider::AegisTxt,
-        ImportSource::Aegis => ImportProvider::AegisJson,
-        ImportSource::Bitwarden if extension.as_deref() == Some("csv") => {
-            ImportProvider::BitwardenCsv
-        }
-        ImportSource::Bitwarden => ImportProvider::BitwardenJson,
-        ImportSource::Ente if has_password => ImportProvider::EnteEncrypted,
-        ImportSource::Ente => ImportProvider::EnteTxt,
-        ImportSource::Google => ImportProvider::GoogleAuthenticatorQrImage,
-        ImportSource::LastPass => ImportProvider::LastPassJson,
-        ImportSource::ProtonAuthenticator if has_password => {
-            ImportProvider::ProtonAuthenticatorEncryptedJson
-        }
-        ImportSource::ProtonAuthenticator => ImportProvider::ProtonAuthenticatorJson,
-        ImportSource::ProtonPass => ImportProvider::ProtonPassZip,
-        ImportSource::Authy | ImportSource::Microsoft => return None,
-    };
-    Some(provider)
-}
-
-fn file_extension(path: &Path) -> Option<String> {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .map(|extension| extension.to_ascii_lowercase())
-}
-
-fn import_error_needs_password(error: &str) -> bool {
-    error.contains("password is required") || error.contains("MissingPassword")
-}
-
-fn import_error_bad_password(error: &str) -> bool {
-    error.contains("BadPassword") || error.contains("WrongPassword")
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct ImportRunReport {
-    files: usize,
-    imported: usize,
-    skipped: usize,
-    failed_files: Vec<String>,
-    skipped_examples: Vec<String>,
-}
-
-fn apply_import_summary_to_report(report: &mut ImportRunReport, summary: ImportSummary) {
-    report.imported += summary.imported.len();
-    report.skipped += summary.skipped.len();
-    report.skipped_examples.extend(
-        summary
-            .skipped
-            .into_iter()
-            .take(3)
-            .map(|failure| format!("{}: {}", failure.context, failure.message)),
-    );
-}
-
-fn import_run_detail(report: &ImportRunReport, i18n: &I18n) -> String {
-    let mut detail = i18n.text_with_three_str(
-        "import-run-detail",
-        "imported",
-        &report.imported.to_string(),
-        "files",
-        &report.files.to_string(),
-        "skipped",
-        &report.skipped.to_string(),
-    );
-    if !report.failed_files.is_empty() {
-        detail.push(' ');
-        detail.push_str(&i18n.text_with_str(
-            "import-run-failed-files",
-            "count",
-            &report.failed_files.len().to_string(),
-        ));
-        detail.push(' ');
-        detail.push_str(
-            &i18n.text_with_str(
-                "import-run-details",
-                "details",
-                &report
-                    .failed_files
-                    .iter()
-                    .take(3)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("; "),
-            ),
-        );
-    }
-    if !report.skipped_examples.is_empty() {
-        detail.push(' ');
-        detail.push_str(&i18n.text_with_str(
-            "import-run-examples",
-            "examples",
-            &report.skipped_examples.join("; "),
-        ));
-    }
-    detail
-}
-
-fn import_result_notification(report: &ImportRunReport, i18n: &I18n) -> String {
-    if report.imported == 0 {
-        return import_empty_notification(report, i18n);
-    }
-
-    let mut message = import_success_label(report.imported, i18n);
-    if report.skipped > 0 {
-        message.push_str("; ");
-        message.push_str(&i18n.text_with_str(
-            "import-notification-skipped",
-            "items",
-            &import_item_count(report.skipped, i18n),
-        ));
-    }
-    if !report.failed_files.is_empty() {
-        message.push_str("; ");
-        message.push_str(&i18n.text_with_str(
-            "import-notification-failed",
-            "files",
-            &import_file_count(report.failed_files.len(), i18n),
-        ));
-    }
-    message
-}
-
-fn import_success_label(count: usize, i18n: &I18n) -> String {
-    i18n.text_with_str(
-        "import-notification-success",
-        "codes",
-        &import_code_count(count, i18n),
-    )
-}
-
-fn import_empty_notification(report: &ImportRunReport, i18n: &I18n) -> String {
-    if !report.failed_files.is_empty() {
-        if report.failed_files.len() == 1 {
-            i18n.text("import-empty-selected-file-failed")
-        } else {
-            i18n.text_with_str(
-                "import-empty-files-failed",
-                "files",
-                &import_file_count(report.failed_files.len(), i18n),
-            )
-        }
-    } else if report.skipped > 0 {
-        i18n.text_with_str(
-            "import-empty-nothing-skipped",
-            "items",
-            &import_item_count(report.skipped, i18n),
-        )
-    } else {
-        i18n.text("import-empty-nothing")
-    }
-}
-
-fn import_code_count(count: usize, i18n: &I18n) -> String {
-    i18n.text_with_number("import-code-count", "count", count as i64)
-}
-
-fn import_item_count(count: usize, i18n: &I18n) -> String {
-    i18n.text_with_number("import-item-count", "count", count as i64)
-}
-
-fn import_file_count(count: usize, i18n: &I18n) -> String {
-    i18n.text_with_number("import-file-count", "count", count as i64)
-}
-
-fn import_failure_message(
-    source: ImportSource,
-    file_name: &str,
-    error: &str,
-    i18n: &I18n,
-) -> String {
-    if import_error_needs_password(error) && import_source_can_retry_with_password(source) {
-        i18n.text_with_str(
-            "import-failure-needs-password",
-            "source",
-            import_source_label(source),
-        )
-    } else if import_error_needs_password(error) {
-        i18n.text_with_two_str(
-            "import-failure-protected-not-supported",
-            "file",
-            file_name,
-            "source",
-            import_source_label(source),
-        )
-    } else if import_error_bad_password(error) {
-        i18n.text("import-failure-wrong-password")
-    } else {
-        i18n.text_with_two_str("import-failure-generic", "file", file_name, "error", error)
-    }
 }
 
 fn issuer_initials(issuer: &str) -> String {
@@ -1108,6 +762,8 @@ struct NotificationLifetime {
     ticks_remaining: u8,
 }
 
+struct BaryonNotification;
+
 impl NotificationLifetime {
     fn advance(&mut self, notification: &mut Option<String>) {
         let Some(message) = notification.as_ref() else {
@@ -1254,6 +910,12 @@ enum PasswordPromptFocusTarget {
     ExportPassword,
     BackupPassword,
     LockPassword,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ComponentDialogRequest {
+    Delete(String),
+    ResetLocalData,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1598,30 +1260,6 @@ struct ProtonSyncDisableReport {
     remote_sign_out_completed: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum DigitStyle {
-    #[default]
-    Plain,
-    Boxed,
-}
-
-impl DigitStyle {
-    fn as_setting(self) -> &'static str {
-        match self {
-            Self::Plain => "plain",
-            Self::Boxed => "boxed",
-        }
-    }
-
-    fn from_setting(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "plain" => Some(Self::Plain),
-            "boxed" => Some(Self::Boxed),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct UiSettings {
     theme_mode: ThemeMode,
@@ -1710,10 +1348,17 @@ struct RootView {
     loaded_items: Vec<AuthenticatorItem>,
     state: AuthenticatorAppState,
     notification_lifetime: NotificationLifetime,
+    last_pushed_notification: Option<String>,
     theme: Theme,
     theme_mode: ThemeMode,
     language: LanguagePreference,
     i18n: I18n,
+    language_select: Option<Entity<SelectState<Vec<LanguageSelectItem>>>>,
+    _language_select_subscription: Option<Subscription>,
+    theme_mode_select: Option<Entity<SelectState<Vec<ThemeModeSelectItem>>>>,
+    _theme_mode_select_subscription: Option<Subscription>,
+    digit_style_select: Option<Entity<SelectState<Vec<DigitStyleSelectItem>>>>,
+    _digit_style_select_subscription: Option<Subscription>,
     available_font_names: Vec<String>,
     system_appearance: WindowAppearance,
     search_input: Entity<TextInput>,
@@ -1754,6 +1399,7 @@ struct RootView {
     add_form: Option<AddForm>,
     pending_delete: Option<String>,
     pending_reset: bool,
+    active_component_dialog: Option<ComponentDialogRequest>,
     ready_tab: ReadyTab,
     selected_item_id: Option<String>,
     sync_modal_open: bool,
@@ -1762,7 +1408,6 @@ struct RootView {
     backup_modal_open: bool,
     lock_modal_open: bool,
     item_menu_open: Option<String>,
-    language_menu_open: bool,
     window_active: bool,
     hide_codes: bool,
     privacy_hide_inactive: bool,
@@ -1828,6 +1473,7 @@ impl RootView {
         let storage_key_source = load_storage_key_source(&runtime, &service);
         let biometric_unlock_enabled = load_biometric_unlock_enabled(&runtime, &service);
         let initial_theme = Theme::for_mode(ui_settings.theme_mode, system_appearance);
+        apply_component_theme(initial_theme, ui_settings.theme_mode, system_appearance, cx);
         let initial_input_theme = text_input_theme(initial_theme);
         for input in [
             search_input.clone(),
@@ -1883,10 +1529,17 @@ impl RootView {
             loaded_items: Vec::new(),
             state: AuthenticatorAppState::new(AppStatus::Launching),
             notification_lifetime: NotificationLifetime::default(),
+            last_pushed_notification: None,
             theme: initial_theme,
             theme_mode: ui_settings.theme_mode,
             language: ui_settings.language,
             i18n,
+            language_select: None,
+            _language_select_subscription: None,
+            theme_mode_select: None,
+            _theme_mode_select_subscription: None,
+            digit_style_select: None,
+            _digit_style_select_subscription: None,
             available_font_names,
             system_appearance,
             search_input,
@@ -1927,6 +1580,7 @@ impl RootView {
             add_form: None,
             pending_delete: None,
             pending_reset: false,
+            active_component_dialog: None,
             ready_tab: ReadyTab::Tokens,
             selected_item_id: None,
             sync_modal_open: false,
@@ -1935,7 +1589,6 @@ impl RootView {
             backup_modal_open: false,
             lock_modal_open: false,
             item_menu_open: None,
-            language_menu_open: false,
             window_active: true,
             hide_codes: ui_settings.hide_codes,
             privacy_hide_inactive: ui_settings.privacy_hide_inactive,
@@ -1955,6 +1608,7 @@ impl RootView {
             Some(cx.observe_window_appearance(window, |this, window, cx| {
                 this.system_appearance = window.appearance();
                 this.theme = Theme::for_mode(this.theme_mode, this.system_appearance);
+                apply_component_theme(this.theme, this.theme_mode, this.system_appearance, cx);
                 this.apply_text_input_theme(cx);
                 cx.notify();
             }));
@@ -2039,7 +1693,6 @@ impl RootView {
     }
 
     fn set_language_preference(&mut self, language: LanguagePreference, cx: &mut Context<Self>) {
-        self.language_menu_open = false;
         if self.language == language {
             cx.notify();
             return;
@@ -2051,6 +1704,114 @@ impl RootView {
         self.state.notification = Some(self.i18n.text("language-change-applied"));
         self.notification_lifetime = NotificationLifetime::default();
         cx.notify();
+    }
+
+    fn language_select_state(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SelectState<Vec<LanguageSelectItem>>> {
+        if self.language_select.is_none() {
+            let items = language_select_items(&self.i18n);
+            let selected_index = language_select_index(self.language);
+            let state =
+                cx.new(|cx| SelectState::new(items, selected_index, window, cx).searchable(false));
+            self._language_select_subscription = Some(cx.subscribe(
+                &state,
+                |this, _state, event: &SelectEvent<Vec<LanguageSelectItem>>, cx| {
+                    let SelectEvent::Confirm(Some(language)) = event else {
+                        return;
+                    };
+                    this.set_language_preference(*language, cx);
+                },
+            ));
+            self.language_select = Some(state);
+        }
+
+        let state = self
+            .language_select
+            .as_ref()
+            .expect("language select is initialized")
+            .clone();
+        let items = language_select_items(&self.i18n);
+        let selected_index = language_select_index(self.language);
+        state.update(cx, |state, cx| {
+            state.set_items(items, window, cx);
+            state.set_selected_index(selected_index, window, cx);
+        });
+        state
+    }
+
+    fn theme_mode_select_state(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SelectState<Vec<ThemeModeSelectItem>>> {
+        if self.theme_mode_select.is_none() {
+            let items = theme_mode_select_items(&self.i18n);
+            let selected_index = theme_mode_select_index(self.theme_mode);
+            let state =
+                cx.new(|cx| SelectState::new(items, selected_index, window, cx).searchable(false));
+            self._theme_mode_select_subscription = Some(cx.subscribe(
+                &state,
+                |this, _state, event: &SelectEvent<Vec<ThemeModeSelectItem>>, cx| {
+                    let SelectEvent::Confirm(Some(mode)) = event else {
+                        return;
+                    };
+                    this.set_theme_mode_value(*mode, cx);
+                },
+            ));
+            self.theme_mode_select = Some(state);
+        }
+
+        let state = self
+            .theme_mode_select
+            .as_ref()
+            .expect("theme mode select is initialized")
+            .clone();
+        let items = theme_mode_select_items(&self.i18n);
+        let selected_index = theme_mode_select_index(self.theme_mode);
+        state.update(cx, |state, cx| {
+            state.set_items(items, window, cx);
+            state.set_selected_index(selected_index, window, cx);
+        });
+        state
+    }
+
+    fn digit_style_select_state(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SelectState<Vec<DigitStyleSelectItem>>> {
+        if self.digit_style_select.is_none() {
+            let items = digit_style_select_items(&self.i18n);
+            let selected_index = digit_style_select_index(self.digit_style);
+            let state =
+                cx.new(|cx| SelectState::new(items, selected_index, window, cx).searchable(false));
+            self._digit_style_select_subscription = Some(cx.subscribe(
+                &state,
+                |this, _state, event: &SelectEvent<Vec<DigitStyleSelectItem>>, cx| {
+                    let SelectEvent::Confirm(Some(style)) = event else {
+                        return;
+                    };
+                    this.set_digit_style_value(*style, cx);
+                },
+            ));
+            self.digit_style_select = Some(state);
+        }
+
+        let state = self
+            .digit_style_select
+            .as_ref()
+            .expect("digit style select is initialized")
+            .clone();
+        let items = digit_style_select_items(&self.i18n);
+        let selected_index = digit_style_select_index(self.digit_style);
+        state.update(cx, |state, cx| {
+            state.set_items(items, window, cx);
+            state.set_selected_index(selected_index, window, cx);
+        });
+        state
     }
 
     fn refresh_security_state(&mut self) {
@@ -2160,6 +1921,177 @@ impl RootView {
     fn advance_notification_lifetime(&mut self) {
         self.notification_lifetime
             .advance(&mut self.state.notification);
+    }
+
+    fn sync_notification_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.last_pushed_notification == self.state.notification {
+            return;
+        }
+
+        window.clear_notifications(cx);
+        if let Some(message) = self.state.notification.clone() {
+            window.push_notification(
+                Notification::info(message)
+                    .id::<BaryonNotification>()
+                    .autohide(false),
+                cx,
+            );
+        }
+        self.last_pushed_notification = self.state.notification.clone();
+    }
+
+    fn sync_component_dialog_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let desired = self
+            .pending_delete
+            .clone()
+            .map(ComponentDialogRequest::Delete)
+            .or_else(|| {
+                self.pending_reset
+                    .then_some(ComponentDialogRequest::ResetLocalData)
+            });
+
+        if self.active_component_dialog == desired {
+            return;
+        }
+
+        if self.active_component_dialog.is_some() && window.has_active_dialog(cx) {
+            window.close_all_dialogs(cx);
+        }
+
+        self.active_component_dialog = desired.clone();
+
+        let Some(dialog) = desired else {
+            return;
+        };
+
+        let root = cx.entity();
+        match dialog {
+            ComponentDialogRequest::Delete(id) => {
+                let display_name = self
+                    .state
+                    .items
+                    .iter()
+                    .find(|item| item.id == id)
+                    .map(|item| item_display_name(&item.issuer, &item.name))
+                    .unwrap_or_else(|| "code".to_string());
+                let title = SharedString::from(self.i18n.text_with_str(
+                    "delete-title",
+                    "name",
+                    &display_name,
+                ));
+                let warning = SharedString::from(self.i18n.text("delete-warning"));
+                let cancel_label = SharedString::from(self.i18n.text("action-cancel"));
+                let confirm_label = SharedString::from(self.i18n.text("action-confirm"));
+
+                window.open_dialog(cx, move |dialog, _, _| {
+                    let cancel_root = root.clone();
+                    let ok_root = root.clone();
+                    let close_root = root.clone();
+                    let confirm_id = id.clone();
+
+                    dialog
+                        .w(px(460.0))
+                        .title(title.clone())
+                        .confirm()
+                        .button_props(
+                            DialogButtonProps::default()
+                                .cancel_text(cancel_label.clone())
+                                .ok_text(confirm_label.clone())
+                                .ok_variant(ButtonVariant::Danger),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .line_height(px(20.0))
+                                .whitespace_normal()
+                                .child(warning.clone()),
+                        )
+                        .on_cancel(move |_, _, cx| {
+                            cancel_root.update(cx, |this, cx| {
+                                this.pending_delete = None;
+                                this.active_component_dialog = None;
+                                cx.notify();
+                            });
+                            true
+                        })
+                        .on_ok(move |_, _, cx| {
+                            let confirm_id = confirm_id.clone();
+                            ok_root.update(cx, |this, cx| {
+                                this.active_component_dialog = None;
+                                this.confirm_delete(confirm_id, cx);
+                            });
+                            true
+                        })
+                        .on_close(move |_, _, cx| {
+                            close_root.update(cx, |this, cx| {
+                                this.pending_delete = None;
+                                this.active_component_dialog = None;
+                                cx.notify();
+                            });
+                        })
+                });
+            }
+            ComponentDialogRequest::ResetLocalData => {
+                let title = SharedString::from(self.i18n.text("reset-title"));
+                let warning = SharedString::from(self.i18n.text("reset-warning"));
+                let danger_warning = SharedString::from(self.i18n.text("reset-danger-warning"));
+                let cancel_label = SharedString::from(self.i18n.text("action-cancel"));
+                let confirm_label = SharedString::from(self.i18n.text("action-confirm-reset"));
+                let danger_color = self.theme.danger;
+
+                window.open_dialog(cx, move |dialog, _, _| {
+                    let cancel_root = root.clone();
+                    let ok_root = root.clone();
+                    let close_root = root.clone();
+
+                    dialog
+                        .w(px(520.0))
+                        .title(title.clone())
+                        .confirm()
+                        .button_props(
+                            DialogButtonProps::default()
+                                .cancel_text(cancel_label.clone())
+                                .ok_text(confirm_label.clone())
+                                .ok_variant(ButtonVariant::Danger),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .text_size(px(14.0))
+                                .line_height(px(20.0))
+                                .whitespace_normal()
+                                .child(warning.clone())
+                                .child(
+                                    div().text_color(danger_color).child(danger_warning.clone()),
+                                ),
+                        )
+                        .on_cancel(move |_, _, cx| {
+                            cancel_root.update(cx, |this, cx| {
+                                this.pending_reset = false;
+                                this.active_component_dialog = None;
+                                cx.notify();
+                            });
+                            true
+                        })
+                        .on_ok(move |_, _, cx| {
+                            ok_root.update(cx, |this, cx| {
+                                this.active_component_dialog = None;
+                                this.confirm_local_reset_value(cx);
+                            });
+                            true
+                        })
+                        .on_close(move |_, _, cx| {
+                            close_root.update(cx, |this, cx| {
+                                this.pending_reset = false;
+                                this.active_component_dialog = None;
+                                cx.notify();
+                            });
+                        })
+                });
+            }
+        }
     }
 
     fn persist_ui_setting(&mut self, key: &'static str, value: &str) {
@@ -2300,7 +2232,6 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.item_menu_open = None;
-        self.language_menu_open = false;
         self.ready_tab = ReadyTab::Tokens;
         cx.notify();
     }
@@ -2312,7 +2243,6 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.item_menu_open = None;
-        self.language_menu_open = false;
         self.ready_tab = ReadyTab::Settings;
         cx.notify();
     }
@@ -2335,18 +2265,6 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.sync_modal_open = false;
-        cx.notify();
-    }
-
-    fn dismiss_notification(
-        &mut self,
-        _event: &gpui::ClickEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        cx.stop_propagation();
-        self.state.notification = None;
-        self.notification_lifetime = NotificationLifetime::default();
         cx.notify();
     }
 
@@ -3083,11 +3001,6 @@ impl RootView {
             cx.notify();
             return;
         }
-        if self.language_menu_open {
-            self.language_menu_open = false;
-            cx.notify();
-            return;
-        }
         if self.ready_tab == ReadyTab::Settings {
             self.ready_tab = ReadyTab::Tokens;
             cx.notify();
@@ -3103,22 +3016,10 @@ impl RootView {
     }
 
     fn toggle_item_menu(&mut self, id: String, cx: &mut Context<Self>) {
-        self.language_menu_open = false;
         self.item_menu_open = match self.item_menu_open.as_deref() {
             Some(open_id) if open_id == id => None,
             _ => Some(id),
         };
-        cx.notify();
-    }
-
-    fn toggle_language_menu(
-        &mut self,
-        _event: &gpui::ClickEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.item_menu_open = None;
-        self.language_menu_open = !self.language_menu_open;
         cx.notify();
     }
 
@@ -3161,60 +3062,17 @@ impl RootView {
         cx.notify();
     }
 
-    fn set_theme_mode(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_theme_mode_value(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
         self.theme_mode = mode;
-        self.system_appearance = window.appearance();
         self.theme = Theme::for_mode(self.theme_mode, self.system_appearance);
+        apply_component_theme(self.theme, self.theme_mode, self.system_appearance, cx);
         self.apply_text_input_theme(cx);
         self.persist_ui_setting(SETTING_THEME, mode.as_setting());
         cx.notify();
     }
 
-    fn set_theme_automatic(
-        &mut self,
-        _event: &gpui::ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_theme_mode(ThemeMode::Automatic, window, cx);
-    }
-
-    fn set_theme_dark(
-        &mut self,
-        _event: &gpui::ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_theme_mode(ThemeMode::Dark, window, cx);
-    }
-
-    fn set_theme_light(
-        &mut self,
-        _event: &gpui::ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_theme_mode(ThemeMode::Light, window, cx);
-    }
-
-    fn set_digit_style_plain(
-        &mut self,
-        _event: &gpui::ClickEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.digit_style = DigitStyle::Plain;
-        self.persist_ui_setting(SETTING_DIGIT_STYLE, self.digit_style.as_setting());
-        cx.notify();
-    }
-
-    fn set_digit_style_boxed(
-        &mut self,
-        _event: &gpui::ClickEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.digit_style = DigitStyle::Boxed;
+    fn set_digit_style_value(&mut self, style: DigitStyle, cx: &mut Context<Self>) {
+        self.digit_style = style;
         self.persist_ui_setting(SETTING_DIGIT_STYLE, self.digit_style.as_setting());
         cx.notify();
     }
@@ -3447,9 +3305,7 @@ impl RootView {
         let view = cx.entity();
         window
             .spawn(cx, async move |cx| {
-                let result = result_receiver
-                    .await
-                    .unwrap_or_else(|_| Err(camera_channel_closed));
+                let result = result_receiver.await.unwrap_or(Err(camera_channel_closed));
                 let _ = cx.update(|_, cx| {
                     view.update(cx, |view, cx| {
                         view.finish_add_qr_camera_scan(scan_id, result, cx);
@@ -3607,10 +3463,7 @@ impl RootView {
     }
 
     fn apply_add_qr_image(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let extension_ok = file_extension(&path)
-            .as_deref()
-            .is_some_and(|extension| IMPORT_EXT_GOOGLE.contains(&extension));
-        if !extension_ok {
+        if !import_source_has_valid_extension(ImportSource::Google, &path) {
             if let Some(form) = self.add_form.as_mut() {
                 form.error = Some(self.i18n.text_with_str(
                     "notification-qr-image-wrong-extension",
@@ -3757,16 +3610,6 @@ impl RootView {
         cx.notify();
     }
 
-    fn cancel_delete(
-        &mut self,
-        _event: &gpui::ClickEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.pending_delete = None;
-        cx.notify();
-    }
-
     fn confirm_delete(&mut self, id: String, cx: &mut Context<Self>) {
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
@@ -3801,22 +3644,7 @@ impl RootView {
         cx.notify();
     }
 
-    fn cancel_local_reset(
-        &mut self,
-        _event: &gpui::ClickEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.pending_reset = false;
-        cx.notify();
-    }
-
-    fn confirm_local_reset(
-        &mut self,
-        _event: &gpui::ClickEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn confirm_local_reset_value(&mut self, cx: &mut Context<Self>) {
         match self.service.as_mut() {
             Ok(service) => match self.runtime.block_on(service.reset_local_data()) {
                 Ok(()) => {
@@ -4083,17 +3911,16 @@ impl RootView {
             .update(cx, |input, cx| input.set_text("", cx));
 
         let sign_out_result = self.proton_session_service.sign_out();
-        if let Some(user_id) = session_user_id.as_deref() {
-            if let Err(err) = self
+        if let Some(user_id) = session_user_id.as_deref()
+            && let Err(err) = self
                 .proton_session_service
                 .store()
                 .delete_account_key_passphrases(user_id)
-            {
-                tracing::warn!(
-                    %err,
-                    "failed to clear Proton account key passphrases after local storage wipe"
-                );
-            }
+        {
+            tracing::warn!(
+                %err,
+                "failed to clear Proton account key passphrases after local storage wipe"
+            );
         }
 
         match sign_out_result {
@@ -4582,9 +4409,7 @@ impl RootView {
                 let view = cx.entity();
                 window
                     .spawn(cx, async move |cx| {
-                        let result = result_receiver
-                            .await
-                            .unwrap_or_else(|_| Err(camera_channel_closed));
+                        let result = result_receiver.await.unwrap_or(Err(camera_channel_closed));
                         let _ = cx.update(|_, cx| {
                             view.update(cx, |view, cx| {
                                 view.finish_google_camera_scan(scan_id, service, result, cx);
@@ -5847,20 +5672,6 @@ impl Render for RootView {
             .add_form
             .as_ref()
             .map(|form| add_form_modal(theme, form, &self.i18n, cx).into_any_element());
-        let delete_modal = self.pending_delete.as_ref().map(|id| {
-            let display_name = self
-                .state
-                .items
-                .iter()
-                .find(|item| item.id == *id)
-                .map(|item| item_display_name(&item.issuer, &item.name))
-                .unwrap_or_else(|| "code".to_string());
-            delete_confirmation_modal(theme, id.clone(), display_name, &self.i18n, cx)
-                .into_any_element()
-        });
-        let reset_modal = self
-            .pending_reset
-            .then(|| reset_confirmation_modal(theme, &self.i18n, cx).into_any_element());
 
         let content: AnyElement = match &self.state.status {
             AppStatus::NeedsFallbackConsent { reason } => centered_screen(
@@ -5898,105 +5709,65 @@ impl Render for RootView {
                 )
                 .into_any_element()
             }
-            _ => main_content(
-                theme,
-                MainContentProps {
-                    state: &self.state,
-                    search_input: self.search_input.clone(),
-                    token_grid_scroll_handle: self.token_grid_scroll_handle.clone(),
-                    proton_status: &self.proton_auth_status,
-                    sync_in_progress: self.proton_sync_in_progress,
-                    sync_enabled: proton_sync_toggle_checked(
-                        &self.proton_auth_status,
-                        self.proton_session.is_some(),
-                    ),
-                    item_menu_open: self.item_menu_open.as_ref(),
-                    selected_item_id: self.selected_item_id.as_deref(),
-                    hide_codes: self.hide_codes,
-                    digit_style: self.digit_style,
-                    animate_codes: self.animate_codes,
-                    active_tab: self.ready_tab,
-                    i18n: &self.i18n,
-                    settings: SettingsPageProps {
-                        proton: ProtonSyncPanelProps {
-                            status: &self.proton_auth_status,
-                            has_session: self.proton_session.is_some(),
-                            sync_in_progress: self.proton_sync_in_progress,
-                            key_unlock_required: self.proton_key_unlock_required,
-                            username: self.proton_username.clone(),
-                            password: self.proton_password.clone(),
-                            second_factor_code: self.proton_second_factor_code.clone(),
-                            key_password: self.proton_key_password.clone(),
-                        },
-                        backup_directory: self.backup_directory.clone(),
-                        last_backup_epoch: self.last_backup_epoch,
-                        storage_key_source: self.storage_key_source,
-                        biometric_unlock_enabled: self.biometric_unlock_enabled,
-                        biometric_unlock_busy: self.biometric_unlock_busy,
-                        theme_mode: self.theme_mode,
+            _ => {
+                let language_select = self.language_select_state(window, cx);
+                let theme_mode_select = self.theme_mode_select_state(window, cx);
+                let digit_style_select = self.digit_style_select_state(window, cx);
+                main_content(
+                    theme,
+                    MainContentProps {
+                        state: &self.state,
+                        search_input: self.search_input.clone(),
+                        token_grid_scroll_handle: self.token_grid_scroll_handle.clone(),
+                        proton_status: &self.proton_auth_status,
+                        sync_in_progress: self.proton_sync_in_progress,
+                        sync_enabled: proton_sync_toggle_checked(
+                            &self.proton_auth_status,
+                            self.proton_session.is_some(),
+                        ),
+                        item_menu_open: self.item_menu_open.as_ref(),
+                        selected_item_id: self.selected_item_id.as_deref(),
                         hide_codes: self.hide_codes,
-                        privacy_hide_inactive: self.privacy_hide_inactive,
                         digit_style: self.digit_style,
                         animate_codes: self.animate_codes,
-                        language: self.language,
-                        language_menu_open: self.language_menu_open,
+                        active_tab: self.ready_tab,
                         i18n: &self.i18n,
-                        scroll_handle: self.settings_scroll_handle.clone(),
+                        settings: SettingsPageProps {
+                            proton: ProtonSyncPanelProps {
+                                status: &self.proton_auth_status,
+                                has_session: self.proton_session.is_some(),
+                                sync_in_progress: self.proton_sync_in_progress,
+                                key_unlock_required: self.proton_key_unlock_required,
+                                username: self.proton_username.clone(),
+                                password: self.proton_password.clone(),
+                                second_factor_code: self.proton_second_factor_code.clone(),
+                                key_password: self.proton_key_password.clone(),
+                            },
+                            backup_directory: self.backup_directory.clone(),
+                            last_backup_epoch: self.last_backup_epoch,
+                            storage_key_source: self.storage_key_source,
+                            biometric_unlock_enabled: self.biometric_unlock_enabled,
+                            biometric_unlock_busy: self.biometric_unlock_busy,
+                            theme_mode: self.theme_mode,
+                            hide_codes: self.hide_codes,
+                            privacy_hide_inactive: self.privacy_hide_inactive,
+                            digit_style: self.digit_style,
+                            animate_codes: self.animate_codes,
+                            language: self.language,
+                            language_select,
+                            theme_mode_select,
+                            digit_style_select,
+                            i18n: &self.i18n,
+                            scroll_handle: self.settings_scroll_handle.clone(),
+                        },
                     },
-                },
-                cx,
-            )
-            .into_any_element(),
+                    cx,
+                )
+                .into_any_element()
+            }
         };
-        let notification_toast = self.state.notification.as_ref().map(|message| {
-            div()
-                .id("notification-toast")
-                .absolute()
-                .right_0()
-                .bottom_0()
-                .mr(px(24.0))
-                .mb(px(24.0))
-                .w(px(360.0))
-                .rounded_md()
-                .bg(theme.panel)
-                .border_1()
-                .border_color(theme.accent)
-                .px_3()
-                .py_2()
-                .text_color(theme.text)
-                .flex()
-                .items_center()
-                .gap_2()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_normal()
-                        .line_height(px(20.0))
-                        .child(message.clone()),
-                )
-                .child(
-                    div()
-                        .id("dismiss-notification")
-                        .w(px(24.0))
-                        .h(px(24.0))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(theme.panel_hover))
-                        .text_color(theme.muted_text)
-                        .child(lucide_icon(LucideIcon::X, 14.0))
-                        .on_click(cx.listener(Self::dismiss_notification)),
-                )
-        });
+        self.sync_notification_layer(window, cx);
+        self.sync_component_dialog_layer(window, cx);
         let privacy_overlay = privacy_overlay_visible(
             self.privacy_hide_inactive,
             self.window_active,
@@ -6008,7 +5779,7 @@ impl Render for RootView {
             .size_full()
             .relative()
             .id("root")
-            .key_context("Root")
+            .key_context(BARYON_ROOT_CONTEXT)
             .when_some(ui_font_family, |this, font_family| {
                 this.font_family(font_family)
             })
@@ -6034,9 +5805,6 @@ impl Render for RootView {
             .children(backup_modal)
             .children(lock_modal)
             .children(add_modal)
-            .children(delete_modal)
-            .children(reset_modal)
-            .children(notification_toast)
             .children(privacy_overlay)
     }
 }
@@ -6071,7 +5839,9 @@ struct SettingsPageProps<'a> {
     digit_style: DigitStyle,
     animate_codes: bool,
     language: LanguagePreference,
-    language_menu_open: bool,
+    language_select: Entity<SelectState<Vec<LanguageSelectItem>>>,
+    theme_mode_select: Entity<SelectState<Vec<ThemeModeSelectItem>>>,
+    digit_style_select: Entity<SelectState<Vec<DigitStyleSelectItem>>>,
     i18n: &'a I18n,
     scroll_handle: ScrollHandle,
 }
@@ -6126,7 +5896,7 @@ fn left_sidebar(
         .child(sidebar_button(
             theme,
             i18n.text("nav-codes"),
-            ReadyTab::Tokens,
+            ReadyTab::Tokens.label(),
             LucideIcon::KeyRound,
             active_tab == ReadyTab::Tokens,
             cx.listener(RootView::select_tokens),
@@ -6134,91 +5904,11 @@ fn left_sidebar(
         .child(sidebar_button(
             theme,
             i18n.text("nav-settings"),
-            ReadyTab::Settings,
+            ReadyTab::Settings.label(),
             LucideIcon::Settings,
             active_tab == ReadyTab::Settings,
             cx.listener(RootView::select_settings),
         ))
-}
-
-fn sidebar_button(
-    theme: Theme,
-    label: String,
-    tab: ReadyTab,
-    icon: LucideIcon,
-    selected: bool,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let id_label = tab.label();
-    let tooltip_label = label.clone();
-    let background = if selected {
-        theme.background
-    } else {
-        theme.panel
-    };
-    let border = if selected { theme.accent } else { theme.border };
-    let text = if selected {
-        theme.text
-    } else {
-        theme.muted_text
-    };
-
-    div()
-        .id(SharedString::from(format!("sidebar-{id_label}")))
-        .w(px(40.0))
-        .h(px(40.0))
-        .rounded_md()
-        .border_1()
-        .border_color(border)
-        .bg(background)
-        .text_color(text)
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .hover(move |style| {
-            style.bg(if selected {
-                theme.background
-            } else {
-                theme.panel_hover
-            })
-        })
-        .active(|style| style.opacity(0.85))
-        .child(lucide_icon(icon, 18.0))
-        .tooltip(move |_window, cx| {
-            cx.new(|_| SidebarTooltip {
-                theme,
-                label: tooltip_label.clone(),
-            })
-            .into()
-        })
-        .on_click(listener)
-}
-
-struct SidebarTooltip {
-    theme: Theme,
-    label: String,
-}
-
-impl Render for SidebarTooltip {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("sidebar-tooltip")
-            .rounded_md()
-            .border_1()
-            .border_color(self.theme.border)
-            .bg(self.theme.panel_hover)
-            .text_color(self.theme.text)
-            .px_2()
-            .py_1()
-            .text_size(px(12.0))
-            .line_height(px(16.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .child(self.label.clone())
-    }
 }
 
 fn tokens_page(
@@ -6451,155 +6141,12 @@ fn privacy_protection_overlay(theme: Theme, i18n: &I18n) -> impl IntoElement {
         )
 }
 
-fn modal_overlay(id: &'static str, theme: Theme, panel: AnyElement) -> impl IntoElement {
-    div()
-        .id(id)
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .bg(rgba(0x09070fcc))
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(px(24.0))
-        .overflow_y_scroll()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-        .on_click(|_, _, cx| cx.stop_propagation())
-        .child(panel)
-        .text_color(theme.text)
-}
-
-fn modal_panel(
-    id: &'static str,
-    theme: Theme,
-    width: gpui::Pixels,
-    title: impl Into<SharedString>,
-    body: AnyElement,
-    close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let title = title.into();
-    let close_id = SharedString::from(format!("{id}-close"));
-    div()
-        .id(id)
-        .w_full()
-        .max_w(width)
-        .min_w_0()
-        .rounded_md()
-        .bg(theme.panel)
-        .border_1()
-        .border_color(theme.border)
-        .flex()
-        .flex_col()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-        .on_click(|_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .border_b_1()
-                .border_color(theme.border)
-                .px_4()
-                .py_3()
-                .gap_3()
-                .child(div().flex_1().min_w_0().text_xl().truncate().child(title))
-                .child(icon_button(theme, LucideIcon::X, close_id, close)),
-        )
-        .child(div().min_w_0().child(body))
-        .into_any_element()
-}
-
-fn modal_panel_with_footer(
-    id: &'static str,
-    theme: Theme,
-    width: gpui::Pixels,
-    title: impl Into<SharedString>,
-    body: AnyElement,
-    footer: AnyElement,
-    scroll_handle: &ScrollHandle,
-    close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let title = title.into();
-    let close_id = SharedString::from(format!("{id}-close"));
-    div()
-        .id(id)
-        .w_full()
-        .max_w(width)
-        .max_h(px(DEFAULT_WINDOW_HEIGHT - 48.0))
-        .min_w_0()
-        .min_h_0()
-        .rounded_md()
-        .bg(theme.panel)
-        .border_1()
-        .border_color(theme.border)
-        .flex()
-        .flex_col()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-        .on_click(|_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .border_b_1()
-                .border_color(theme.border)
-                .px_4()
-                .py_2()
-                .gap_3()
-                .flex_none()
-                .child(div().flex_1().min_w_0().text_xl().truncate().child(title))
-                .child(icon_button(theme, LucideIcon::X, close_id, close)),
-        )
-        .child(
-            div()
-                .relative()
-                .min_w_0()
-                .min_h_0()
-                .flex_1()
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{id}-body")))
-                        .size_full()
-                        .overflow_y_scroll()
-                        .scrollbar_width(px(8.0))
-                        .track_scroll(scroll_handle)
-                        .child(body),
-                )
-                .child(settings_scrollbar(theme, scroll_handle).into_any_element()),
-        )
-        .child(footer)
-        .into_any_element()
-}
-
 fn settings_page(
     theme: Theme,
     props: &SettingsPageProps<'_>,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let i18n = props.i18n;
-    let hide_label = if props.hide_codes {
-        i18n.text("action-show-codes")
-    } else {
-        i18n.text("action-hide-codes")
-    };
-    let privacy_label = if props.privacy_hide_inactive {
-        i18n.text("action-disable")
-    } else {
-        i18n.text("action-enable")
-    };
-    let animate_label = if props.animate_codes {
-        i18n.text("action-disable")
-    } else {
-        i18n.text("action-enable")
-    };
     let theme_detail = i18n.text_with_str(
         "settings-current-value",
         "value",
@@ -6631,8 +6178,8 @@ fn settings_page(
             theme,
             i18n.text("settings-automatic-backups"),
             backup_detail,
-            sync_toggle(
-                theme,
+            settings_switch(
+                "automatic-backup-toggle",
                 props.backup_directory.is_some(),
                 false,
                 cx.listener(RootView::toggle_automatic_backup),
@@ -6704,9 +6251,10 @@ fn settings_page(
                             theme,
                             i18n.text("settings-hide-codes"),
                             i18n.text("settings-hide-codes-detail"),
-                            secondary_button_with_id(
+                            settings_switch(
                                 "hide-codes-toggle",
-                                hide_label,
+                                props.hide_codes,
+                                false,
                                 cx.listener(RootView::toggle_hide_codes),
                             )
                             .into_any_element(),
@@ -6716,9 +6264,10 @@ fn settings_page(
                             theme,
                             i18n.text("settings-privacy-protection"),
                             i18n.text("settings-privacy-protection-detail"),
-                            secondary_button_with_id(
+                            settings_switch(
                                 "privacy-hide-inactive-toggle",
-                                privacy_label,
+                                props.privacy_hide_inactive,
+                                false,
                                 cx.listener(RootView::toggle_privacy_hide_inactive),
                             )
                             .into_any_element(),
@@ -6739,29 +6288,21 @@ fn settings_page(
                             theme,
                             i18n.text("settings-language"),
                             language_detail,
-                            language_selector(
-                                theme,
-                                props.language,
-                                props.language_menu_open,
-                                i18n,
-                                cx,
-                            )
-                            .into_any_element(),
+                            language_selector(props.language_select.clone()).into_any_element(),
                         )
                         .into_any_element(),
                         settings_row(
                             theme,
                             i18n.text("settings-theme"),
                             theme_detail,
-                            theme_mode_selector(theme, props.theme_mode, i18n, cx)
-                                .into_any_element(),
+                            theme_mode_selector(props.theme_mode_select.clone()).into_any_element(),
                         )
                         .into_any_element(),
                         settings_row(
                             theme,
                             i18n.text("settings-digit-style"),
                             digit_detail,
-                            digit_style_selector(theme, props.digit_style, i18n, cx)
+                            digit_style_selector(props.digit_style_select.clone())
                                 .into_any_element(),
                         )
                         .into_any_element(),
@@ -6769,9 +6310,10 @@ fn settings_page(
                             theme,
                             i18n.text("settings-animate-code-change"),
                             i18n.text("settings-animate-code-change-detail"),
-                            secondary_button_with_id(
+                            settings_switch(
                                 "animate-codes-toggle",
-                                animate_label,
+                                props.animate_codes,
+                                false,
                                 cx.listener(RootView::toggle_animate_codes),
                             )
                             .into_any_element(),
@@ -6918,30 +6460,6 @@ fn about_baryon_unofficial_note(i18n: &I18n) -> String {
     i18n.text("about-note")
 }
 
-fn sync_auth_modal(
-    theme: Theme,
-    props: ProtonSyncPanelProps<'_>,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    modal_overlay(
-        "sync-modal-overlay",
-        theme,
-        modal_panel(
-            "sync-modal-panel",
-            theme,
-            px(600.0),
-            if props.key_unlock_required {
-                i18n.text("sync-modal-unlock-title")
-            } else {
-                i18n.text("sync-modal-title")
-            },
-            proton_sync_panel(theme, props, i18n, cx).into_any_element(),
-            cx.listener(RootView::close_sync_modal),
-        ),
-    )
-}
-
 fn settings_scrollbar(theme: Theme, handle: &ScrollHandle) -> impl IntoElement {
     let max_y = handle.max_offset().height;
     let viewport_h = handle.bounds().size.height;
@@ -6975,185 +6493,6 @@ fn settings_scrollbar(theme: Theme, handle: &ScrollHandle) -> impl IntoElement {
         )
 }
 
-fn lock_modal(
-    theme: Theme,
-    password: Entity<TextInput>,
-    confirmation: Entity<TextInput>,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    modal_overlay(
-        "lock-modal-overlay",
-        theme,
-        modal_panel(
-            "lock-modal-panel",
-            theme,
-            px(520.0),
-            i18n.text("modal-app-lock-title"),
-            app_lock_panel(theme, password, confirmation, i18n, cx).into_any_element(),
-            cx.listener(RootView::close_lock_modal),
-        ),
-    )
-}
-
-fn backup_modal(
-    theme: Theme,
-    backup_password: Entity<TextInput>,
-    backup_password_confirmation: Entity<TextInput>,
-    backup_directory: Option<PathBuf>,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    modal_overlay(
-        "backup-modal-overlay",
-        theme,
-        modal_panel(
-            "backup-modal-panel",
-            theme,
-            px(520.0),
-            i18n.text("modal-backups-title"),
-            backup_panel(
-                theme,
-                backup_password,
-                backup_password_confirmation,
-                backup_directory,
-                i18n,
-                cx,
-            )
-            .into_any_element(),
-            cx.listener(RootView::close_backup_modal),
-        ),
-    )
-}
-
-fn import_modal(
-    theme: Theme,
-    import_source: ImportSource,
-    step: ImportModalStep,
-    import_feedback: Option<&str>,
-    import_password: Entity<TextInput>,
-    import_password_visible: bool,
-    import_camera_scanning: bool,
-    import_camera_preview: Option<Arc<Image>>,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    let (title, width, body) = import_modal_body(
-        theme,
-        import_source,
-        step,
-        import_feedback,
-        import_password,
-        import_password_visible,
-        import_camera_scanning,
-        import_camera_preview,
-        i18n,
-        cx,
-    );
-    modal_overlay(
-        "import-modal-overlay",
-        theme,
-        modal_panel(
-            "import-modal-panel",
-            theme,
-            width,
-            title,
-            body,
-            cx.listener(RootView::close_import_modal),
-        ),
-    )
-}
-
-fn import_modal_body(
-    theme: Theme,
-    import_source: ImportSource,
-    step: ImportModalStep,
-    import_feedback: Option<&str>,
-    import_password: Entity<TextInput>,
-    import_password_visible: bool,
-    import_camera_scanning: bool,
-    import_camera_preview: Option<Arc<Image>>,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> (SharedString, gpui::Pixels, AnyElement) {
-    match step {
-        ImportModalStep::SourcePicker => (
-            SharedString::from(i18n.text("import-codes-title")),
-            px(360.0),
-            import_source_picker(theme, i18n, cx).into_any_element(),
-        ),
-        ImportModalStep::Instructions => {
-            let title = if import_source_supported(import_source) {
-                i18n.text_with_str(
-                    "import-codes-from",
-                    "source",
-                    import_source_label(import_source),
-                )
-            } else {
-                i18n.text("import-no-export-title")
-            };
-            (
-                SharedString::from(title),
-                px(440.0),
-                import_instructions_panel(
-                    theme,
-                    import_source,
-                    import_feedback,
-                    import_camera_scanning,
-                    import_camera_preview,
-                    i18n,
-                    cx,
-                )
-                .into_any_element(),
-            )
-        }
-        ImportModalStep::Password => (
-            SharedString::from(i18n.text("import-protected-file-title")),
-            px(420.0),
-            import_password_panel(
-                theme,
-                import_source,
-                import_feedback,
-                import_password,
-                import_password_visible,
-                i18n,
-                cx,
-            )
-            .into_any_element(),
-        ),
-    }
-}
-
-fn export_modal(
-    theme: Theme,
-    export_password: Entity<TextInput>,
-    export_password_confirmation: Entity<TextInput>,
-    export_passwords_visible: bool,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    modal_overlay(
-        "export-modal-overlay",
-        theme,
-        modal_panel(
-            "export-modal-panel",
-            theme,
-            px(460.0),
-            i18n.text("modal-export-title"),
-            export_panel(
-                theme,
-                export_password,
-                export_password_confirmation,
-                export_passwords_visible,
-                i18n,
-                cx,
-            )
-            .into_any_element(),
-            cx.listener(RootView::close_export_modal),
-        ),
-    )
-}
-
 fn sync_settings_row(
     theme: Theme,
     props: &ProtonSyncPanelProps<'_>,
@@ -7174,8 +6513,8 @@ fn sync_settings_row(
         }
         ProtonAuthStatus::Error { .. } => i18n.text("settings-sync-disabled"),
     };
-    let control = sync_toggle(
-        theme,
+    let control = settings_switch(
+        "proton-sync-toggle",
         proton_sync_toggle_checked(props.status, props.has_session),
         proton_sync_toggle_loading(props.status, props.sync_in_progress),
         cx.listener(RootView::toggle_proton_sync),
@@ -7395,73 +6734,6 @@ fn last_backup_relative_label(epoch: i64, now_epoch: i64, i18n: &I18n) -> String
     }
 }
 
-fn add_form_modal(
-    theme: Theme,
-    form: &AddForm,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    modal_overlay(
-        "entry-form-modal-overlay",
-        theme,
-        modal_panel_with_footer(
-            "entry-form-modal-panel",
-            theme,
-            px(560.0),
-            if form.editing_id.is_some() {
-                i18n.text("add-edit-title")
-            } else {
-                i18n.text("add-new-title")
-            },
-            add_form_panel(theme, form, i18n, cx).into_any_element(),
-            add_form_footer(theme, form, i18n, cx).into_any_element(),
-            &form.scroll_handle,
-            cx.listener(RootView::cancel_add_form),
-        ),
-    )
-}
-
-fn delete_confirmation_modal(
-    theme: Theme,
-    id: String,
-    display_name: String,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    let title = i18n.text_with_str("delete-title", "name", &display_name);
-    modal_overlay(
-        "delete-modal-overlay",
-        theme,
-        modal_panel(
-            "delete-modal-panel",
-            theme,
-            px(460.0),
-            title,
-            delete_confirmation(theme, id, i18n, cx).into_any_element(),
-            cx.listener(RootView::cancel_delete),
-        ),
-    )
-}
-
-fn reset_confirmation_modal(
-    theme: Theme,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    modal_overlay(
-        "reset-modal-overlay",
-        theme,
-        modal_panel(
-            "reset-modal-panel",
-            theme,
-            px(520.0),
-            i18n.text("reset-title"),
-            reset_confirmation(theme, i18n, cx).into_any_element(),
-            cx.listener(RootView::cancel_local_reset),
-        ),
-    )
-}
-
 fn settings_section(
     theme: Theme,
     title: impl Into<SharedString>,
@@ -7549,1539 +6821,6 @@ fn preferred_ui_font_family_for_language(
             .any(|family| family == candidate)
             .then(|| SharedString::from(*candidate))
     })
-}
-
-fn theme_mode_label(mode: ThemeMode, i18n: &I18n) -> String {
-    match mode {
-        ThemeMode::Automatic => i18n.text("settings-theme-automatic"),
-        ThemeMode::Dark => i18n.text("settings-theme-dark"),
-        ThemeMode::Light => i18n.text("settings-theme-light"),
-    }
-}
-
-fn digit_style_label(style: DigitStyle, i18n: &I18n) -> String {
-    match style {
-        DigitStyle::Plain => i18n.text("settings-digit-style-plain"),
-        DigitStyle::Boxed => i18n.text("settings-digit-style-boxed"),
-    }
-}
-
-fn language_preference_label(language: LanguagePreference, i18n: &I18n) -> String {
-    match language {
-        LanguagePreference::System => i18n.text("language-system"),
-        other => language_label(other, i18n),
-    }
-}
-
-fn language_label(language: LanguagePreference, i18n: &I18n) -> String {
-    match language {
-        LanguagePreference::System => i18n.text("language-system"),
-        LanguagePreference::English => "English".to_string(),
-        LanguagePreference::Russian => "Русский".to_string(),
-        LanguagePreference::Japanese => "日本語".to_string(),
-        LanguagePreference::ChineseSimplified => "简体中文".to_string(),
-        LanguagePreference::ChineseTraditional => "繁體中文".to_string(),
-        LanguagePreference::Spanish => "Español".to_string(),
-        LanguagePreference::German => "Deutsch".to_string(),
-    }
-}
-
-fn theme_mode_selector(
-    theme: Theme,
-    selected: ThemeMode,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .gap_1()
-        .child(choice_button_with_id(
-            theme,
-            "theme-auto",
-            theme_mode_label(ThemeMode::Automatic, i18n),
-            selected == ThemeMode::Automatic,
-            cx.listener(RootView::set_theme_automatic),
-        ))
-        .child(choice_button_with_id(
-            theme,
-            "theme-dark",
-            theme_mode_label(ThemeMode::Dark, i18n),
-            selected == ThemeMode::Dark,
-            cx.listener(RootView::set_theme_dark),
-        ))
-        .child(choice_button_with_id(
-            theme,
-            "theme-light",
-            theme_mode_label(ThemeMode::Light, i18n),
-            selected == ThemeMode::Light,
-            cx.listener(RootView::set_theme_light),
-        ))
-}
-
-fn digit_style_selector(
-    theme: Theme,
-    selected: DigitStyle,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .gap_1()
-        .child(choice_button_with_id(
-            theme,
-            "digit-plain",
-            digit_style_label(DigitStyle::Plain, i18n),
-            selected == DigitStyle::Plain,
-            cx.listener(RootView::set_digit_style_plain),
-        ))
-        .child(choice_button_with_id(
-            theme,
-            "digit-boxed",
-            digit_style_label(DigitStyle::Boxed, i18n),
-            selected == DigitStyle::Boxed,
-            cx.listener(RootView::set_digit_style_boxed),
-        ))
-}
-
-fn language_selector(
-    theme: Theme,
-    selected: LanguagePreference,
-    open: bool,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    let selected_label = language_preference_label(selected, i18n);
-    let options = LANGUAGE_CHOICES
-        .into_iter()
-        .map(|language| {
-            language_option_row(
-                theme,
-                language,
-                language_preference_label(language, i18n),
-                selected == language,
-                cx,
-            )
-            .into_any_element()
-        })
-        .collect::<Vec<_>>();
-
-    div()
-        .id("language-select")
-        .relative()
-        .w(px(260.0))
-        .child(
-            div()
-                .id("language-select-button")
-                .h(px(32.0))
-                .w_full()
-                .px_2()
-                .rounded_md()
-                .border_1()
-                .border_color(if open { theme.accent } else { theme.border })
-                .bg(theme.background)
-                .text_color(theme.text)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .hover(move |style| style.bg(theme.panel_hover))
-                .active(|style| style.opacity(0.85))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(RootView::toggle_language_menu))
-                .child(div().min_w_0().flex_1().truncate().child(selected_label))
-                .child(lucide_icon(
-                    if open {
-                        LucideIcon::ChevronUp
-                    } else {
-                        LucideIcon::ChevronDown
-                    },
-                    16.0,
-                )),
-        )
-        .children(open.then(|| {
-            deferred(
-                anchored()
-                    .position_mode(AnchoredPositionMode::Local)
-                    .offset(point(px(0.0), px(36.0)))
-                    .snap_to_window_with_margin(Edges::all(px(8.0)))
-                    .child(
-                        div()
-                            .id("language-select-menu")
-                            .w(px(260.0))
-                            .rounded_md()
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.panel)
-                            .p(px(4.0))
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                if this.language_menu_open {
-                                    this.language_menu_open = false;
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }
-                            }))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            .children(options),
-                    ),
-            )
-            .with_priority(10_000)
-        }))
-}
-
-fn language_option_row(
-    theme: Theme,
-    language: LanguagePreference,
-    label: String,
-    selected: bool,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    div()
-        .id(SharedString::from(format!(
-            "language-option-{}",
-            language.as_setting()
-        )))
-        .h(px(28.0))
-        .w_full()
-        .rounded_md()
-        .px_2()
-        .text_size(px(13.0))
-        .bg(if selected {
-            theme.panel_hover
-        } else {
-            theme.background
-        })
-        .text_color(if selected {
-            theme.text
-        } else {
-            theme.muted_text
-        })
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .hover(move |style| style.bg(theme.panel_hover).text_color(theme.text))
-        .active(|style| style.opacity(0.85))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |this, _, _, cx| {
-            cx.stop_propagation();
-            this.set_language_preference(language, cx);
-        }))
-        .child(div().min_w_0().flex_1().truncate().child(label))
-        .children(selected.then(|| lucide_icon(LucideIcon::Check, 14.0)))
-}
-
-fn unlock_panel(
-    theme: Theme,
-    password: Entity<TextInput>,
-    password_visible: bool,
-    failed_attempts: u8,
-    max_attempts: u8,
-    biometric_unlock_enabled: bool,
-    biometric_unlock_busy: bool,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    let unlock_error_message = (failed_attempts > 0).then(|| {
-        let remaining_attempts = max_attempts.saturating_sub(failed_attempts);
-        let attempt_word = if remaining_attempts == 1 {
-            i18n.text("unlock-attempt-one")
-        } else {
-            i18n.text("unlock-attempt-other")
-        };
-        i18n.text_with_two_str(
-            "unlock-wrong-password",
-            "remaining",
-            &remaining_attempts.to_string(),
-            "attempts",
-            &attempt_word,
-        )
-    });
-    let biometric_button = biometric_unlock_enabled.then(|| {
-        if biometric_unlock_busy {
-            disabled_button(theme, i18n.text("biometric-waiting")).into_any_element()
-        } else {
-            secondary_button_with_id(
-                "unlock-with-biometric",
-                i18n.text("biometric-use-fingerprint"),
-                cx.listener(RootView::unlock_with_biometric),
-            )
-            .into_any_element()
-        }
-    });
-
-    div()
-        .w(px(500.0))
-        .rounded_md()
-        .bg(theme.panel)
-        .border_1()
-        .border_color(theme.accent)
-        .p(px(18.0))
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(div().text_xl().child(i18n.text("unlock-title")))
-        .child(
-            div()
-                .text_color(theme.muted_text)
-                .child(i18n.text("unlock-message")),
-        )
-        .child(labeled_input_with_action(
-            theme,
-            i18n.text("password-placeholder"),
-            password,
-            password_visibility_button(
-                theme,
-                "unlock-password-visibility",
-                password_visible,
-                cx.listener(RootView::toggle_unlock_password_visibility),
-            )
-            .into_any_element(),
-        ))
-        .children(unlock_error_message.map(|message| {
-            div()
-                .max_w(px(464.0))
-                .text_size(px(13.0))
-                .line_height(px(18.0))
-                .whitespace_normal()
-                .text_color(theme.danger)
-                .child(message)
-        }))
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .child(primary_button_with_id(
-                    "unlock-storage",
-                    i18n.text("action-unlock"),
-                    cx.listener(RootView::unlock_with_password),
-                ))
-                .children(biometric_button)
-                .child(danger_button_with_id(
-                    "unlock-reset-local-data",
-                    i18n.text("settings-reset-local-data"),
-                    cx.listener(RootView::request_local_reset),
-                )),
-        )
-}
-
-fn device_sync_intro(theme: Theme, i18n: &I18n) -> impl IntoElement {
-    div()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .p(px(12.0))
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(i18n.text("sync-device-title"))
-        .child(
-            div()
-                .text_size(px(13.0))
-                .text_color(theme.muted_text)
-                .child(i18n.text("sync-intro-detail-1")),
-        )
-        .child(
-            div()
-                .text_size(px(13.0))
-                .text_color(theme.muted_text)
-                .child(i18n.text("sync-intro-detail-2")),
-        )
-}
-
-fn proton_sync_panel(
-    theme: Theme,
-    props: ProtonSyncPanelProps<'_>,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    let show_intro = proton_sync_intro_visible(props.status, props.key_unlock_required);
-    let body = match props.status {
-        ProtonAuthStatus::SignedOut => proton_sign_in_controls(
-            theme,
-            props.username.clone(),
-            props.password.clone(),
-            i18n.text("sync-sign-in-help"),
-            None,
-            i18n,
-            cx,
-        )
-        .into_any_element(),
-        ProtonAuthStatus::Error { message } => proton_sign_in_controls(
-            theme,
-            props.username.clone(),
-            props.password.clone(),
-            i18n.text("sync-session-error-help"),
-            Some(message.clone()),
-            i18n,
-            cx,
-        )
-        .into_any_element(),
-        ProtonAuthStatus::Busy { message } => div()
-            .text_color(theme.muted_text)
-            .child(message.clone())
-            .into_any_element(),
-        ProtonAuthStatus::AwaitingSecondFactor { username: account } => div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(div().text_color(theme.muted_text).child(i18n.text_with_str(
-                "sync-two-factor-required",
-                "account",
-                account,
-            )))
-            .child(labeled_input(
-                theme,
-                i18n.text("sync-two-factor-code"),
-                props.second_factor_code.clone(),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(secondary_button(
-                        i18n.text("action-cancel"),
-                        cx.listener(RootView::cancel_proton_second_factor),
-                    ))
-                    .child(primary_button(
-                        i18n.text("sync-verify-2fa"),
-                        cx.listener(RootView::verify_proton_second_factor),
-                    )),
-            )
-            .into_any_element(),
-        ProtonAuthStatus::Authenticated { username: account } => {
-            let signed_in_message = i18n.text_with_str("sync-signed-in", "account", account);
-            if props.key_unlock_required {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .rounded_md()
-                            .bg(theme.panel)
-                            .border_1()
-                            .border_color(theme.accent)
-                            .p(px(12.0))
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_color(theme.muted_text)
-                                    .whitespace_normal()
-                                    .child(i18n.text("sync-key-unlock-help")),
-                            )
-                            .child(labeled_input(
-                                theme,
-                                i18n.text("sync-key-password"),
-                                props.key_password.clone(),
-                            ))
-                            .children(props.sync_in_progress.then(|| {
-                                div()
-                                    .text_color(theme.muted_text)
-                                    .child(i18n.text("sync-running"))
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(secondary_button(
-                                        i18n.text("sync-disable"),
-                                        cx.listener(RootView::sign_out_proton),
-                                    ))
-                                    .child(primary_button(
-                                        i18n.text("sync-unlock-keys"),
-                                        cx.listener(RootView::unlock_proton_keys),
-                                    )),
-                            ),
-                    )
-                    .into_any_element()
-            } else {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(div().text_color(theme.muted_text).child(signed_in_message))
-                    .children(props.sync_in_progress.then(|| {
-                        div()
-                            .text_color(theme.muted_text)
-                            .child(i18n.text("sync-running"))
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .children((!props.sync_in_progress).then(|| {
-                                primary_button(
-                                    i18n.text("sync-now"),
-                                    cx.listener(RootView::sync_proton_now),
-                                )
-                            }))
-                            .child(secondary_button(
-                                i18n.text("sync-disable"),
-                                cx.listener(RootView::sign_out_proton),
-                            )),
-                    )
-                    .into_any_element()
-            }
-        }
-    };
-
-    div()
-        .px_3()
-        .py_3()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .child(i18n.text("settings-sync-between-devices"))
-                .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(theme.panel)
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_size(px(12.0))
-                        .text_color(theme.muted_text)
-                        .child(proton_auth_status_badge_label(props.status, i18n)),
-                ),
-        )
-        .children(show_intro.then(|| device_sync_intro(theme, i18n)))
-        .child(body)
-}
-
-fn proton_sync_intro_visible(status: &ProtonAuthStatus, key_unlock_required: bool) -> bool {
-    !matches!(status, ProtonAuthStatus::Authenticated { .. } if key_unlock_required)
-}
-
-fn proton_sign_in_controls(
-    theme: Theme,
-    username: Entity<TextInput>,
-    password: Entity<TextInput>,
-    help: String,
-    error: Option<String>,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(div().text_color(theme.muted_text).child(help))
-        .children(error.into_iter().map(|message| {
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_normal()
-                .text_color(theme.danger)
-                .child(message)
-        }))
-        .child(labeled_input(
-            theme,
-            i18n.text("username-or-email-label"),
-            username,
-        ))
-        .child(labeled_input(
-            theme,
-            i18n.text("password-placeholder"),
-            password,
-        ))
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(secondary_button(
-                    i18n.text("sync-create-account"),
-                    cx.listener(RootView::open_proton_signup),
-                ))
-                .child(primary_button(
-                    i18n.text("sync-sign-in"),
-                    cx.listener(RootView::sign_in_proton),
-                )),
-        )
-}
-
-fn app_lock_panel(
-    theme: Theme,
-    password: Entity<TextInput>,
-    confirmation: Entity<TextInput>,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    div()
-        .p(px(14.0))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .text_color(theme.muted_text)
-                .child(i18n.text("app-lock-help")),
-        )
-        .child(labeled_input(
-            theme,
-            i18n.text("new-password-placeholder"),
-            password,
-        ))
-        .child(labeled_input(
-            theme,
-            i18n.text("confirm-password-label"),
-            confirmation,
-        ))
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(secondary_button(
-                    i18n.text("action-cancel"),
-                    cx.listener(RootView::close_lock_modal),
-                ))
-                .child(primary_button(
-                    i18n.text("app-lock-set-password"),
-                    cx.listener(RootView::enable_password_lock),
-                )),
-        )
-}
-
-fn import_feedback_panel(theme: Theme, feedback: &str) -> impl IntoElement {
-    div()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .p(px(10.0))
-        .text_size(px(13.0))
-        .text_color(theme.muted_text)
-        .child(feedback.to_string())
-}
-
-fn import_source_picker(theme: Theme, i18n: &I18n, cx: &mut Context<RootView>) -> impl IntoElement {
-    let mut list = div().p(px(8.0)).flex().flex_col();
-    for source in IMPORT_SOURCE_ORDER {
-        list = list.child(import_source_row(theme, source, i18n, cx));
-    }
-    list
-}
-
-fn import_source_row(
-    theme: Theme,
-    source: ImportSource,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    let supported = import_source_supported(source);
-    div()
-        .id(SharedString::from(format!(
-            "import-source-{}",
-            import_source_label(source)
-        )))
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .cursor_pointer()
-        .hover(move |style| style.bg(theme.panel_hover))
-        .active(|style| style.opacity(0.85))
-        .flex()
-        .justify_between()
-        .items_center()
-        .gap_3()
-        .child(import_source_label(source))
-        .children((!supported).then(|| {
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.muted_text)
-                .child(i18n.text("import-unsupported"))
-        }))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |this, _, _, cx| {
-            cx.stop_propagation();
-            this.select_import_source(source, cx);
-        }))
-}
-
-fn import_instructions_panel(
-    theme: Theme,
-    source: ImportSource,
-    import_feedback: Option<&str>,
-    import_camera_scanning: bool,
-    import_camera_preview: Option<Arc<Image>>,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> AnyElement {
-    let available = import_source_supported(source);
-    let google = source == ImportSource::Google;
-    if google {
-        return google_import_panel(
-            theme,
-            import_feedback,
-            import_camera_scanning,
-            import_camera_preview,
-            i18n,
-            cx,
-        )
-        .into_any_element();
-    }
-
-    div()
-        .p(px(18.0))
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .children(
-                    import_source_instruction_texts(source, i18n)
-                        .into_iter()
-                        .map(|line| {
-                            div()
-                                .text_color(theme.muted_text)
-                                .whitespace_normal()
-                                .child(line)
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(theme.muted_text)
-                        .child(import_source_file_hint_text(source, i18n)),
-                ),
-        )
-        .children(import_feedback.map(|feedback| import_feedback_panel(theme, feedback)))
-        .child(
-            div()
-                .mt_2()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .children(available.then(|| {
-                    primary_button(
-                        i18n.text("action-import"),
-                        cx.listener(RootView::choose_import_file),
-                    )
-                }))
-                .child(secondary_button_with_id(
-                    "import-instructions-close",
-                    i18n.text("action-close"),
-                    cx.listener(RootView::close_import_modal),
-                )),
-        )
-        .into_any_element()
-}
-
-fn google_import_panel(
-    theme: Theme,
-    import_feedback: Option<&str>,
-    import_camera_scanning: bool,
-    import_camera_preview: Option<Arc<Image>>,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    div()
-        .p(px(14.0))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .text_size(px(13.0))
-                .text_color(theme.muted_text)
-                .whitespace_normal()
-                .child(i18n.text("import-google-help")),
-        )
-        .children(
-            import_camera_scanning
-                .then(|| camera_preview_panel(theme, import_camera_preview, i18n)),
-        )
-        .children(import_feedback.map(|feedback| {
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.muted_text)
-                .whitespace_normal()
-                .child(feedback.to_string())
-        }))
-        .child(
-            div()
-                .mt_2()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(if import_camera_scanning {
-                    disabled_button(theme, i18n.text("import-scanning-camera")).into_any_element()
-                } else {
-                    primary_button(
-                        i18n.text("import-scan-qr-camera"),
-                        cx.listener(RootView::choose_import_camera),
-                    )
-                    .into_any_element()
-                })
-                .children(import_camera_scanning.then(|| {
-                    secondary_button(
-                        i18n.text("import-cancel-scan"),
-                        cx.listener(RootView::cancel_import_camera_scan_from_ui),
-                    )
-                }))
-                .child(secondary_button(
-                    i18n.text("import-qr-image"),
-                    cx.listener(RootView::choose_import_file),
-                ))
-                .child(secondary_button_with_id(
-                    "google-import-close",
-                    i18n.text("action-close"),
-                    cx.listener(RootView::close_import_modal),
-                )),
-        )
-}
-
-fn camera_preview_panel(
-    theme: Theme,
-    preview: Option<Arc<Image>>,
-    i18n: &I18n,
-) -> impl IntoElement {
-    let content = preview
-        .map(|image| {
-            img(image)
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-                .into_any_element()
-        })
-        .unwrap_or_else(|| {
-            div()
-                .text_size(px(13.0))
-                .text_color(theme.muted_text)
-                .child(i18n.text("import-camera-waiting"))
-                .into_any_element()
-        });
-
-    div()
-        .id("camera-preview")
-        .h(px(150.0))
-        .w_full()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .overflow_hidden()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(content)
-}
-
-fn import_password_panel(
-    theme: Theme,
-    source: ImportSource,
-    import_feedback: Option<&str>,
-    import_password: Entity<TextInput>,
-    import_password_visible: bool,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    div()
-        .p(px(18.0))
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(
-            div()
-                .text_color(theme.muted_text)
-                .whitespace_normal()
-                .child(i18n.text_with_str(
-                    "import-password-message",
-                    "source",
-                    import_source_label(source),
-                )),
-        )
-        .child(labeled_input_with_action(
-            theme,
-            i18n.text("password-placeholder"),
-            import_password,
-            password_visibility_button(
-                theme,
-                "import-password-visibility",
-                import_password_visible,
-                cx.listener(RootView::toggle_import_password_visibility),
-            )
-            .into_any_element(),
-        ))
-        .children(import_feedback.map(|feedback| import_feedback_panel(theme, feedback)))
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(secondary_button_with_id(
-                    "import-password-close",
-                    i18n.text("action-close"),
-                    cx.listener(RootView::close_import_modal),
-                ))
-                .child(primary_button(
-                    i18n.text("action-import"),
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.submit_import_password(cx);
-                    }),
-                )),
-        )
-}
-
-fn export_panel(
-    theme: Theme,
-    export_password: Entity<TextInput>,
-    export_password_confirmation: Entity<TextInput>,
-    export_passwords_visible: bool,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    div()
-        .p(px(18.0))
-        .flex()
-        .flex_col()
-        .gap_3()
-        .min_w_0()
-        .child(
-            div()
-                .text_size(px(13.0))
-                .text_color(theme.muted_text)
-                .whitespace_normal()
-                .child(i18n.text("export-password-help")),
-        )
-        .child(labeled_input_with_action(
-            theme,
-            i18n.text("export-password-label"),
-            export_password,
-            password_visibility_button(
-                theme,
-                "export-password-visibility",
-                export_passwords_visible,
-                cx.listener(RootView::toggle_export_password_visibility),
-            )
-            .into_any_element(),
-        ))
-        .child(labeled_input(
-            theme,
-            i18n.text("confirm-password-label"),
-            export_password_confirmation,
-        ))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_2()
-                .child(primary_button(
-                    i18n.text("export-use-password"),
-                    cx.listener(RootView::choose_export_path),
-                ))
-                .child(danger_button(
-                    i18n.text("export-without-password"),
-                    cx.listener(RootView::choose_export_without_password),
-                )),
-        )
-}
-
-fn backup_panel(
-    theme: Theme,
-    backup_password: Entity<TextInput>,
-    backup_password_confirmation: Entity<TextInput>,
-    backup_directory: Option<PathBuf>,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    let directory_label = backup_directory
-        .as_ref()
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|| i18n.text("backup-folder-empty"));
-    let primary_label = if backup_directory.is_some() {
-        i18n.text("backup-update")
-    } else {
-        i18n.text("backup-enable")
-    };
-
-    div()
-        .p(px(18.0))
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(settings_row(
-            theme,
-            i18n.text("backup-folder-label"),
-            directory_label,
-            secondary_button(
-                i18n.text("backup-choose-folder"),
-                cx.listener(RootView::choose_backup_directory),
-            )
-            .into_any_element(),
-        ))
-        .child(labeled_input(
-            theme,
-            i18n.text("backup-password-label"),
-            backup_password,
-        ))
-        .child(labeled_input(
-            theme,
-            i18n.text("backup-confirm-password-label"),
-            backup_password_confirmation,
-        ))
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .children(backup_directory.is_some().then(|| {
-                    secondary_button(
-                        i18n.text("backup-run-now"),
-                        cx.listener(RootView::run_backup_now),
-                    )
-                }))
-                .children(backup_directory.is_some().then(|| {
-                    danger_button(
-                        i18n.text("backup-disable"),
-                        cx.listener(RootView::disable_automatic_backup),
-                    )
-                }))
-                .child(primary_button(
-                    primary_label,
-                    cx.listener(RootView::configure_automatic_backup),
-                )),
-        )
-}
-
-fn add_form_panel(
-    theme: Theme,
-    form: &AddForm,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    let content = match form.mode {
-        AddFormMode::ScanQr => add_form_scan_panel(theme, form, i18n, cx).into_any_element(),
-        AddFormMode::Manual | AddFormMode::ReviewQr => {
-            add_form_fields(theme, form, i18n, cx).into_any_element()
-        }
-    };
-
-    div()
-        .p(px(18.0))
-        .flex()
-        .flex_col()
-        .gap_3()
-        .children(
-            form.editing_id
-                .is_none()
-                .then(|| add_form_mode_switch(theme, form, i18n, cx)),
-        )
-        .child(content)
-        .children(
-            form.error
-                .iter()
-                .map(|error| div().text_color(theme.danger).child(error.clone())),
-        )
-}
-
-fn add_form_mode_switch(
-    theme: Theme,
-    form: &AddForm,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .items_end()
-        .gap_0()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(add_form_tab(
-            theme,
-            "add-form-tab-enter-key",
-            i18n.text("add-tab-enter-key"),
-            form.mode == AddFormMode::Manual,
-            cx.listener(RootView::show_add_manual_mode),
-        ))
-        .child(add_form_tab(
-            theme,
-            "add-form-tab-qr-uri",
-            i18n.text("add-tab-qr-uri"),
-            matches!(form.mode, AddFormMode::ScanQr | AddFormMode::ReviewQr),
-            cx.listener(RootView::show_add_qr_mode),
-        ))
-}
-
-fn add_form_tab(
-    theme: Theme,
-    id: &'static str,
-    label: impl Into<SharedString>,
-    selected: bool,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .relative()
-        .mb(px(-1.0))
-        .w(px(120.0))
-        .h(px(38.0))
-        .px_3()
-        .border_1()
-        .border_color(theme.border)
-        .bg(if selected {
-            theme.panel
-        } else {
-            theme.background
-        })
-        .text_color(if selected {
-            theme.text
-        } else {
-            theme.muted_text
-        })
-        .flex()
-        .items_center()
-        .justify_center()
-        .overflow_hidden()
-        .cursor_pointer()
-        .hover(move |style| {
-            if selected {
-                style
-                    .bg(theme.panel)
-                    .border_color(theme.border)
-                    .text_color(theme.text)
-            } else {
-                style
-                    .bg(theme.panel_hover)
-                    .border_color(theme.panel_hover)
-                    .text_color(theme.text)
-            }
-        })
-        .active(|style| style.opacity(0.85))
-        .children(selected.then(|| {
-            div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .h(px(2.0))
-                .bg(theme.accent)
-        }))
-        .child(label.into())
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
-            listener(event, window, cx);
-        })
-}
-
-fn add_form_fields(
-    theme: Theme,
-    form: &AddForm,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    let advanced_options = form.show_advanced.then(|| {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .children((form.entry_type != EntryType::Steam).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(advanced_option_row(
-                        theme,
-                        i18n.text("add-digits"),
-                        div()
-                            .flex()
-                            .gap_1()
-                            .children(TOTP_DIGIT_OPTIONS.into_iter().map(|digits| {
-                                choice_button_with_id(
-                                    theme,
-                                    format!("digits-{digits}"),
-                                    digit_label(digits, i18n),
-                                    form.digits == digits,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.set_add_form_digits(digits, cx)
-                                    }),
-                                )
-                            }))
-                            .into_any_element(),
-                    ))
-                    .child(advanced_option_row(
-                        theme,
-                        i18n.text("add-time-interval"),
-                        div()
-                            .flex()
-                            .gap_1()
-                            .children(TOTP_PERIOD_OPTIONS.into_iter().map(|period| {
-                                choice_button_with_id(
-                                    theme,
-                                    format!("period-{period}"),
-                                    period_label(period, i18n),
-                                    form.period == period,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.set_add_form_period(period, cx)
-                                    }),
-                                )
-                            }))
-                            .into_any_element(),
-                    ))
-                    .child(advanced_option_row(
-                        theme,
-                        i18n.text("add-algorithm"),
-                        div()
-                            .flex()
-                            .gap_1()
-                            .children(TOTP_ALGORITHM_OPTIONS.into_iter().map(|algorithm| {
-                                choice_button(
-                                    theme,
-                                    algorithm_label(algorithm),
-                                    form.algorithm == algorithm,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.set_add_form_algorithm(algorithm, cx)
-                                    }),
-                                )
-                            }))
-                            .into_any_element(),
-                    ))
-            }))
-            .child(advanced_option_row(
-                theme,
-                i18n.text("add-type"),
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(choice_button(
-                        theme,
-                        "TOTP",
-                        form.entry_type == EntryType::Totp,
-                        cx.listener(move |this, _, _, cx| {
-                            this.set_add_form_entry_type(EntryType::Totp, cx)
-                        }),
-                    ))
-                    .child(choice_button(
-                        theme,
-                        "STEAM",
-                        form.entry_type == EntryType::Steam,
-                        cx.listener(move |this, _, _, cx| {
-                            this.set_add_form_entry_type(EntryType::Steam, cx)
-                        }),
-                    ))
-                    .into_any_element(),
-            ))
-    });
-
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .children((form.mode == AddFormMode::ReviewQr).then(|| {
-            div()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .px_3()
-                .py_2()
-                .text_color(theme.muted_text)
-                .child(i18n.text("add-review-imported"))
-        }))
-        .child(labeled_input(
-            theme,
-            i18n.text("add-title-label"),
-            form.name.clone(),
-        ))
-        .child(labeled_input(
-            theme,
-            i18n.text("add-secret-label"),
-            form.secret.clone(),
-        ))
-        .child(labeled_input(
-            theme,
-            i18n.text("add-issuer-label"),
-            form.issuer.clone(),
-        ))
-        .child(labeled_input(
-            theme,
-            i18n.text("add-note-label"),
-            form.note.clone(),
-        ))
-        .children((!form.show_advanced).then(|| {
-            div().flex().child(ghost_button(
-                theme,
-                i18n.text("add-advanced"),
-                cx.listener(RootView::show_add_advanced_options),
-            ))
-        }))
-        .children(advanced_options)
-}
-
-fn add_form_scan_panel(
-    theme: Theme,
-    form: &AddForm,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .text_size(px(13.0))
-                .text_color(theme.muted_text)
-                .whitespace_normal()
-                .child(i18n.text("add-scan-help")),
-        )
-        .child(camera_preview_panel(theme, form.qr_preview.clone(), i18n))
-        .children(form.qr_status.as_ref().map(|status| {
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.muted_text)
-                .whitespace_normal()
-                .child(status.clone())
-        }))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .flex_wrap()
-                .gap_2()
-                .child(if form.qr_scanning {
-                    disabled_button(theme, i18n.text("import-scanning-camera")).into_any_element()
-                } else {
-                    primary_button(
-                        i18n.text("add-start-camera"),
-                        cx.listener(|this, _, window, cx| {
-                            this.start_add_qr_camera_scan(window, cx)
-                        }),
-                    )
-                    .into_any_element()
-                })
-                .children(form.qr_scanning.then(|| {
-                    secondary_button(
-                        i18n.text("import-cancel-scan"),
-                        cx.listener(RootView::cancel_add_qr_scan_from_ui),
-                    )
-                }))
-                .child(secondary_button(
-                    i18n.text("add-choose-qr-image"),
-                    cx.listener(RootView::choose_add_qr_image),
-                )),
-        )
-        .child(labeled_input_with_inline_action(
-            theme,
-            i18n.text("add-authenticator-uri-label"),
-            form.qr_uri.clone(),
-            primary_button(
-                i18n.text("add-use-uri"),
-                cx.listener(RootView::apply_add_uri_to_form),
-            )
-            .into_any_element(),
-        ))
-}
-
-fn add_form_footer(
-    theme: Theme,
-    form: &AddForm,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    div()
-        .flex_none()
-        .border_t_1()
-        .border_color(theme.border)
-        .px_4()
-        .py_2()
-        .flex()
-        .justify_between()
-        .items_center()
-        .gap_2()
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .children((form.mode == AddFormMode::ReviewQr).then(|| {
-                    secondary_button(
-                        i18n.text("add-scan-again"),
-                        cx.listener(|this, _, window, cx| {
-                            this.start_add_qr_camera_scan(window, cx)
-                        }),
-                    )
-                })),
-        )
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(secondary_button(
-                    i18n.text("action-cancel"),
-                    cx.listener(RootView::cancel_add_form),
-                ))
-                .children((form.mode != AddFormMode::ScanQr).then(|| {
-                    primary_button(
-                        i18n.text("add-save-code"),
-                        cx.listener(RootView::submit_add_form),
-                    )
-                })),
-        )
-}
-
-fn advanced_option_row(
-    theme: Theme,
-    label: impl Into<SharedString>,
-    control: AnyElement,
-) -> impl IntoElement {
-    let label = label.into();
-
-    div()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .px_3()
-        .py_2()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .child(div().text_color(theme.muted_text).child(label))
-        .child(control)
-}
-
-fn labeled_input(
-    theme: Theme,
-    label: impl Into<SharedString>,
-    input: Entity<TextInput>,
-) -> impl IntoElement {
-    let label = label.into();
-
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().text_color(theme.muted_text).child(label))
-        .child(input)
-}
-
-fn labeled_input_with_action(
-    theme: Theme,
-    label: impl Into<SharedString>,
-    input: Entity<TextInput>,
-    action: AnyElement,
-) -> impl IntoElement {
-    let label = label.into();
-
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(div().text_color(theme.muted_text).child(label))
-                .child(action),
-        )
-        .child(input)
-}
-
-fn labeled_input_with_inline_action(
-    theme: Theme,
-    label: impl Into<SharedString>,
-    input: Entity<TextInput>,
-    action: AnyElement,
-) -> impl IntoElement {
-    let label = label.into();
-
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().text_color(theme.muted_text).child(label))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().flex_1().min_w_0().child(input))
-                .child(action),
-        )
-}
-
-fn delete_confirmation(
-    _theme: Theme,
-    id: String,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    let confirm_id = id.clone();
-    div()
-        .p(px(18.0))
-        .flex()
-        .flex_col()
-        .gap_4()
-        .child(i18n.text("delete-warning"))
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(secondary_button(
-                    i18n.text("action-cancel"),
-                    cx.listener(RootView::cancel_delete),
-                ))
-                .child(danger_button(
-                    i18n.text("action-confirm"),
-                    cx.listener(move |this, _, _, cx| this.confirm_delete(confirm_id.clone(), cx)),
-                )),
-        )
-}
-
-fn reset_confirmation(theme: Theme, i18n: &I18n, cx: &mut Context<RootView>) -> impl IntoElement {
-    div()
-        .p(px(18.0))
-        .flex()
-        .flex_col()
-        .gap_4()
-        .child(i18n.text("reset-warning"))
-        .child(
-            div()
-                .text_color(theme.danger)
-                .child(i18n.text("reset-danger-warning")),
-        )
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(secondary_button(
-                    i18n.text("action-cancel"),
-                    cx.listener(RootView::cancel_local_reset),
-                ))
-                .child(danger_button(
-                    i18n.text("action-confirm-reset"),
-                    cx.listener(RootView::confirm_local_reset),
-                )),
-        )
 }
 
 fn fallback_consent(
@@ -9828,1361 +7567,5 @@ fn highlighted_text(text: &str, query: &str, theme: Theme) -> AnyElement {
         .into_any_element()
 }
 
-fn choice_button(
-    theme: Theme,
-    label: &'static str,
-    selected: bool,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    choice_button_with_id(theme, label, label, selected, listener)
-}
-
-fn choice_button_with_id(
-    theme: Theme,
-    id: impl Into<String>,
-    label: impl Into<SharedString>,
-    selected: bool,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let id = id.into();
-    let label = label.into();
-
-    div()
-        .id(SharedString::from(format!("choice-{id}")))
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(if selected { theme.accent } else { theme.border })
-        .bg(if selected {
-            theme.panel_hover
-        } else {
-            theme.background
-        })
-        .text_color(if selected {
-            theme.text
-        } else {
-            theme.muted_text
-        })
-        .cursor_pointer()
-        .hover(move |style| style.bg(theme.panel_hover))
-        .active(|style| style.opacity(0.85))
-        .child(label)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
-            listener(event, window, cx);
-        })
-}
-
-fn ghost_button(
-    theme: Theme,
-    label: impl Into<SharedString>,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let label = label.into();
-
-    div()
-        .id(label.clone())
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .text_color(theme.muted_text)
-        .cursor_pointer()
-        .hover(move |style| style.bg(theme.panel_hover).text_color(theme.text))
-        .active(|style| style.opacity(0.85))
-        .child(label)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
-            listener(event, window, cx);
-        })
-}
-
-fn sync_toggle(
-    theme: Theme,
-    checked: bool,
-    loading: bool,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let track = if checked { theme.accent } else { theme.border };
-    let knob_x = if checked { px(20.0) } else { px(2.0) };
-
-    div()
-        .id("sync-toggle")
-        .relative()
-        .w(px(42.0))
-        .h(px(24.0))
-        .rounded(px(12.0))
-        .bg(track)
-        .border_1()
-        .border_color(if checked { theme.accent } else { theme.border })
-        .opacity(if loading { 0.62 } else { 1.0 })
-        .cursor_pointer()
-        .child(
-            div()
-                .absolute()
-                .left(knob_x)
-                .top(px(2.0))
-                .w(px(20.0))
-                .h(px(20.0))
-                .rounded(px(10.0))
-                .bg(theme.text),
-        )
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
-            if !loading {
-                listener(event, window, cx);
-            }
-        })
-}
-
-fn primary_button(
-    label: impl Into<SharedString>,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let label = label.into();
-    base_button(label.clone(), label, rgb(0x6d4aff), rgb(0xffffff), listener)
-}
-
-fn primary_button_with_id(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    base_button(id, label, rgb(0x6d4aff), rgb(0xffffff), listener)
-}
-
-fn disabled_button(theme: Theme, label: impl Into<SharedString>) -> impl IntoElement {
-    let label = label.into();
-
-    div()
-        .id(label.clone())
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .bg(theme.panel_hover)
-        .text_color(theme.muted_text)
-        .opacity(0.62)
-        .child(label)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(|_, _, cx| cx.stop_propagation())
-}
-
-fn secondary_button(
-    label: impl Into<SharedString>,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let label = label.into();
-    base_button(label.clone(), label, rgb(0x2a2538), rgb(0xf4f0ff), listener)
-}
-
-fn secondary_button_with_id(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    base_button(id, label, rgb(0x2a2538), rgb(0xf4f0ff), listener)
-}
-
-fn danger_button(
-    label: impl Into<SharedString>,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let label = label.into();
-    base_button(label.clone(), label, rgb(0x40202a), rgb(0xffb6c5), listener)
-}
-
-fn danger_button_with_id(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    base_button(id, label, rgb(0x40202a), rgb(0xffb6c5), listener)
-}
-
-fn icon_button(
-    theme: Theme,
-    icon: LucideIcon,
-    id: impl Into<SharedString>,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let id = id.into();
-    div()
-        .id(id)
-        .w(px(34.0))
-        .h(px(34.0))
-        .rounded_md()
-        .bg(theme.panel_hover)
-        .text_color(theme.muted_text)
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .hover(move |style| style.text_color(theme.text))
-        .active(|style| style.opacity(0.85))
-        .child(lucide_icon(icon, 16.0))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
-            listener(event, window, cx);
-        })
-}
-
-fn lucide_icon(icon: LucideIcon, size: f32) -> impl IntoElement {
-    div()
-        .font_family("lucide")
-        .text_size(px(size))
-        .line_height(px(size))
-        .child(char::from(icon).to_string())
-}
-
-fn password_visibility_button(
-    theme: Theme,
-    id: &'static str,
-    visible: bool,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(SharedString::from(id))
-        .w(px(28.0))
-        .h(px(24.0))
-        .rounded_md()
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .hover(move |style| style.bg(theme.panel_hover))
-        .active(|style| style.opacity(0.85))
-        .text_color(if visible {
-            theme.text
-        } else {
-            theme.muted_text
-        })
-        .child(lucide_icon(
-            if visible {
-                LucideIcon::EyeOff
-            } else {
-                LucideIcon::Eye
-            },
-            16.0,
-        ))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
-            listener(event, window, cx);
-        })
-}
-
-fn base_button(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    background: gpui::Rgba,
-    text: gpui::Rgba,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let id = id.into();
-    let label = label.into();
-
-    div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .bg(background)
-        .text_color(text)
-        .cursor_pointer()
-        .active(|style| style.opacity(0.85))
-        .child(label)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
-            listener(event, window, cx);
-        })
-}
-
 #[cfg(test)]
-mod tests {
-    use super::{
-        AddFormValues, AutoProtonSyncAction, BARYON_APP_ICON_PNG, BARYON_ISSUES_URL,
-        BARYON_PROJECT_URL, DEFAULT_WINDOW_WIDTH, DigitStyle, IMPORT_SOURCE_ORDER,
-        ISSUER_FALLBACK_GRADIENT_SLICES, ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportRunReport,
-        ImportSource, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, PROTON_SIGNUP_URL,
-        ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS,
-        TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING,
-        TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH, about_baryon_unofficial_note,
-        about_baryon_version_label, add_form_item_from_authenticator_uri, app_lock_detail,
-        auto_proton_sync_action, backup_settings_detail, bool_from_setting, bool_setting_value,
-        compact_notification_error, countdown_label, dismiss_open_item_menu,
-        entry_form_payload_from_values, import_error_bad_password, import_error_needs_password,
-        import_failure_message, import_result_notification, import_run_detail,
-        import_source_allows_multiple_files, import_source_can_retry_with_password,
-        import_source_extension_error, import_source_file_hint, import_source_has_valid_extension,
-        import_source_instruction, import_source_label, import_source_provider_for_path,
-        import_source_supported, inferred_user_legacy_keyring_service_name, interpolate_rgba,
-        issuer_fallback_background, issuer_fallback_border, issuer_fallback_gradient_color,
-        issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
-        item_sync_indicator_enabled, language_label, language_preference_label,
-        last_backup_relative_label, looks_like_supported_authenticator_uri, next_focus_index,
-        ordered_ids_after_drag_drop, ordered_ids_after_move, parse_keyring_fallback_service_names,
-        preferred_ui_font_family_for_language, privacy_overlay_visible,
-        proton_key_unlock_failure_notification, proton_sync_intro_visible,
-        proton_sync_toggle_checked, proton_sync_toggle_loading, requires_proton_key_unlock,
-        selected_token_index, settings_row_has_separator, sync_summary_message, text_input_theme,
-        theme_is_light, token_drag_autoscroll_delta,
-    };
-    use crate::i18n::{I18n, LanguagePreference};
-    use crate::state::{AppStatus, AuthenticatorItemViewModel};
-    use authenticator_app::{ImportProvider, SyncSummary};
-    use authenticator_domain::{EntryType, OtpAlgorithm};
-    use authenticator_security::StorageKeySource;
-    use gpui::{Bounds, point, px, rgb, rgba};
-    use std::path::PathBuf;
-
-    #[test]
-    fn issuer_initials_match_original_otp_logo_fallback() {
-        assert_eq!(issuer_initials("Proton Mail"), "P");
-        assert_eq!(issuer_initials("GitHub"), "G");
-        assert_eq!(issuer_initials("  "), "-");
-        assert_eq!(issuer_initials("42 services"), "4");
-        assert_eq!(issuer_initials("Яндекс"), "-");
-    }
-
-    #[test]
-    fn issuer_icon_url_uses_original_issuer_mapper_catalog() {
-        assert_eq!(
-            issuer_icon_url("protonMail").as_deref(),
-            Some("https://proton.me/favicons/apple-touch-icon.png")
-        );
-        assert!(issuer_icon_url("non existing domain").is_none());
-        assert!(issuer_icon_url(" ").is_none());
-    }
-
-    #[test]
-    fn issuer_fallback_gradient_uses_purple_top_and_warm_bottom() {
-        let theme = crate::theme::Theme::dark();
-        let middle =
-            issuer_fallback_gradient_color(theme, ISSUER_FALLBACK_GRADIENT_SLICES / 2).to_rgb();
-        let top = theme.accent.to_rgb();
-        let bottom = issuer_fallback_warm_bottom().to_rgb();
-
-        assert_eq!(issuer_fallback_gradient_color(theme, 0), theme.accent);
-        assert_eq!(
-            issuer_fallback_gradient_color(theme, ISSUER_FALLBACK_GRADIENT_SLICES - 1),
-            issuer_fallback_warm_bottom()
-        );
-        assert_eq!(
-            issuer_fallback_warm_bottom(),
-            rgb(ISSUER_FALLBACK_WARM_BOTTOM_HEX).into()
-        );
-        assert!(middle.r > top.r && middle.r < bottom.r);
-        assert!(middle.g > top.g && middle.g < bottom.g);
-        assert!(middle.b < top.b && middle.b > bottom.b);
-    }
-
-    #[test]
-    fn issuer_fallback_gradient_interpolation_clamps_bounds() {
-        let start = rgba(0x000000ff);
-        let end = rgba(0xffffffff);
-
-        assert_eq!(interpolate_rgba(start, end, -1.0), start);
-        assert_eq!(interpolate_rgba(start, end, 2.0), end);
-    }
-
-    #[test]
-    fn issuer_fallback_light_theme_uses_darker_badge_background() {
-        let light = crate::theme::Theme::light();
-        let dark = crate::theme::Theme::dark();
-
-        let light_badge = issuer_fallback_background(light).to_rgb();
-        let light_hover = light.panel_hover.to_rgb();
-
-        assert!(theme_is_light(light));
-        assert!(!theme_is_light(dark));
-        assert!(light_badge.r < light_hover.r);
-        assert!(light_badge.g < light_hover.g);
-        assert!(light_badge.b < light_hover.b);
-        assert_eq!(issuer_fallback_border(light), rgb(0xd6cbed).into());
-        assert_eq!(issuer_fallback_background(dark), dark.panel_hover);
-    }
-
-    #[test]
-    fn sync_indicator_matches_original_unsynced_item_rule() {
-        assert!(item_sync_indicator_enabled(true, false));
-        assert!(!item_sync_indicator_enabled(true, true));
-        assert!(!item_sync_indicator_enabled(false, false));
-    }
-
-    #[test]
-    fn embedded_baryon_icon_is_png_for_ui_surfaces() {
-        assert_eq!(&BARYON_APP_ICON_PNG[0..8], b"\x89PNG\r\n\x1a\n");
-    }
-
-    #[test]
-    fn about_baryon_copy_is_stable() {
-        let i18n = I18n::new(LanguagePreference::English);
-        assert_eq!(
-            about_baryon_version_label(&i18n),
-            format!("Version {}", env!("CARGO_PKG_VERSION"))
-        );
-        assert_eq!(
-            about_baryon_unofficial_note(&i18n),
-            "Unofficial native authenticator client for Proton Authenticator sync."
-        );
-    }
-
-    #[test]
-    fn support_links_are_stable() {
-        assert!(BARYON_PROJECT_URL.contains("rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt"));
-        assert_eq!(
-            BARYON_ISSUES_URL,
-            "https://radicle.network/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt/issues"
-        );
-        assert_eq!(PROTON_SIGNUP_URL, "https://account.proton.me/signup");
-    }
-
-    #[test]
-    fn keyring_fallback_service_names_parse_comma_separated_env_value() {
-        assert_eq!(
-            parse_keyring_fallback_service_names(" legacy.one,legacy.two, legacy.one ,, "),
-            vec!["legacy.one".to_string(), "legacy.two".to_string()]
-        );
-    }
-
-    #[test]
-    fn inferred_legacy_keyring_service_name_matches_old_local_namespace() {
-        assert_eq!(
-            inferred_user_legacy_keyring_service_name("alice", true),
-            Some("dev.alice.baryon.dev".to_string())
-        );
-        assert_eq!(
-            inferred_user_legacy_keyring_service_name("alice", false),
-            Some("dev.alice.baryon".to_string())
-        );
-        assert_eq!(
-            inferred_user_legacy_keyring_service_name("bad/user", true),
-            None
-        );
-    }
-
-    #[test]
-    fn text_inputs_follow_current_theme_colors() {
-        let theme = crate::theme::Theme::light();
-        let input_theme = text_input_theme(theme);
-
-        assert_eq!(input_theme.background, theme.background);
-        assert_eq!(input_theme.border, theme.border);
-        assert_eq!(input_theme.focused_border, theme.accent);
-        assert_eq!(input_theme.text, theme.text);
-        assert_eq!(input_theme.placeholder, theme.muted_text);
-    }
-
-    #[test]
-    fn countdown_label_displays_remaining_seconds() {
-        assert_eq!(countdown_label(30), "30");
-        assert_eq!(countdown_label(7), "7");
-    }
-
-    #[test]
-    fn app_lock_detail_reports_current_storage_mode() {
-        let i18n = I18n::new(LanguagePreference::English);
-        assert!(app_lock_detail(Some(StorageKeySource::Password), &i18n).contains("Password"));
-        assert!(app_lock_detail(Some(StorageKeySource::Keyring), &i18n).contains("Secret Service"));
-        assert!(app_lock_detail(Some(StorageKeySource::Fallback), &i18n).contains("fallback"));
-    }
-
-    #[test]
-    fn backup_settings_detail_reports_last_backup_and_retention() {
-        let i18n = I18n::new(LanguagePreference::English);
-        let path = PathBuf::from("/tmp/baryon-backups");
-        let detail =
-            backup_settings_detail(Some(&path), Some(1_000_000), 1_000_000 + 86_400, &i18n);
-
-        assert!(detail.contains("/tmp/baryon-backups"));
-        assert!(detail.contains("Last backup: yesterday."));
-        assert!(detail.contains("Only the last 5 daily backups are kept."));
-        assert_eq!(
-            last_backup_relative_label(1_000_000, 1_000_000, &i18n),
-            "Last backup: today."
-        );
-    }
-
-    #[test]
-    fn import_source_order_matches_original_dropdown() {
-        let labels = IMPORT_SOURCE_ORDER
-            .iter()
-            .copied()
-            .map(import_source_label)
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            labels,
-            vec![
-                "2FAS",
-                "Aegis",
-                "Authy",
-                "Bitwarden",
-                "Ente",
-                "Google",
-                "LastPass",
-                "Microsoft",
-                "Proton Authenticator",
-                "Proton Pass"
-            ]
-        );
-        assert!(!import_source_supported(ImportSource::Authy));
-        assert!(!import_source_supported(ImportSource::Microsoft));
-    }
-
-    #[test]
-    fn import_source_guidance_matches_provider_contracts() {
-        assert!(import_source_allows_multiple_files(ImportSource::Google));
-        assert!(!import_source_allows_multiple_files(
-            ImportSource::ProtonAuthenticator
-        ));
-        assert!(import_source_instruction(ImportSource::Google)[1].contains("QR codes"));
-        assert!(import_source_file_hint(ImportSource::Google).contains("camera"));
-        assert!(import_source_file_hint(ImportSource::ProtonPass).contains(".zip"));
-        assert!(import_source_can_retry_with_password(ImportSource::TwoFas));
-        assert!(import_source_can_retry_with_password(ImportSource::Aegis));
-        assert!(import_source_can_retry_with_password(ImportSource::Ente));
-        assert!(import_source_can_retry_with_password(
-            ImportSource::ProtonAuthenticator
-        ));
-        assert!(!import_source_can_retry_with_password(
-            ImportSource::Bitwarden
-        ));
-        assert_eq!(
-            import_source_provider_for_path(
-                ImportSource::Aegis,
-                &PathBuf::from("vault.txt"),
-                false
-            ),
-            Some(ImportProvider::AegisTxt)
-        );
-        assert_eq!(
-            import_source_provider_for_path(
-                ImportSource::Aegis,
-                &PathBuf::from("vault.json"),
-                false
-            ),
-            Some(ImportProvider::AegisJson)
-        );
-        assert_eq!(
-            import_source_provider_for_path(
-                ImportSource::ProtonAuthenticator,
-                &PathBuf::from("authenticator.json"),
-                true
-            ),
-            Some(ImportProvider::ProtonAuthenticatorEncryptedJson)
-        );
-        assert!(import_error_needs_password(
-            "provider parser failed: MissingPassword"
-        ));
-        assert!(import_error_bad_password(
-            "provider parser failed: BadPassword"
-        ));
-    }
-
-    #[test]
-    fn import_source_provider_mapping_covers_supported_sources() {
-        for (source, path, has_password, provider) in [
-            (
-                ImportSource::TwoFas,
-                "backup.2fas",
-                false,
-                ImportProvider::TwoFas,
-            ),
-            (
-                ImportSource::Aegis,
-                "vault.json",
-                false,
-                ImportProvider::AegisJson,
-            ),
-            (
-                ImportSource::Aegis,
-                "vault.txt",
-                false,
-                ImportProvider::AegisTxt,
-            ),
-            (
-                ImportSource::Bitwarden,
-                "export.json",
-                false,
-                ImportProvider::BitwardenJson,
-            ),
-            (
-                ImportSource::Bitwarden,
-                "export.csv",
-                false,
-                ImportProvider::BitwardenCsv,
-            ),
-            (
-                ImportSource::Ente,
-                "ente.txt",
-                false,
-                ImportProvider::EnteTxt,
-            ),
-            (
-                ImportSource::Ente,
-                "ente.txt",
-                true,
-                ImportProvider::EnteEncrypted,
-            ),
-            (
-                ImportSource::Google,
-                "qr.png",
-                false,
-                ImportProvider::GoogleAuthenticatorQrImage,
-            ),
-            (
-                ImportSource::LastPass,
-                "lastpass.json",
-                false,
-                ImportProvider::LastPassJson,
-            ),
-            (
-                ImportSource::ProtonAuthenticator,
-                "authenticator.json",
-                false,
-                ImportProvider::ProtonAuthenticatorJson,
-            ),
-            (
-                ImportSource::ProtonAuthenticator,
-                "authenticator.json",
-                true,
-                ImportProvider::ProtonAuthenticatorEncryptedJson,
-            ),
-            (
-                ImportSource::ProtonPass,
-                "pass.zip",
-                false,
-                ImportProvider::ProtonPassZip,
-            ),
-        ] {
-            assert_eq!(
-                import_source_provider_for_path(source, &PathBuf::from(path), has_password),
-                Some(provider),
-                "{source:?} should map {path} to {provider:?}"
-            );
-        }
-
-        assert_eq!(
-            import_source_provider_for_path(
-                ImportSource::Authy,
-                &PathBuf::from("authy.json"),
-                false
-            ),
-            None
-        );
-        assert_eq!(
-            import_source_provider_for_path(
-                ImportSource::Microsoft,
-                &PathBuf::from("microsoft.json"),
-                false
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn import_source_validates_file_extensions_before_parsing() {
-        assert!(import_source_has_valid_extension(
-            ImportSource::TwoFas,
-            &PathBuf::from("backup.2fas")
-        ));
-        assert!(import_source_has_valid_extension(
-            ImportSource::Aegis,
-            &PathBuf::from("vault.json")
-        ));
-        assert!(import_source_has_valid_extension(
-            ImportSource::Aegis,
-            &PathBuf::from("vault.TXT")
-        ));
-        assert!(import_source_has_valid_extension(
-            ImportSource::Bitwarden,
-            &PathBuf::from("export.csv")
-        ));
-        assert!(import_source_has_valid_extension(
-            ImportSource::Bitwarden,
-            &PathBuf::from("export.json")
-        ));
-        assert!(import_source_has_valid_extension(
-            ImportSource::Ente,
-            &PathBuf::from("ente.txt")
-        ));
-        assert!(import_source_has_valid_extension(
-            ImportSource::ProtonPass,
-            &PathBuf::from("pass.zip")
-        ));
-        assert!(import_source_has_valid_extension(
-            ImportSource::Google,
-            &PathBuf::from("qr.png")
-        ));
-        assert!(import_source_has_valid_extension(
-            ImportSource::Google,
-            &PathBuf::from("qr.jpg")
-        ));
-        assert!(import_source_has_valid_extension(
-            ImportSource::Google,
-            &PathBuf::from("qr.JPEG")
-        ));
-        assert!(import_source_has_valid_extension(
-            ImportSource::LastPass,
-            &PathBuf::from("lastpass.json")
-        ));
-        assert!(import_source_has_valid_extension(
-            ImportSource::ProtonAuthenticator,
-            &PathBuf::from("authenticator.json")
-        ));
-
-        assert!(!import_source_has_valid_extension(
-            ImportSource::TwoFas,
-            &PathBuf::from("backup.json")
-        ));
-        assert!(!import_source_has_valid_extension(
-            ImportSource::Aegis,
-            &PathBuf::from("vault.csv")
-        ));
-        assert!(!import_source_has_valid_extension(
-            ImportSource::Bitwarden,
-            &PathBuf::from("export.txt")
-        ));
-        assert!(!import_source_has_valid_extension(
-            ImportSource::Ente,
-            &PathBuf::from("ente.json")
-        ));
-        assert!(!import_source_has_valid_extension(
-            ImportSource::ProtonPass,
-            &PathBuf::from("pass.json")
-        ));
-        assert!(!import_source_has_valid_extension(
-            ImportSource::Google,
-            &PathBuf::from("qr.webp")
-        ));
-        let i18n = I18n::new(LanguagePreference::English);
-        assert_eq!(
-            import_source_extension_error(ImportSource::Aegis, &PathBuf::from("vault.csv"), &i18n),
-            Some("vault.csv: Aegis import expects .json / .txt.".to_string())
-        );
-        assert_eq!(
-            import_source_extension_error(ImportSource::Authy, &PathBuf::from("authy.json"), &i18n),
-            Some("authy.json: Authy import is not supported.".to_string())
-        );
-    }
-
-    #[test]
-    fn import_report_detail_keeps_modal_retry_information() {
-        let report = ImportRunReport {
-            files: 2,
-            imported: 3,
-            skipped: 1,
-            failed_files: vec!["bad.png: QR code was not found".to_string()],
-            skipped_examples: vec!["row 4: missing secret".to_string()],
-        };
-        let i18n = I18n::new(LanguagePreference::English);
-        let detail = import_run_detail(&report, &i18n);
-
-        assert!(detail.contains("Imported 3 entries from 2 file(s)."));
-        assert!(detail.contains("Skipped 1."));
-        assert!(detail.contains("Failed files: 1."));
-        assert!(detail.contains("bad.png: QR code was not found"));
-        assert!(detail.contains("row 4: missing secret"));
-        assert_eq!(
-            import_failure_message(
-                ImportSource::ProtonAuthenticator,
-                "vault.json",
-                "password is required for this import",
-                &i18n,
-            ),
-            "Proton Authenticator needs a password. Enter it and choose the file again."
-        );
-    }
-
-    #[test]
-    fn import_result_notifications_match_original_style() {
-        let i18n = I18n::new(LanguagePreference::English);
-        assert_eq!(
-            import_result_notification(
-                &ImportRunReport {
-                    files: 1,
-                    imported: 1,
-                    ..ImportRunReport::default()
-                },
-                &i18n
-            ),
-            "Imported 1 code"
-        );
-        assert_eq!(
-            import_result_notification(
-                &ImportRunReport {
-                    files: 2,
-                    imported: 3,
-                    skipped: 2,
-                    ..ImportRunReport::default()
-                },
-                &i18n
-            ),
-            "Imported 3 codes; 2 items skipped"
-        );
-        assert_eq!(
-            import_result_notification(&ImportRunReport::default(), &i18n),
-            "Nothing to import"
-        );
-        assert_eq!(
-            import_result_notification(
-                &ImportRunReport {
-                    files: 1,
-                    failed_files: vec!["bad.json: provider parser failed".to_string()],
-                    ..ImportRunReport::default()
-                },
-                &i18n
-            ),
-            "Codes from the selected file could not be imported"
-        );
-    }
-
-    #[test]
-    fn item_display_name_uses_available_fields() {
-        assert_eq!(item_display_name("Proton", "alice"), "Proton / alice");
-        assert_eq!(item_display_name("Proton", ""), "Proton");
-        assert_eq!(item_display_name("", "alice"), "alice");
-        assert_eq!(item_display_name("", ""), "code");
-    }
-
-    #[test]
-    fn selected_token_index_prefers_selected_or_first_visible_item() {
-        let items = vec![
-            AuthenticatorItemViewModel {
-                id: "a".to_string(),
-                issuer: "A".to_string(),
-                name: "alice".to_string(),
-                current_code: "111111".to_string(),
-                next_code: "222222".to_string(),
-                period: 30,
-                remaining_seconds: 12,
-                has_sync_metadata: false,
-            },
-            AuthenticatorItemViewModel {
-                id: "b".to_string(),
-                issuer: "B".to_string(),
-                name: "bob".to_string(),
-                current_code: "333333".to_string(),
-                next_code: "444444".to_string(),
-                period: 30,
-                remaining_seconds: 11,
-                has_sync_metadata: false,
-            },
-        ];
-
-        assert_eq!(selected_token_index(&items, Some("b")), Some(1));
-        assert_eq!(selected_token_index(&items, Some("missing")), Some(0));
-        assert_eq!(selected_token_index(&items, None), Some(0));
-        assert_eq!(selected_token_index(&[], Some("missing")), None);
-    }
-
-    #[test]
-    fn item_menu_dismissal_reports_when_state_changed() {
-        let mut open = Some("item-1".to_string());
-        assert!(dismiss_open_item_menu(&mut open));
-        assert_eq!(open, None);
-        assert!(!dismiss_open_item_menu(&mut open));
-    }
-
-    #[test]
-    fn proton_auth_status_badge_labels_are_stable() {
-        assert_eq!(ProtonAuthStatus::SignedOut.badge_label(), "Not signed in");
-        assert_eq!(
-            ProtonAuthStatus::AwaitingSecondFactor {
-                username: "alice@example.test".to_string()
-            }
-            .badge_label(),
-            "2FA required"
-        );
-        assert_eq!(
-            ProtonAuthStatus::Authenticated {
-                username: "alice@example.test".to_string()
-            }
-            .badge_label(),
-            "Connected"
-        );
-    }
-
-    #[test]
-    fn proton_sync_toggle_matches_original_sync_state_contract() {
-        assert!(!proton_sync_toggle_checked(
-            &ProtonAuthStatus::SignedOut,
-            false
-        ));
-        assert!(proton_sync_toggle_checked(
-            &ProtonAuthStatus::Authenticated {
-                username: "alice@example.test".to_string()
-            },
-            true
-        ));
-        assert!(proton_sync_toggle_checked(
-            &ProtonAuthStatus::Error {
-                message: "temporarily offline".to_string()
-            },
-            true
-        ));
-        assert!(!proton_sync_toggle_checked(
-            &ProtonAuthStatus::Error {
-                message: "sign-in failed".to_string()
-            },
-            false
-        ));
-        assert!(!proton_sync_toggle_loading(
-            &ProtonAuthStatus::Authenticated {
-                username: "alice@example.test".to_string()
-            },
-            false
-        ));
-        assert!(proton_sync_toggle_loading(
-            &ProtonAuthStatus::Busy {
-                message: "Disabling device sync…".to_string()
-            },
-            false
-        ));
-        assert!(proton_sync_toggle_loading(
-            &ProtonAuthStatus::SignedOut,
-            true
-        ));
-    }
-
-    #[test]
-    fn proton_key_unlock_copy_stays_compact_for_modal_layout() {
-        assert!(!proton_sync_intro_visible(
-            &ProtonAuthStatus::Authenticated {
-                username: "alice@example.test".to_string()
-            },
-            true
-        ));
-        assert!(proton_sync_intro_visible(
-            &ProtonAuthStatus::SignedOut,
-            false
-        ));
-        let i18n = I18n::new(LanguagePreference::English);
-        let help = i18n.text("sync-key-unlock-help");
-        assert!(help.len() < 140);
-        assert!(!help.contains('\n'));
-    }
-
-    #[test]
-    fn automatic_proton_sync_starts_only_when_session_and_storage_are_ready() {
-        assert_eq!(
-            auto_proton_sync_action(true, true, false),
-            AutoProtonSyncAction::Start
-        );
-        assert_eq!(
-            auto_proton_sync_action(true, true, true),
-            AutoProtonSyncAction::Queue
-        );
-        assert_eq!(
-            auto_proton_sync_action(false, true, false),
-            AutoProtonSyncAction::Skip
-        );
-        assert_eq!(
-            auto_proton_sync_action(true, false, false),
-            AutoProtonSyncAction::Skip
-        );
-    }
-
-    #[test]
-    fn ready_tab_labels_are_stable() {
-        assert_eq!(ReadyTab::Tokens.label(), "Tokens");
-        assert_eq!(ReadyTab::Settings.label(), "Settings");
-    }
-
-    #[test]
-    fn privacy_overlay_only_covers_ready_inactive_windows() {
-        assert!(privacy_overlay_visible(true, false, &AppStatus::Ready));
-        assert!(privacy_overlay_visible(true, false, &AppStatus::Syncing));
-        assert!(!privacy_overlay_visible(false, false, &AppStatus::Ready));
-        assert!(!privacy_overlay_visible(true, true, &AppStatus::Ready));
-        assert!(privacy_overlay_visible(true, false, &AppStatus::Locked));
-        assert!(!privacy_overlay_visible(
-            true,
-            false,
-            &AppStatus::NeedsFallbackConsent {
-                reason: "Secret Service unavailable".to_string()
-            }
-        ));
-        assert!(!privacy_overlay_visible(
-            true,
-            false,
-            &AppStatus::Error("failed".to_string())
-        ));
-    }
-
-    #[test]
-    fn persisted_ui_setting_values_match_original_keys() {
-        assert_eq!(DigitStyle::Plain.as_setting(), "plain");
-        assert_eq!(DigitStyle::Boxed.as_setting(), "boxed");
-        assert_eq!(DigitStyle::from_setting("plain"), Some(DigitStyle::Plain));
-        assert_eq!(DigitStyle::from_setting("boxed"), Some(DigitStyle::Boxed));
-        assert_eq!(DigitStyle::from_setting("cards"), None);
-
-        assert_eq!(bool_setting_value(true), "true");
-        assert_eq!(bool_setting_value(false), "false");
-        assert_eq!(bool_from_setting("true"), Some(true));
-        assert_eq!(bool_from_setting("0"), Some(false));
-        assert_eq!(bool_from_setting("maybe"), None);
-    }
-
-    #[test]
-    fn cjk_languages_prefer_available_cjk_ui_fonts() {
-        let fonts = vec![
-            "Noto Sans JP".to_string(),
-            "IPAPGothic".to_string(),
-            "M+1 Nerd Font Propo".to_string(),
-            "Droid Sans Fallback".to_string(),
-            "Noto Sans CJK SC".to_string(),
-        ];
-
-        assert_eq!(
-            preferred_ui_font_family_for_language(LanguagePreference::Japanese, &fonts)
-                .map(|family| family.to_string()),
-            Some("IPAPGothic".to_string())
-        );
-        assert_eq!(
-            preferred_ui_font_family_for_language(LanguagePreference::ChineseSimplified, &fonts)
-                .map(|family| family.to_string()),
-            Some("Noto Sans CJK SC".to_string())
-        );
-        assert!(
-            preferred_ui_font_family_for_language(LanguagePreference::English, &fonts).is_none()
-        );
-        assert!(preferred_ui_font_family_for_language(LanguagePreference::Japanese, &[]).is_none());
-    }
-
-    #[test]
-    fn language_labels_use_native_names() {
-        let i18n = I18n::new(LanguagePreference::Russian);
-
-        assert_eq!(
-            language_preference_label(LanguagePreference::System, &i18n),
-            "Системный"
-        );
-        assert_eq!(
-            language_label(LanguagePreference::English, &i18n),
-            "English"
-        );
-        assert_eq!(
-            language_label(LanguagePreference::Russian, &i18n),
-            "Русский"
-        );
-        assert_eq!(
-            language_label(LanguagePreference::Japanese, &i18n),
-            "日本語"
-        );
-        assert_eq!(
-            language_label(LanguagePreference::ChineseSimplified, &i18n),
-            "简体中文"
-        );
-        assert_eq!(
-            language_label(LanguagePreference::ChineseTraditional, &i18n),
-            "繁體中文"
-        );
-        assert_eq!(
-            language_label(LanguagePreference::Spanish, &i18n),
-            "Español"
-        );
-        assert_eq!(language_label(LanguagePreference::German, &i18n), "Deutsch");
-    }
-
-    #[test]
-    fn settings_rows_separate_only_between_rows() {
-        assert!(!settings_row_has_separator(0, 0));
-        assert!(!settings_row_has_separator(0, 1));
-        assert!(settings_row_has_separator(0, 3));
-        assert!(settings_row_has_separator(1, 3));
-        assert!(!settings_row_has_separator(2, 3));
-    }
-
-    #[test]
-    fn entry_form_payload_preserves_totp_advanced_options() {
-        let i18n = I18n::new(LanguagePreference::English);
-        let payload = entry_form_payload_from_values(
-            AddFormValues {
-                entry_type: EntryType::Totp,
-                issuer: " GitHub ".to_string(),
-                name: " alice@example.test ".to_string(),
-                secret: " JBSWY3DPEHPK3PXP ".to_string(),
-                note: "work account".to_string(),
-                period: 60,
-                digits: 8,
-                algorithm: OtpAlgorithm::Sha512,
-            },
-            &i18n,
-        )
-        .unwrap();
-
-        assert_eq!(payload.entry_type, EntryType::Totp);
-        assert_eq!(payload.issuer, "GitHub");
-        assert_eq!(payload.name, "alice@example.test");
-        assert_eq!(payload.secret, "JBSWY3DPEHPK3PXP");
-        assert_eq!(payload.note, "work account");
-        assert_eq!(payload.period, 60);
-        assert_eq!(payload.digits, 8);
-        assert_eq!(payload.algorithm, OtpAlgorithm::Sha512);
-    }
-
-    #[test]
-    fn entry_form_payload_normalizes_steam_options() {
-        let i18n = I18n::new(LanguagePreference::English);
-        let payload = entry_form_payload_from_values(
-            AddFormValues {
-                entry_type: EntryType::Steam,
-                issuer: "Ignored".to_string(),
-                name: "Steam account".to_string(),
-                secret: "J5GEIX2TIVBVERKU".to_string(),
-                note: String::new(),
-                period: 60,
-                digits: 8,
-                algorithm: OtpAlgorithm::Sha512,
-            },
-            &i18n,
-        )
-        .unwrap();
-
-        assert_eq!(payload.entry_type, EntryType::Steam);
-        assert_eq!(payload.issuer, "Steam");
-        assert_eq!(payload.period, 30);
-        assert_eq!(payload.digits, 5);
-        assert_eq!(payload.algorithm, OtpAlgorithm::Sha1);
-    }
-
-    #[test]
-    fn entry_form_payload_rejects_authenticator_uri_in_manual_secret() {
-        let i18n = I18n::new(LanguagePreference::English);
-        let error = entry_form_payload_from_values(AddFormValues {
-            entry_type: EntryType::Totp,
-            issuer: String::new(),
-            name: String::new(),
-            secret: "otpauth://totp/GitHub%3Aalice%40example.test?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&algorithm=SHA256&digits=8&period=60".to_string(),
-            note: "from uri".to_string(),
-            period: 30,
-            digits: 6,
-            algorithm: OtpAlgorithm::Sha1,
-        }, &i18n)
-        .unwrap_err();
-
-        assert!(error.contains("QR / URI"));
-    }
-
-    #[test]
-    fn authenticator_uri_detection_accepts_supported_schemes_only() {
-        assert!(looks_like_supported_authenticator_uri(
-            "otpauth://totp/Test?secret=ABC"
-        ));
-        assert!(looks_like_supported_authenticator_uri(" steam://ABC "));
-        assert!(looks_like_supported_authenticator_uri(
-            "OTPAUTH://totp/Test?secret=ABC"
-        ));
-        assert!(!looks_like_supported_authenticator_uri("JBSWY3DPEHPK3PXP"));
-    }
-
-    #[test]
-    fn add_form_uri_helper_rejects_google_migration_qr() {
-        let i18n = I18n::new(LanguagePreference::English);
-        let error = add_form_item_from_authenticator_uri(
-            "otpauth-migration://offline?data=abc",
-            String::new(),
-            &i18n,
-        )
-        .unwrap_err();
-
-        assert!(error.contains("Use Import"));
-    }
-
-    #[test]
-    fn add_form_uri_helper_accepts_single_otpauth_qr() {
-        let i18n = I18n::new(LanguagePreference::English);
-        let item = add_form_item_from_authenticator_uri(
-            "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example&algorithm=SHA256&digits=8&period=60",
-            "from qr".to_string(),
-            &i18n,
-        )
-        .unwrap();
-
-        assert_eq!(item.entry_type, EntryType::Totp);
-        assert_eq!(item.issuer, "Example");
-        assert_eq!(item.name, "alice");
-        assert_eq!(item.secret, "JBSWY3DPEHPK3PXP");
-        assert_eq!(item.note, "from qr");
-        assert_eq!(item.period, 60);
-        assert_eq!(item.digits, 8);
-        assert_eq!(item.algorithm, OtpAlgorithm::Sha256);
-    }
-
-    #[test]
-    fn default_window_token_grid_fits_two_cards() {
-        let grid_width = DEFAULT_WINDOW_WIDTH
-            - READY_SIDEBAR_WIDTH
-            - TOKEN_GRID_LEFT_PADDING
-            - TOKEN_GRID_RIGHT_PADDING
-            - TOKEN_GRID_SCROLLBAR_WIDTH;
-        let two_columns = TOKEN_CARD_BASIS * 2.0 + TOKEN_GRID_GAP;
-        let three_columns = TOKEN_CARD_BASIS * 3.0 + TOKEN_GRID_GAP * 2.0;
-
-        assert!(two_columns <= grid_width);
-        assert!(three_columns > grid_width);
-        assert_eq!(
-            TOKEN_GRID_RIGHT_PADDING + TOKEN_GRID_SCROLLBAR_WIDTH,
-            TOKEN_GRID_LEFT_PADDING
-        );
-    }
-
-    #[test]
-    fn reorder_helpers_move_items_by_action_or_drop_target() {
-        let ids = ["a", "b", "c", "d"]
-            .into_iter()
-            .map(ToOwned::to_owned)
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            ordered_ids_after_move(&ids, "c", super::MoveDirection::Up).unwrap(),
-            vec!["a", "c", "b", "d"]
-        );
-        assert_eq!(
-            ordered_ids_after_move(&ids, "b", super::MoveDirection::Down).unwrap(),
-            vec!["a", "c", "b", "d"]
-        );
-        assert!(ordered_ids_after_move(&ids, "a", super::MoveDirection::Up).is_none());
-        assert!(ordered_ids_after_move(&ids, "missing", super::MoveDirection::Down).is_none());
-
-        assert_eq!(
-            ordered_ids_after_drag_drop(&ids, "a", "c").unwrap(),
-            vec!["b", "c", "a", "d"]
-        );
-        assert_eq!(
-            ordered_ids_after_drag_drop(&ids, "d", "b").unwrap(),
-            vec!["a", "d", "b", "c"]
-        );
-        assert!(ordered_ids_after_drag_drop(&ids, "b", "b").is_none());
-        assert!(ordered_ids_after_drag_drop(&ids, "missing", "b").is_none());
-    }
-
-    #[test]
-    fn drag_autoscroll_delta_uses_top_and_bottom_edges() {
-        let bounds = Bounds::from_corners(point(px(0.0), px(100.0)), point(px(300.0), px(500.0)));
-
-        assert_eq!(
-            token_drag_autoscroll_delta(px(110.0), bounds),
-            px(TOKEN_DRAG_AUTOSCROLL_STEP)
-        );
-        assert_eq!(token_drag_autoscroll_delta(px(250.0), bounds), px(0.0));
-        assert_eq!(
-            token_drag_autoscroll_delta(px(490.0), bounds),
-            -px(TOKEN_DRAG_AUTOSCROLL_STEP)
-        );
-    }
-
-    #[test]
-    fn tab_focus_index_wraps_in_both_directions() {
-        assert_eq!(next_focus_index(0, None, false), None);
-        assert_eq!(next_focus_index(2, None, false), Some(0));
-        assert_eq!(next_focus_index(2, None, true), Some(1));
-        assert_eq!(next_focus_index(2, Some(0), false), Some(1));
-        assert_eq!(next_focus_index(2, Some(1), false), Some(0));
-        assert_eq!(next_focus_index(2, Some(1), true), Some(0));
-        assert_eq!(next_focus_index(2, Some(0), true), Some(1));
-    }
-
-    #[test]
-    fn notification_lifetime_clears_stale_toasts() {
-        let mut lifetime = NotificationLifetime::default();
-        let mut notification = Some("Proton 2FA accepted".to_string());
-
-        lifetime.advance(&mut notification);
-        assert_eq!(notification.as_deref(), Some("Proton 2FA accepted"));
-
-        for _ in 0..NOTIFICATION_VISIBLE_TICKS {
-            lifetime.advance(&mut notification);
-        }
-
-        assert_eq!(notification, None);
-    }
-
-    #[test]
-    fn sync_summary_message_reports_counts() {
-        let i18n = I18n::new(LanguagePreference::English);
-        let message = sync_summary_message(
-            &SyncSummary {
-                fetched_remote_entries: 3,
-                local_upserts: 2,
-                local_deletes: 1,
-                remote_creates: 4,
-                remote_updates: 5,
-                remote_deletes: 6,
-                remote_reorders: 7,
-                pending_order_retained: true,
-                ..SyncSummary::default()
-            },
-            &i18n,
-        );
-
-        assert!(message.contains("3 remote entries fetched"));
-        assert!(message.contains("2 local upserts"));
-        assert!(message.contains("6 remote deletes"));
-        assert!(message.contains("7 remote reorder requests replayed"));
-        assert!(message.contains("Local order is still queued"));
-    }
-
-    #[test]
-    fn key_unlock_detection_matches_proton_key_errors() {
-        assert!(requires_proton_key_unlock(
-            "Proton account has no unlocked user keys for Authenticator sync"
-        ));
-        assert!(requires_proton_key_unlock(
-            "At least one active user key exists, but none could be unlocked"
-        ));
-        assert!(requires_proton_key_unlock(
-            "unable to locate passphrase for user key EXconz8a"
-        ));
-        assert!(requires_proton_key_unlock(
-            "No passphrase found for address key EXconz8a"
-        ));
-        assert!(requires_proton_key_unlock(
-            "unable to unlock an active Proton user key with provided password"
-        ));
-        assert!(!requires_proton_key_unlock("network timeout"));
-    }
-
-    #[test]
-    fn key_unlock_failure_notification_hides_technical_key_ids() {
-        let i18n = I18n::new(LanguagePreference::English);
-        let message = proton_key_unlock_failure_notification(
-            "unable to locate passphrase for user key EXconz8aLRZhGm2wIInMhWSRjxuG8nddol3rW-WYltPOdKnKZLd8jKQ5saS5YVskokX0i0g-KOfFjNcrVrD1DQ==",
-            &i18n,
-        );
-
-        assert!(message.contains("Proton key unlock failed"));
-        assert!(message.contains("mailbox password"));
-        assert!(!message.contains("EXconz8a"));
-        assert!(message.len() < 120);
-    }
-
-    #[test]
-    fn key_unlock_failure_notification_preserves_http_errors_compactly() {
-        let i18n = I18n::new(LanguagePreference::English);
-        let raw = "HTTP status client error (422 Unprocessable Entity) for url (https://drive-api.proton.me/core/v4/keys/salts): {\"Code\":1234,\"Error\":\"Example\"}";
-        let message = proton_key_unlock_failure_notification(raw, &i18n);
-
-        assert!(message.contains("422"));
-        assert!(message.contains("core/v4/keys/salts"));
-        assert!(message.len() < 230);
-        assert!(compact_notification_error("", &i18n).contains("unknown Proton error"));
-    }
-
-    #[test]
-    fn key_unlock_failure_notification_names_wrong_proton_password() {
-        let i18n = I18n::new(LanguagePreference::English);
-        let raw = "HTTP status client error (422 Unprocessable Entity) for url (https://drive-api.proton.me/core/v4/users/unlock): {\"Code\":8002,\"Error\":\"Incorrect login credentials\"}";
-        let message = proton_key_unlock_failure_notification(raw, &i18n);
-
-        assert_eq!(message, "Proton password was not accepted. Try again.");
-    }
-}
+mod tests;

@@ -12,13 +12,13 @@ authenticator-storage.workspace = true
 authenticator-sync.workspace = true
 directories.workspace = true
 futures.workspace = true
-fluent-bundle.workspace = true
 gpui.workspace = true
+gpui-component.workspace = true
 lucide-icons.workspace = true
 proton-authenticator.workspace = true
 reqwest.workspace = true
+rust-i18n.workspace = true
 tokio.workspace = true
-unic-langid.workspace = true
 tracing.workspace = true
 unicode-segmentation = "1"
 

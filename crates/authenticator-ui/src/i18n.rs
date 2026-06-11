@@ -1,17 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
-use std::borrow::Cow;
-use unic_langid::LanguageIdentifier;
-
-const EN_US: &str = include_str!("../i18n/en-US.ftl");
-const RU: &str = include_str!("../i18n/ru.ftl");
-const JA: &str = include_str!("../i18n/ja.ftl");
-const ZH_HANS: &str = include_str!("../i18n/zh-Hans.ftl");
-const ZH_HANT: &str = include_str!("../i18n/zh-Hant.ftl");
-const ES: &str = include_str!("../i18n/es.ftl");
-const DE: &str = include_str!("../i18n/de.ftl");
-
 pub const LANGUAGE_CHOICES: [LanguagePreference; 8] = [
     LanguagePreference::System,
     LanguagePreference::English,
@@ -21,17 +9,6 @@ pub const LANGUAGE_CHOICES: [LanguagePreference; 8] = [
     LanguagePreference::ChineseTraditional,
     LanguagePreference::Spanish,
     LanguagePreference::German,
-];
-
-#[cfg(test)]
-pub const CATALOGS: &[(LanguagePreference, &str)] = &[
-    (LanguagePreference::English, EN_US),
-    (LanguagePreference::Russian, RU),
-    (LanguagePreference::Japanese, JA),
-    (LanguagePreference::ChineseSimplified, ZH_HANS),
-    (LanguagePreference::ChineseTraditional, ZH_HANT),
-    (LanguagePreference::Spanish, ES),
-    (LanguagePreference::German, DE),
 ];
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -75,52 +52,37 @@ impl LanguagePreference {
         }
     }
 
-    fn langid(self) -> &'static str {
+    fn locale(self) -> &'static str {
         match self.resolved() {
             Self::System | Self::English => "en-US",
             Self::Russian => "ru",
             Self::Japanese => "ja",
-            Self::ChineseSimplified => "zh-Hans",
-            Self::ChineseTraditional => "zh-Hant",
+            Self::ChineseSimplified => "zh-CN",
+            Self::ChineseTraditional => "zh-HK",
             Self::Spanish => "es",
             Self::German => "de",
-        }
-    }
-
-    fn source(self) -> &'static str {
-        match self.resolved() {
-            Self::System | Self::English => EN_US,
-            Self::Russian => RU,
-            Self::Japanese => JA,
-            Self::ChineseSimplified => ZH_HANS,
-            Self::ChineseTraditional => ZH_HANT,
-            Self::Spanish => ES,
-            Self::German => DE,
         }
     }
 }
 
 pub struct I18n {
-    bundle: FluentBundle<FluentResource>,
-    fallback: FluentBundle<FluentResource>,
+    language: LanguagePreference,
 }
 
 impl I18n {
     pub fn new(preference: LanguagePreference) -> Self {
+        rust_i18n::set_locale(preference.locale());
         Self {
-            bundle: build_bundle(preference),
-            fallback: build_bundle(LanguagePreference::English),
+            language: preference.resolved(),
         }
     }
 
     pub fn text(&self, id: &'static str) -> String {
-        self.format(id, None)
+        self.format(id, &[])
     }
 
     pub fn text_with_str(&self, id: &'static str, name: &'static str, value: &str) -> String {
-        let mut args = FluentArgs::new();
-        args.set(name, value);
-        self.format(id, Some(&args))
+        self.format(id, &[(name, value)])
     }
 
     pub fn text_with_two_str(
@@ -131,12 +93,13 @@ impl I18n {
         second_name: &'static str,
         second_value: &str,
     ) -> String {
-        let mut args = FluentArgs::new();
-        args.set(first_name, first_value);
-        args.set(second_name, second_value);
-        self.format(id, Some(&args))
+        self.format(
+            id,
+            &[(first_name, first_value), (second_name, second_value)],
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn text_with_three_str(
         &self,
         id: &'static str,
@@ -147,56 +110,95 @@ impl I18n {
         third_name: &'static str,
         third_value: &str,
     ) -> String {
-        let mut args = FluentArgs::new();
-        args.set(first_name, first_value);
-        args.set(second_name, second_value);
-        args.set(third_name, third_value);
-        self.format(id, Some(&args))
+        self.format(
+            id,
+            &[
+                (first_name, first_value),
+                (second_name, second_value),
+                (third_name, third_value),
+            ],
+        )
     }
 
     pub fn text_with_number(&self, id: &'static str, name: &'static str, value: i64) -> String {
-        let mut args = FluentArgs::new();
-        args.set(name, value);
-        self.format(id, Some(&args))
+        let value = value.to_string();
+        self.format(id, &[(name, value.as_str())])
     }
 
-    fn format(&self, id: &'static str, args: Option<&FluentArgs<'_>>) -> String {
-        format_from_bundle(&self.bundle, id, args)
-            .or_else(|| format_from_bundle(&self.fallback, id, args))
-            .unwrap_or_else(|| id.to_string())
+    fn format(&self, id: &'static str, args: &[(&'static str, &str)]) -> String {
+        let locale = self.language.locale();
+
+        if let Some(plural_key) = plural_translation_key(self.language, id, args)
+            && let Some(value) = format_translation(locale, &plural_key, args)
+        {
+            return value;
+        }
+
+        format_translation(locale, id, args).unwrap_or_else(|| id.to_string())
     }
 }
 
-fn build_bundle(language: LanguagePreference) -> FluentBundle<FluentResource> {
-    let langid: LanguageIdentifier = language
-        .langid()
-        .parse()
-        .expect("bundled language identifier is valid");
-    let resource =
-        FluentResource::try_new(language.source().to_string()).unwrap_or_else(|(_, errors)| {
-            panic!(
-                "bundled FTL for {:?} has parse errors: {errors:?}",
-                language
-            )
-        });
-    let mut bundle = FluentBundle::new(vec![langid]);
-    bundle.set_use_isolating(false);
-    bundle
-        .add_resource(resource)
-        .expect("bundled FTL resources contain unique message ids");
-    bundle
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PluralCategory {
+    One,
+    Few,
+    Other,
 }
 
-fn format_from_bundle(
-    bundle: &FluentBundle<FluentResource>,
+fn plural_category(language: LanguagePreference, count: i64) -> PluralCategory {
+    match language.resolved() {
+        LanguagePreference::Russian => {
+            let n = count.unsigned_abs();
+            let mod_10 = n % 10;
+            let mod_100 = n % 100;
+            if mod_10 == 1 && mod_100 != 11 {
+                PluralCategory::One
+            } else if (2..=4).contains(&mod_10) && !(12..=14).contains(&mod_100) {
+                PluralCategory::Few
+            } else {
+                PluralCategory::Other
+            }
+        }
+        LanguagePreference::English | LanguagePreference::Spanish | LanguagePreference::German => {
+            if count == 1 {
+                PluralCategory::One
+            } else {
+                PluralCategory::Other
+            }
+        }
+        LanguagePreference::System
+        | LanguagePreference::Japanese
+        | LanguagePreference::ChineseSimplified
+        | LanguagePreference::ChineseTraditional => PluralCategory::Other,
+    }
+}
+
+fn plural_translation_key(
+    language: LanguagePreference,
     id: &'static str,
-    args: Option<&FluentArgs<'_>>,
+    args: &[(&'static str, &str)],
 ) -> Option<String> {
-    let message = bundle.get_message(id)?;
-    let pattern = message.value()?;
-    let mut errors = Vec::new();
-    let value: Cow<'_, str> = bundle.format_pattern(pattern, args, &mut errors);
-    Some(value.into_owned())
+    let count = args
+        .iter()
+        .find(|(name, _)| *name == "count")
+        .and_then(|(_, value)| value.parse::<i64>().ok())?;
+    let suffix = match plural_category(language, count) {
+        PluralCategory::One => "one",
+        PluralCategory::Few => "few",
+        PluralCategory::Other => "other",
+    };
+    Some(format!("{id}.{suffix}"))
+}
+
+fn format_translation(locale: &str, key: &str, args: &[(&'static str, &str)]) -> Option<String> {
+    let pattern = crate::_rust_i18n_try_translate(locale, key)?;
+    if args.is_empty() {
+        return Some(pattern.into_owned());
+    }
+
+    let keys: Vec<&str> = args.iter().map(|(name, _)| *name).collect();
+    let values: Vec<String> = args.iter().map(|(_, value)| (*value).to_string()).collect();
+    Some(rust_i18n::replace_patterns(&pattern, &keys, &values))
 }
 
 fn detect_system_language() -> Option<LanguagePreference> {
@@ -291,14 +293,31 @@ mod tests {
     }
 
     #[test]
-    fn bundled_catalogs_parse_and_have_matching_ids() {
-        let english_ids = message_ids(EN_US);
+    fn rust_i18n_catalogs_are_loaded() {
+        let locales = rust_i18n::available_locales!();
+        for locale in ["de", "en-US", "es", "ja", "ru", "zh-CN", "zh-HK"] {
+            assert!(locales.contains(&locale), "{locale}");
+            assert!(
+                crate::_rust_i18n_try_translate(locale, "action-add").is_some(),
+                "{locale}"
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_files_have_matching_top_level_keys() {
+        let english_ids = catalog_keys(include_str!("../i18n/en-US.yml"));
         assert!(!english_ids.is_empty());
 
-        for (language, source) in CATALOGS {
-            FluentResource::try_new((*source).to_string())
-                .unwrap_or_else(|(_, errors)| panic!("{language:?}: {errors:?}"));
-            assert_eq!(message_ids(source), english_ids, "{language:?}");
+        for (locale, source) in [
+            ("de", include_str!("../i18n/de.yml")),
+            ("es", include_str!("../i18n/es.yml")),
+            ("ja", include_str!("../i18n/ja.yml")),
+            ("ru", include_str!("../i18n/ru.yml")),
+            ("zh-CN", include_str!("../i18n/zh-CN.yml")),
+            ("zh-HK", include_str!("../i18n/zh-HK.yml")),
+        ] {
+            assert_eq!(catalog_keys(source), english_ids, "{locale}");
         }
     }
 
@@ -316,23 +335,49 @@ mod tests {
         );
     }
 
-    fn message_ids(source: &str) -> BTreeSet<String> {
+    #[test]
+    fn plural_translations_use_locale_rules() {
+        let english = I18n::new(LanguagePreference::English);
+        assert_eq!(
+            english.text_with_number("import-code-count", "count", 1),
+            "1 code"
+        );
+        assert_eq!(
+            english.text_with_number("import-code-count", "count", 2),
+            "2 codes"
+        );
+
+        let russian = I18n::new(LanguagePreference::Russian);
+        assert_eq!(
+            russian.text_with_number("import-code-count", "count", 1),
+            "1 код"
+        );
+        assert_eq!(
+            russian.text_with_number("import-code-count", "count", 2),
+            "2 кода"
+        );
+        assert_eq!(
+            russian.text_with_number("import-code-count", "count", 5),
+            "5 кодов"
+        );
+    }
+
+    fn catalog_keys(source: &str) -> BTreeSet<String> {
         source
             .lines()
             .filter_map(|line| {
                 if line.starts_with(char::is_whitespace) {
                     return None;
                 }
-                let (id, _) = line.split_once('=')?;
-                let id = id.trim();
-                if id.is_empty()
-                    || id.starts_with('#')
-                    || !id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
-                {
-                    None
-                } else {
-                    Some(id.to_string())
+                let (id, _) = line.split_once(':')?;
+                if id == "_version" || id.is_empty() {
+                    return None;
                 }
+                assert!(
+                    id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-'),
+                    "{id}"
+                );
+                Some(id.to_string())
             })
             .collect()
     }
