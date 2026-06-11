@@ -18,6 +18,7 @@ use crate::components::selectors::{
     theme_mode_label, theme_mode_select_index, theme_mode_select_items, theme_mode_selector,
 };
 use crate::components::text_input::{TextInput, TextInputTheme, bind_keys as bind_text_input_keys};
+use crate::components::theme_bridge::{apply_component_theme, theme_is_light};
 use crate::gpui_http::BaryonGpuiHttpClient;
 use crate::i18n::{I18n, LanguagePreference};
 use crate::import_flow::{
@@ -58,7 +59,6 @@ use gpui_component::{
     notification::Notification,
     select::{SelectEvent, SelectState},
     tab::{Tab, TabBar},
-    theme::{Theme as ComponentTheme, ThemeMode as ComponentThemeMode},
 };
 use lucide_icons::{Icon as LucideIcon, LUCIDE_FONT_BYTES};
 use proton_authenticator::TOTPIssuerMapper;
@@ -191,92 +191,6 @@ const BARYON_ISSUES_URL: &str =
 const PROTON_SIGNUP_URL: &str = "https://account.proton.me/signup";
 static ISSUER_MAPPER: OnceLock<TOTPIssuerMapper> = OnceLock::new();
 static BARYON_APP_ICON: OnceLock<Arc<Image>> = OnceLock::new();
-
-fn component_theme_mode(
-    theme_mode: ThemeMode,
-    system_appearance: WindowAppearance,
-) -> ComponentThemeMode {
-    match theme_mode {
-        ThemeMode::Automatic => system_appearance.into(),
-        ThemeMode::Dark => ComponentThemeMode::Dark,
-        ThemeMode::Light => ComponentThemeMode::Light,
-    }
-}
-
-fn hover_tint(color: Hsla, theme: Theme) -> Hsla {
-    let overlay = if theme_is_light(theme) {
-        Hsla::black().opacity(0.07)
-    } else {
-        Hsla::white().opacity(0.10)
-    };
-    color.blend(overlay)
-}
-
-fn active_tint(color: Hsla, theme: Theme) -> Hsla {
-    let overlay = if theme_is_light(theme) {
-        Hsla::black().opacity(0.13)
-    } else {
-        Hsla::white().opacity(0.16)
-    };
-    color.blend(overlay)
-}
-
-fn apply_component_theme(
-    theme: Theme,
-    theme_mode: ThemeMode,
-    system_appearance: WindowAppearance,
-    cx: &mut App,
-) {
-    ComponentTheme::change(
-        component_theme_mode(theme_mode, system_appearance),
-        None,
-        cx,
-    );
-    let component_theme = ComponentTheme::global_mut(cx);
-
-    component_theme.colors.background = theme.background;
-    component_theme.colors.foreground = theme.text;
-    component_theme.colors.border = theme.border;
-    component_theme.colors.input = theme.border;
-    component_theme.colors.ring = theme.accent;
-    component_theme.colors.caret = theme.accent;
-    component_theme.colors.selection = theme.accent.opacity(0.18);
-
-    component_theme.colors.primary = theme.accent;
-    component_theme.colors.primary_hover = hover_tint(theme.accent, theme);
-    component_theme.colors.primary_active = active_tint(theme.accent, theme);
-    component_theme.colors.primary_foreground = rgb(0xffffff).into();
-
-    component_theme.colors.secondary = theme.panel_hover;
-    component_theme.colors.secondary_hover = hover_tint(theme.panel_hover, theme);
-    component_theme.colors.secondary_active = active_tint(theme.panel_hover, theme);
-    component_theme.colors.secondary_foreground = theme.text;
-
-    component_theme.colors.danger = theme.danger;
-    component_theme.colors.danger_hover = hover_tint(theme.danger, theme);
-    component_theme.colors.danger_active = active_tint(theme.danger, theme);
-    component_theme.colors.danger_foreground = rgb(0xffffff).into();
-
-    component_theme.colors.muted = theme.panel_hover;
-    component_theme.colors.muted_foreground = theme.muted_text;
-    component_theme.colors.popover = theme.panel;
-    component_theme.colors.popover_foreground = theme.text;
-    component_theme.colors.accent = theme.panel_hover;
-    component_theme.colors.accent_foreground = theme.text;
-    component_theme.colors.link = theme.accent;
-    component_theme.colors.link_hover = hover_tint(theme.accent, theme);
-    component_theme.colors.link_active = active_tint(theme.accent, theme);
-
-    component_theme.colors.tab = theme.panel;
-    component_theme.colors.tab_active = theme.panel_hover;
-    component_theme.colors.tab_foreground = theme.muted_text;
-    component_theme.colors.tab_active_foreground = theme.text;
-    component_theme.colors.tab_bar = theme.panel;
-    component_theme.colors.tab_bar_segmented = theme.background;
-
-    component_theme.colors.switch = theme.panel_hover;
-    component_theme.colors.switch_thumb = theme.text;
-}
 
 pub fn run() {
     let runtime = Arc::new(Runtime::new().expect("failed to create Tokio runtime"));
@@ -7177,12 +7091,6 @@ fn issuer_fallback_logo(theme: Theme, fallback: String) -> AnyElement {
                 )
         }))
         .into_any_element()
-}
-
-fn theme_is_light(theme: Theme) -> bool {
-    let background = theme.background.to_rgb();
-    let luminance = 0.299 * background.r + 0.587 * background.g + 0.114 * background.b;
-    luminance > 0.5
 }
 
 fn issuer_fallback_background(theme: Theme) -> Hsla {

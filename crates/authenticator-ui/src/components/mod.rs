@@ -3,3 +3,4 @@
 pub mod controls;
 pub mod selectors;
 pub mod text_input;
+pub mod theme_bridge;
