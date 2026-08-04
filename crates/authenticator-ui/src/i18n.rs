@@ -296,7 +296,10 @@ mod tests {
     fn rust_i18n_catalogs_are_loaded() {
         let locales = rust_i18n::available_locales!();
         for locale in ["de", "en-US", "es", "ja", "ru", "zh-CN", "zh-HK"] {
-            assert!(locales.contains(&locale), "{locale}");
+            assert!(
+                locales.iter().any(|available| available.as_ref() == locale),
+                "{locale}"
+            );
             assert!(
                 crate::_rust_i18n_try_translate(locale, "action-add").is_some(),
                 "{locale}"

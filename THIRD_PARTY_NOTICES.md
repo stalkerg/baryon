@@ -45,15 +45,20 @@ Used for UI icon glyphs through the bundled Lucide icon font.
 ## GPUI
 
 - Repository: https://github.com/zed-industries/zed
-- Crate: `gpui`
-- Donor release: crates.io `gpui` version `0.2.2`
+- Crates: `gpui`, `gpui_platform`, and the Linux GPUI backend
+- Donor commit: `c6e0868cb8f2431938843c75dc37c44280267d53`
 - License: Apache-2.0
-- Local license text: `LICENSES/Apache-2.0.txt` and `vendor/gpui-0.2.2/LICENSE-APACHE`
+- Local license text: `LICENSES/Apache-2.0.txt`
 
-Local patch scope:
+The exact Git snapshot is recorded in `Cargo.lock`. The former local GPUI 0.2.2 fork is no longer
+used: current upstream tracks valid Wayland clipboard selection serials itself.
 
-- `vendor/gpui-0.2.2` is used through `[patch.crates-io]`;
-- the patch is limited to Wayland clipboard serial handling;
-- the patch follows upstream Zed/GPUI clipboard fixes:
-  - https://github.com/zed-industries/zed/pull/52053
-  - https://github.com/zed-industries/zed/pull/50406
+## GPUI Component
+
+- Repository: https://github.com/longbridge/gpui-component
+- Crate: `gpui-component`
+- Donor commit: `bbf7650abae59e3a984d48bd120a6f9094fed1f2`
+- License: Apache-2.0
+- Local license text: `LICENSES/Apache-2.0.txt`
+
+The dependency is pinned to the exact Git revision in `Cargo.toml` and `Cargo.lock`.

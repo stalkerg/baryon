@@ -2,7 +2,7 @@
 
 SPDX-License-Identifier: GPL-3.0-only
 
-Last updated: 2026-06-02
+Last updated: 2026-08-04
 
 ## Overview
 
@@ -47,7 +47,8 @@ Not in scope for the current stage:
 - Native Proton SRP login, 2FA, key unlock, session resume, token refresh persistence, and Authenticator API client.
 - Remote key handling, entry encryption/decryption, create/update/delete/reorder sync operations, and local disconnect cleanup.
 - Flatpak development packaging with desktop entry, AppStream metadata, and hicolor icons.
-- GPUI Wayland clipboard patch for mouse-triggered clipboard writes.
+- Current Git snapshots of GPUI and `gpui-component`, including upstream Wayland clipboard serial
+  handling.
 
 ## Remaining validation
 

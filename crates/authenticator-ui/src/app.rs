@@ -46,16 +46,17 @@ use authenticator_sync::{
 };
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Application, AsyncApp, Bounds, ClipboardItem,
-    Context, Entity, Focusable, Hsla, Image, ImageFormat, IntoElement, KeyBinding, MouseButton,
-    ObjectFit, PathBuilder, PathPromptOptions, Rgba, ScrollHandle, SharedString, Subscription,
-    Timer, WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, actions, canvas, div,
-    ease_out_quint, img, point, prelude::*, px, rgb, rgba, size,
+    Animation, AnimationExt as _, AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context,
+    Entity, Focusable, Hsla, Image, ImageFormat, IntoElement, KeyBinding, MouseButton, ObjectFit,
+    PathBuilder, PathPromptOptions, Rgba, ScrollHandle, SharedString, Subscription, WeakEntity,
+    Window, WindowAppearance, WindowBounds, WindowOptions, actions, canvas, div, ease_out_quint,
+    img, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_component::{
     Root as ComponentRoot, WindowExt as _,
     button::ButtonVariant,
     dialog::DialogButtonProps,
+    group_box::{GroupBox, GroupBoxVariants as _},
     notification::Notification,
     select::{SelectEvent, SelectState},
     tab::{Tab, TabBar},
@@ -197,7 +198,7 @@ pub fn run() {
     let service = runtime.block_on(open_service(false));
     let http_client =
         BaryonGpuiHttpClient::new(runtime.clone()).expect("failed to create GPUI HTTP client");
-    Application::new()
+    gpui_platform::application()
         .with_http_client(Arc::new(http_client))
         .run(move |cx: &mut App| {
             if let Err(error) = cx
@@ -1779,7 +1780,7 @@ impl RootView {
     fn start_ticker(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |view: WeakEntity<RootView>, cx: &mut AsyncApp| {
             loop {
-                Timer::after(Duration::from_secs(1)).await;
+                cx.background_executor().timer(Duration::from_secs(1)).await;
                 if view
                     .update(cx, |view, cx| {
                         view.refresh_codes(None);
@@ -1906,9 +1907,9 @@ impl RootView {
                     dialog
                         .w(px(460.0))
                         .title(title.clone())
-                        .confirm()
                         .button_props(
                             DialogButtonProps::default()
+                                .show_cancel(true)
                                 .cancel_text(cancel_label.clone())
                                 .ok_text(confirm_label.clone())
                                 .ok_variant(ButtonVariant::Danger),
@@ -1961,9 +1962,9 @@ impl RootView {
                     dialog
                         .w(px(520.0))
                         .title(title.clone())
-                        .confirm()
                         .button_props(
                             DialogButtonProps::default()
+                                .show_cancel(true)
                                 .cancel_text(cancel_label.clone())
                                 .ok_text(confirm_label.clone())
                                 .ok_variant(ButtonVariant::Danger),
@@ -2519,7 +2520,10 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.ready_tab = ReadyTab::Tokens;
-        self.search_input.read(cx).focus_handle(cx).focus(window);
+        self.search_input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
         cx.notify();
     }
 
@@ -2582,7 +2586,7 @@ impl RootView {
             return;
         };
 
-        fields[index].read(cx).focus_handle(cx).focus(window);
+        fields[index].read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -2740,7 +2744,7 @@ impl RootView {
             .iter()
             .any(|field| field.read(cx).focus_handle(cx).is_focused(window))
         {
-            primary.read(cx).focus_handle(cx).focus(window);
+            primary.read(cx).focus_handle(cx).focus(window, cx);
         }
         self.autofocused_password_prompt = Some(target);
     }
@@ -3705,7 +3709,7 @@ impl RootView {
             return;
         }
 
-        let max_y = self.token_grid_scroll_handle.max_offset().height;
+        let max_y = self.token_grid_scroll_handle.max_offset().y;
         if max_y <= px(0.0) {
             return;
         }
@@ -6375,7 +6379,7 @@ fn about_baryon_unofficial_note(i18n: &I18n) -> String {
 }
 
 fn settings_scrollbar(theme: Theme, handle: &ScrollHandle) -> impl IntoElement {
-    let max_y = handle.max_offset().height;
+    let max_y = handle.max_offset().y;
     let viewport_h = handle.bounds().size.height;
     if max_y <= px(1.0) || viewport_h <= px(1.0) {
         return div().hidden();
@@ -6545,20 +6549,26 @@ fn biometric_unlock_row(
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(i18n.text("settings-biometric-unlock"))
                 .child(
                     div()
-                        .text_size(px(13.0))
-                        .line_height(px(18.0))
-                        .text_color(theme.muted_text)
+                        .text_size(px(14.0))
+                        .line_height(px(20.0))
+                        .text_color(theme.text)
+                        .child(i18n.text("settings-biometric-unlock")),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .line_height(px(17.0))
+                        .text_color(settings_description_color(theme))
                         .whitespace_normal()
                         .child(detail),
                 )
                 .child(
                     div()
-                        .text_size(px(13.0))
-                        .line_height(px(18.0))
-                        .text_color(theme.muted_text)
+                        .text_size(px(12.0))
+                        .line_height(px(17.0))
+                        .text_color(settings_description_color(theme))
                         .whitespace_normal()
                         .child(warning),
                 ),
@@ -6656,17 +6666,19 @@ fn settings_section(
     let row_count = rows.len();
     let title = title.into();
 
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(div().text_size(px(15.0)).child(title))
+    GroupBox::new()
+        .outline()
+        .title(
+            div()
+                .text_size(px(15.0))
+                .line_height(px(20.0))
+                .text_color(theme.text)
+                .child(title),
+        )
+        .content_style(gpui::StyleRefinement::default().p_0())
         .child(
             div()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
+                .w_full()
                 .flex()
                 .flex_col()
                 .children(rows.into_iter().enumerate().map(|(index, row)| {
@@ -6706,16 +6718,31 @@ fn settings_row(
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(label)
                 .child(
                     div()
-                        .text_size(px(13.0))
-                        .text_color(theme.muted_text)
-                        .truncate()
+                        .text_size(px(14.0))
+                        .line_height(px(20.0))
+                        .text_color(theme.text)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .line_height(px(17.0))
+                        .text_color(settings_description_color(theme))
+                        .whitespace_normal()
                         .child(detail),
                 ),
         )
         .child(div().flex_shrink_0().child(control))
+}
+
+fn settings_description_color(theme: Theme) -> Hsla {
+    if theme_is_light(theme) {
+        theme.muted_text.blend(Hsla::white().opacity(0.22))
+    } else {
+        theme.muted_text
+    }
 }
 
 fn preferred_ui_font_family_for_language(

@@ -2,7 +2,6 @@
 
 use futures::{AsyncReadExt, FutureExt, channel::oneshot, future::BoxFuture};
 use gpui::http_client::{self, AsyncBody, HttpClient, Url};
-use std::any::type_name;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::runtime::Runtime;
@@ -29,10 +28,6 @@ impl BaryonGpuiHttpClient {
 }
 
 impl HttpClient for BaryonGpuiHttpClient {
-    fn type_name(&self) -> &'static str {
-        type_name::<Self>()
-    }
-
     fn user_agent(&self) -> Option<&http_client::http::HeaderValue> {
         Some(&self.user_agent)
     }

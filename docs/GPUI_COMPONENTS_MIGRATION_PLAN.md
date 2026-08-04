@@ -2,7 +2,7 @@
 
 SPDX-License-Identifier: GPL-3.0-only
 
-Last updated: 2026-06-10
+Last updated: 2026-08-04
 
 ## Current implementation notes
 
@@ -15,10 +15,11 @@ Implemented now:
   `gpui-component`;
 - generic button call sites go through `components::controls` and render native
   `gpui-component::Button` instances;
-- the pinned `gpui-component` source is vendored under `vendor/gpui-component-0.5.1` so we can keep
-  the native button implementation while fixing its hover foreground color locally. Ordinary
-  buttons keep desktop-native arrow cursor behavior; pointer cursor remains reserved for link-style
-  controls;
+- GPUI, its Linux platform crate, and `gpui-component` now use current Git snapshots. The
+  `gpui-component` revision is pinned in `Cargo.toml`; the matching Zed/GPUI revision is pinned by
+  `Cargo.lock`;
+- generic buttons use the upstream native `gpui-component::Button` implementation. The old local
+  hover-color patch and both vendored UI dependency trees have been removed;
 - Baryon's theme setting and core palette are mirrored into `gpui-component` so native controls
   follow app dark/light mode and keep visible hover/active affordances without changing the desktop
   cursor model;
