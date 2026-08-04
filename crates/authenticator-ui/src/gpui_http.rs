@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::runtime::Runtime;
 
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
 pub struct BaryonGpuiHttpClient {
     client: reqwest::Client,
     runtime: Arc<Runtime>,
@@ -75,19 +77,55 @@ async fn send_reqwest_request(
     }
 
     let response = builder.send().await?;
-    let mut response_builder = http_client::Response::builder().status(response.status().as_u16());
-    for (name, value) in response.headers() {
+    let response_url = response.url().clone();
+    let original_status = response.status();
+    let response_headers = response.headers().clone();
+    let body = response.bytes().await?.to_vec();
+    let status = normalize_google_favicon_status(&response_url, original_status, &body);
+    if status != original_status {
+        tracing::debug!(
+            url = %response_url,
+            "accepting Google favicon fallback image returned with HTTP 404"
+        );
+    }
+
+    let mut response_builder = http_client::Response::builder().status(status.as_u16());
+    for (name, value) in &response_headers {
         if let Ok(value) = http_client::http::HeaderValue::from_bytes(value.as_bytes()) {
             response_builder = response_builder.header(name.as_str(), value);
         }
     }
-    let body = response.bytes().await?.to_vec();
     Ok(response_builder.body(AsyncBody::from(body))?)
+}
+
+fn normalize_google_favicon_status(
+    url: &reqwest::Url,
+    status: reqwest::StatusCode,
+    body: &[u8],
+) -> reqwest::StatusCode {
+    let is_google_favicon = url.scheme() == "https"
+        && url.host_str() == Some("t0.gstatic.com")
+        && url.path() == "/faviconV2";
+
+    if status == reqwest::StatusCode::NOT_FOUND
+        && is_google_favicon
+        && body.starts_with(PNG_SIGNATURE)
+    {
+        reqwest::StatusCode::OK
+    } else {
+        status
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn png_body() -> Vec<u8> {
+        let mut body = PNG_SIGNATURE.to_vec();
+        body.extend_from_slice(b"test image payload");
+        body
+    }
 
     #[test]
     fn client_exposes_baryon_user_agent() {
@@ -95,5 +133,52 @@ mod tests {
         let client = BaryonGpuiHttpClient::new(runtime).expect("client should build");
         assert_eq!(client.user_agent().unwrap().to_str().unwrap(), "baryon");
         assert!(client.proxy().is_none());
+    }
+
+    #[test]
+    fn accepts_png_fallback_from_google_favicon_endpoint() {
+        let url = reqwest::Url::parse(
+            "https://t0.gstatic.com/faviconV2?client=SOCIAL&url=https://bybit.com&size=256",
+        )
+        .unwrap();
+
+        assert_eq!(
+            normalize_google_favicon_status(&url, reqwest::StatusCode::NOT_FOUND, &png_body(),),
+            reqwest::StatusCode::OK
+        );
+    }
+
+    #[test]
+    fn preserves_real_favicon_errors() {
+        let google_url = reqwest::Url::parse(
+            "https://t0.gstatic.com/faviconV2?client=SOCIAL&url=https://bybit.com&size=256",
+        )
+        .unwrap();
+        let unrelated_url = reqwest::Url::parse("https://example.com/faviconV2").unwrap();
+
+        assert_eq!(
+            normalize_google_favicon_status(
+                &google_url,
+                reqwest::StatusCode::NOT_FOUND,
+                b"not an image",
+            ),
+            reqwest::StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            normalize_google_favicon_status(
+                &unrelated_url,
+                reqwest::StatusCode::NOT_FOUND,
+                &png_body(),
+            ),
+            reqwest::StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            normalize_google_favicon_status(
+                &google_url,
+                reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                &png_body(),
+            ),
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR
+        );
     }
 }

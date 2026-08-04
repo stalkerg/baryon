@@ -200,7 +200,7 @@ mod linux {
         }
 
         camera
-            .request_access()
+            .request_access(Default::default())
             .await
             .map_err(|error| format!("camera access was not granted: {error}"))?;
         if cancelled.load(Ordering::Relaxed) {
@@ -214,9 +214,9 @@ mod linux {
         run_native_pipewire_reader(fd, timeout, events, cancelled).await
     }
 
-    async fn open_camera_pipewire_remote(camera: &Camera<'_>) -> Result<OwnedFd, String> {
+    async fn open_camera_pipewire_remote(camera: &Camera) -> Result<OwnedFd, String> {
         camera
-            .open_pipe_wire_remote()
+            .open_pipe_wire_remote(Default::default())
             .await
             .map_err(|error| format!("failed to open camera PipeWire remote: {error}"))
     }

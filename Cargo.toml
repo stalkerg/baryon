@@ -45,7 +45,7 @@ anyhow = "1"
 base64 = "0.22"
 
 async-trait = "0.1"
-ashpd = { version = "0.12.3", default-features = false, features = ["async-std"] }
+ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "camera"] }
 dashmap = "6.1"
 futures = "0.3"
 http = "1.4"
@@ -95,3 +95,8 @@ authenticator-ui.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 tracing.workspace = true
+
+[patch.crates-io]
+# Upstream fix for the future-incompatibility warning emitted by
+# proc-macro-error2 2.0.1. Remove this once the fix is released on crates.io.
+proc-macro-error2 = { git = "https://github.com/fgardt/proc-macro-error-2", rev = "53ff94b61c678593158db1a3d50269c6f0de0db7" }
