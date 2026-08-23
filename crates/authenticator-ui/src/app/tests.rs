@@ -7,7 +7,7 @@ use super::{
     TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
     about_baryon_unofficial_note, about_baryon_version_label, add_form_item_from_authenticator_uri,
     app_lock_detail, auto_proton_sync_action, backup_settings_detail, bool_from_setting,
-    bool_setting_value, compact_notification_error, countdown_label, dismiss_open_item_menu,
+    bool_setting_value, compact_notification_error, countdown_label,
     entry_form_payload_from_values, import_error_bad_password, import_error_needs_password,
     import_failure_message, import_result_notification, import_run_detail,
     import_source_allows_multiple_files, import_source_can_retry_with_password,
@@ -20,10 +20,10 @@ use super::{
     last_backup_relative_label, looks_like_supported_authenticator_uri, next_focus_index,
     ordered_ids_after_drag_drop, ordered_ids_after_move, parse_keyring_fallback_service_names,
     preferred_ui_font_family_for_language, privacy_overlay_visible,
-    proton_key_unlock_failure_notification, proton_sync_intro_visible, proton_sync_toggle_checked,
-    proton_sync_toggle_loading, requires_proton_key_unlock, selected_token_index,
-    settings_row_has_separator, sync_summary_message, text_input_theme, theme_is_light,
-    token_drag_autoscroll_delta,
+    proton_key_unlock_failure_notification, proton_sync_intro_visible, proton_sync_now_visible,
+    proton_sync_toggle_checked, proton_sync_toggle_loading, requires_proton_key_unlock,
+    requires_proton_reauthentication, selected_token_index, settings_row_has_separator,
+    sync_summary_message, text_input_theme, theme_is_light, token_drag_autoscroll_delta,
 };
 use crate::i18n::{I18n, LanguagePreference};
 use crate::state::{AppStatus, AuthenticatorItemViewModel};
@@ -532,6 +532,15 @@ fn item_display_name_uses_available_fields() {
 }
 
 #[test]
+fn delete_warning_explains_remote_effect_when_proton_sync_is_enabled() {
+    let warning = I18n::new(LanguagePreference::English).text("delete-warning");
+
+    assert!(warning.contains("local storage"));
+    assert!(warning.contains("Proton"));
+    assert!(warning.contains("synchronization"));
+}
+
+#[test]
 fn selected_token_index_prefers_selected_or_first_visible_item() {
     let items = vec![
         AuthenticatorItemViewModel {
@@ -560,14 +569,6 @@ fn selected_token_index_prefers_selected_or_first_visible_item() {
     assert_eq!(selected_token_index(&items, Some("missing")), Some(0));
     assert_eq!(selected_token_index(&items, None), Some(0));
     assert_eq!(selected_token_index(&[], Some("missing")), None);
-}
-
-#[test]
-fn item_menu_dismissal_reports_when_state_changed() {
-    let mut open = Some("item-1".to_string());
-    assert!(dismiss_open_item_menu(&mut open));
-    assert_eq!(open, None);
-    assert!(!dismiss_open_item_menu(&mut open));
 }
 
 #[test]
@@ -628,6 +629,26 @@ fn proton_sync_toggle_matches_original_sync_state_contract() {
     assert!(proton_sync_toggle_loading(
         &ProtonAuthStatus::SignedOut,
         true
+    ));
+}
+
+#[test]
+fn manual_proton_sync_is_available_for_a_saved_session_when_idle() {
+    let authenticated = ProtonAuthStatus::Authenticated {
+        username: "alice@example.test".to_string(),
+    };
+    let recoverable_error = ProtonAuthStatus::Error {
+        message: "temporarily offline".to_string(),
+    };
+
+    assert!(proton_sync_now_visible(&authenticated, true, false));
+    assert!(proton_sync_now_visible(&recoverable_error, true, false));
+    assert!(!proton_sync_now_visible(&authenticated, true, true));
+    assert!(!proton_sync_now_visible(&authenticated, false, false));
+    assert!(!proton_sync_now_visible(
+        &ProtonAuthStatus::SignedOut,
+        false,
+        false
     ));
 }
 
@@ -1027,6 +1048,18 @@ fn key_unlock_detection_matches_proton_key_errors() {
         "unable to unlock an active Proton user key with provided password"
     ));
     assert!(!requires_proton_key_unlock("network timeout"));
+}
+
+#[test]
+fn expired_proton_session_requires_reauthentication() {
+    assert!(requires_proton_reauthentication(
+        "Proton session error: Session expired: access token could not be refreshed"
+    ));
+    assert!(requires_proton_reauthentication(
+        "refresh failed: Invalid refresh token"
+    ));
+    assert!(!requires_proton_reauthentication("network timeout"));
+    assert!(!requires_proton_reauthentication("no unlocked user keys"));
 }
 
 #[test]

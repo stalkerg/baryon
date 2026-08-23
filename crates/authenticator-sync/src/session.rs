@@ -14,6 +14,7 @@ use std::sync::Arc;
 use thiserror::Error;
 
 const PROTON_SESSION_KEY_ID: &str = "adapter::proton-session::current";
+const PROTON_ACCOUNT_BINDING_KEY_ID: &str = "adapter::proton-session::account-binding";
 const PROTON_ACCOUNT_KEY_PASSPHRASES_PREFIX: &str =
     "adapter::proton-session::account-key-passphrases::";
 
@@ -164,8 +165,29 @@ pub enum ProtonSessionError {
     SecretStore(#[from] SecretStoreError),
     #[error("session serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
+    #[error(
+        "signed in to a different Proton account; use the account previously connected to sync"
+    )]
+    UnexpectedUserId { expected: String, actual: String },
     #[error("proton session error: {0}")]
     Proton(#[from] anyhow::Error),
+}
+
+fn ensure_expected_user_id(
+    actual_user_id: &str,
+    expected_user_id: Option<&str>,
+) -> Result<(), ProtonSessionError> {
+    let Some(expected) = expected_user_id else {
+        return Ok(());
+    };
+    if actual_user_id == expected {
+        return Ok(());
+    }
+
+    Err(ProtonSessionError::UnexpectedUserId {
+        expected: expected.to_string(),
+        actual: actual_user_id.to_string(),
+    })
 }
 
 #[derive(Clone)]
@@ -198,6 +220,31 @@ where
         match self.secret_store.get_secret(PROTON_SESSION_KEY_ID) {
             Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
             Err(SecretStoreError::NotFound) => Ok(None),
+            Err(err) => Err(ProtonSessionError::SecretStore(err)),
+        }
+    }
+
+    pub fn save_account_binding(&self, user_id: &str) -> Result<(), ProtonSessionError> {
+        let bytes = serde_json::to_vec(user_id)?;
+        self.secret_store
+            .set_secret(PROTON_ACCOUNT_BINDING_KEY_ID, &bytes)
+            .map_err(ProtonSessionError::from)
+    }
+
+    pub fn load_account_binding(&self) -> Result<Option<String>, ProtonSessionError> {
+        match self.secret_store.get_secret(PROTON_ACCOUNT_BINDING_KEY_ID) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(SecretStoreError::NotFound) => Ok(None),
+            Err(err) => Err(ProtonSessionError::SecretStore(err)),
+        }
+    }
+
+    pub fn delete_account_binding(&self) -> Result<(), ProtonSessionError> {
+        match self
+            .secret_store
+            .delete_secret(PROTON_ACCOUNT_BINDING_KEY_ID)
+        {
+            Ok(()) | Err(SecretStoreError::NotFound) => Ok(()),
             Err(err) => Err(ProtonSessionError::SecretStore(err)),
         }
     }
@@ -265,6 +312,7 @@ where
         let Some(credentials) = self.store.load_credentials()? else {
             return Ok(None);
         };
+        self.bind_account(credentials.user_id())?;
         let session_secret_cache = Arc::new(PersistentSessionSecretCache::new(
             self.store.secret_store.clone(),
             credentials.user_id().to_string(),
@@ -291,6 +339,7 @@ where
         username: String,
         password: &str,
     ) -> Result<ProtonLoginOutcome, ProtonSessionError> {
+        let expected_user_id = self.store.load_account_binding()?;
         let session = ProtonAPISession::begin(
             username,
             password,
@@ -298,6 +347,8 @@ where
             ProtonClientOptions::default(),
         )
         .await?;
+
+        ensure_expected_user_id(session.user_id.raw(), expected_user_id.as_deref())?;
 
         if session.is_waiting_for_second_factor_code {
             Ok(ProtonLoginOutcome::NeedsSecondFactor {
@@ -342,6 +393,7 @@ where
         &self,
         session: &ProtonAPISession,
     ) -> Result<(), ProtonSessionError> {
+        self.bind_account(session.user_id.raw())?;
         self.store.save_account_key_passphrases(
             session.user_id.raw(),
             &session.account_key_passphrases().await?,
@@ -352,12 +404,39 @@ where
         Ok(())
     }
 
+    /// Removes expired access credentials while retaining the account binding and
+    /// key cache needed after signing back in to the same Proton account.
+    pub fn forget_expired_session(&self) -> Result<(), ProtonSessionError> {
+        if let Some(credentials) = self.store.load_credentials()? {
+            self.bind_account(credentials.user_id())?;
+        }
+        self.store.delete_credentials()
+    }
+
     pub fn sign_out(&self) -> Result<(), ProtonSessionError> {
         let credentials = self.store.load_credentials()?;
+        let account_binding = self.store.load_account_binding()?;
         self.store.delete_credentials()?;
-        if let Some(credentials) = credentials {
-            self.store
-                .delete_account_key_passphrases(credentials.user_id())?;
+        let credential_user_id = credentials
+            .as_ref()
+            .map(|credentials| credentials.user_id().to_string());
+        if let Some(user_id) = credential_user_id.as_deref() {
+            self.store.delete_account_key_passphrases(user_id)?;
+        }
+        if account_binding.as_deref() != credential_user_id.as_deref()
+            && let Some(user_id) = account_binding.as_deref()
+        {
+            self.store.delete_account_key_passphrases(user_id)?;
+        }
+        self.store.delete_account_binding()?;
+        Ok(())
+    }
+
+    fn bind_account(&self, user_id: &str) -> Result<(), ProtonSessionError> {
+        let expected_user_id = self.store.load_account_binding()?;
+        ensure_expected_user_id(user_id, expected_user_id.as_deref())?;
+        if expected_user_id.is_none() {
+            self.store.save_account_binding(user_id)?;
         }
         Ok(())
     }
@@ -446,6 +525,16 @@ pub struct PendingSecondFactorSession {
     password: String,
 }
 
+impl PendingSecondFactorSession {
+    pub fn second_factor_was_accepted(&self) -> bool {
+        !self.session.is_waiting_for_second_factor_code
+    }
+
+    pub fn into_session(self) -> ProtonAPISession {
+        self.session
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,6 +565,28 @@ mod tests {
         }
     }
 
+    fn resumed_session(user_id: &str, waiting: bool) -> ProtonAPISession {
+        ProtonAPISession::resume(
+            SessionId::new("pending-session".to_string()),
+            "alice@example.test",
+            UserId::new(user_id.to_string()),
+            "access-token".to_string(),
+            "refresh-token".to_string(),
+            vec!["full".to_string()],
+            waiting,
+            PasswordMode::Single,
+            AppVersionConfiguration::new("baryon-test", 0, 1, 0),
+            Arc::new(InMemorySessionSecretCache::new()),
+        )
+    }
+
+    fn pending_second_factor(waiting: bool) -> PendingSecondFactorSession {
+        PendingSecondFactorSession {
+            session: resumed_session("user-id", waiting),
+            password: "password".to_string(),
+        }
+    }
+
     #[test]
     fn session_store_round_trips_credentials_through_secret_store() {
         let store = ProtonSessionStore::new(MemorySecretStore::default());
@@ -488,6 +599,49 @@ mod tests {
         assert_eq!(loaded.username(), credentials.username());
         assert_eq!(loaded.access_token(), credentials.access_token());
         assert_eq!(loaded.refresh_token(), credentials.refresh_token());
+    }
+
+    #[test]
+    fn pending_session_tracks_whether_two_factor_was_accepted() {
+        assert!(!pending_second_factor(true).second_factor_was_accepted());
+
+        let pending = pending_second_factor(false);
+        assert!(pending.second_factor_was_accepted());
+        assert!(!pending.into_session().is_waiting_for_second_factor_code);
+    }
+
+    #[test]
+    fn login_account_guard_accepts_initial_login_and_same_user() {
+        ensure_expected_user_id("user-id", None).unwrap();
+        ensure_expected_user_id("user-id", Some("user-id")).unwrap();
+    }
+
+    #[test]
+    fn login_account_guard_rejects_different_user() {
+        let error = ensure_expected_user_id("other-user-id", Some("expected-user-id")).unwrap_err();
+
+        assert!(matches!(
+            error,
+            ProtonSessionError::UnexpectedUserId {
+                expected,
+                actual
+            } if expected == "expected-user-id" && actual == "other-user-id"
+        ));
+    }
+
+    #[test]
+    fn account_binding_survives_reauthentication_and_rejects_account_switch() {
+        let service = ProtonSessionService::new(MemorySecretStore::default());
+
+        service.bind_account("user-id").unwrap();
+        service.bind_account("user-id").unwrap();
+        let error = service.bind_account("other-user-id").unwrap_err();
+
+        assert!(matches!(error, ProtonSessionError::UnexpectedUserId { .. }));
+        assert_eq!(
+            service.store.load_account_binding().unwrap().as_deref(),
+            Some("user-id")
+        );
     }
 
     #[test]
@@ -545,6 +699,30 @@ mod tests {
             session.account_key_passphrases().await.unwrap(),
             vec![b"persisted-passphrase".to_vec()]
         );
+        assert_eq!(
+            service.store.load_account_binding().unwrap().as_deref(),
+            Some("user-id")
+        );
+    }
+
+    #[test]
+    fn restore_saved_session_rejects_different_bound_account() {
+        let service = ProtonSessionService::new(MemorySecretStore::default());
+        service.store.save_credentials(&credentials()).unwrap();
+        service.store.save_account_binding("other-user-id").unwrap();
+
+        let error = match service.restore_saved_session() {
+            Err(error) => error,
+            Ok(_) => panic!("session for a different bound account was restored"),
+        };
+
+        assert!(matches!(
+            error,
+            ProtonSessionError::UnexpectedUserId {
+                expected,
+                actual
+            } if expected == "other-user-id" && actual == "user-id"
+        ));
     }
 
     #[test]
@@ -552,6 +730,7 @@ mod tests {
         let secret_store = MemorySecretStore::default();
         let service = ProtonSessionService::new(secret_store.clone());
         service.store.save_credentials(&credentials()).unwrap();
+        service.store.save_account_binding("user-id").unwrap();
         service
             .store
             .save_account_key_passphrases("user-id", &[b"persisted-passphrase".to_vec()])
@@ -567,6 +746,37 @@ mod tests {
             secret_store.get_secret(&account_key_passphrases_key_id("user-id")),
             Err(SecretStoreError::NotFound)
         ));
+        assert!(matches!(
+            secret_store.get_secret(PROTON_ACCOUNT_BINDING_KEY_ID),
+            Err(SecretStoreError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn forgetting_expired_session_preserves_account_key_passphrases() {
+        let secret_store = MemorySecretStore::default();
+        let service = ProtonSessionService::new(secret_store.clone());
+        service.store.save_credentials(&credentials()).unwrap();
+        service
+            .store
+            .save_account_key_passphrases("user-id", &[b"persisted-passphrase".to_vec()])
+            .unwrap();
+
+        service.forget_expired_session().unwrap();
+
+        assert!(matches!(
+            secret_store.get_secret(PROTON_SESSION_KEY_ID),
+            Err(SecretStoreError::NotFound)
+        ));
+        assert!(
+            secret_store
+                .get_secret(&account_key_passphrases_key_id("user-id"))
+                .is_ok()
+        );
+        assert_eq!(
+            service.store.load_account_binding().unwrap().as_deref(),
+            Some("user-id")
+        );
     }
 
     #[test]

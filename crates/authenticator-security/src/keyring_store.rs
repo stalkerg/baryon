@@ -34,8 +34,12 @@ impl KeyringSecretStore {
         {
             // Prefer Secret Service on Linux as required by the plan. If this fails, calls below
             // will return a real keyring error and the caller can offer explicit fallback mode.
-            if let Ok(store) = zbus_secret_service_keyring_store::Store::new() {
-                set_default_store(store);
+            match zbus_secret_service_keyring_store::Store::new() {
+                Ok(store) => set_default_store(store),
+                Err(error) => tracing::warn!(
+                    ?error,
+                    "failed to initialize the Linux Secret Service keyring backend"
+                ),
             }
         }
         Self {

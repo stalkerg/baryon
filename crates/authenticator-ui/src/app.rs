@@ -46,17 +46,18 @@ use authenticator_sync::{
 };
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context,
-    Entity, Focusable, Hsla, Image, ImageFormat, IntoElement, KeyBinding, MouseButton, ObjectFit,
-    PathBuilder, PathPromptOptions, Rgba, ScrollHandle, SharedString, Subscription, WeakEntity,
-    Window, WindowAppearance, WindowBounds, WindowOptions, actions, canvas, div, ease_out_quint,
-    img, point, prelude::*, px, rgb, rgba, size,
+    Anchor, Animation, AnimationExt as _, AnyElement, App, AsyncApp, Bounds, ClipboardItem,
+    Context, Entity, Focusable, Hsla, Image, ImageFormat, IntoElement, KeyBinding, MouseButton,
+    ObjectFit, PathBuilder, PathPromptOptions, Rgba, ScrollHandle, SharedString, Subscription,
+    WeakEntity, Window, WindowAppearance, WindowBounds, WindowOptions, actions, canvas, div,
+    ease_out_quint, img, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_component::{
     Root as ComponentRoot, WindowExt as _,
-    button::ButtonVariant,
+    button::{Button as ComponentButton, ButtonVariant, ButtonVariants as _},
     dialog::DialogButtonProps,
     group_box::{GroupBox, GroupBoxVariants as _},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     notification::Notification,
     select::{SelectEvent, SelectState},
     tab::{Tab, TabBar},
@@ -555,6 +556,11 @@ fn requires_proton_key_unlock(message: &str) -> bool {
         || message.contains("unable to unlock")
         || message.contains("unable to locate passphrase")
         || message.contains("no passphrase found")
+}
+
+fn requires_proton_reauthentication(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("session expired") || message.contains("invalid refresh token")
 }
 
 fn proton_key_unlock_failure_notification(message: &str, i18n: &I18n) -> String {
@@ -1088,10 +1094,6 @@ fn token_drag_autoscroll_delta(
     }
 }
 
-fn dismiss_open_item_menu(item_menu_open: &mut Option<String>) -> bool {
-    item_menu_open.take().is_some()
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum ProtonAuthStatus {
     SignedOut,
@@ -1136,6 +1138,19 @@ fn proton_sync_toggle_checked(status: &ProtonAuthStatus, has_session: bool) -> b
 
 fn proton_sync_toggle_loading(status: &ProtonAuthStatus, sync_in_progress: bool) -> bool {
     sync_in_progress || matches!(status, ProtonAuthStatus::Busy { .. })
+}
+
+fn proton_sync_now_visible(
+    status: &ProtonAuthStatus,
+    has_session: bool,
+    sync_in_progress: bool,
+) -> bool {
+    has_session
+        && !sync_in_progress
+        && matches!(
+            status,
+            ProtonAuthStatus::Authenticated { .. } | ProtonAuthStatus::Error { .. }
+        )
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1257,6 +1272,7 @@ struct RootView {
     proton_session: Option<ProtonAPISession>,
     proton_pending_second_factor: Option<PendingSecondFactorSession>,
     proton_auth_status: ProtonAuthStatus,
+    proton_auth_feedback: Option<String>,
     proton_sync_in_progress: bool,
     proton_sync_queued: bool,
     proton_key_unlock_required: bool,
@@ -1322,7 +1338,6 @@ struct RootView {
     export_modal_open: bool,
     backup_modal_open: bool,
     lock_modal_open: bool,
-    item_menu_open: Option<String>,
     window_active: bool,
     hide_codes: bool,
     privacy_hide_inactive: bool,
@@ -1345,7 +1360,6 @@ impl RootView {
             let query = input.read(cx).text();
             if this.state.search_query != query {
                 this.state.search_query = query;
-                this.item_menu_open = None;
                 this.reload_current_items_with(None);
                 cx.notify();
             }
@@ -1438,6 +1452,7 @@ impl RootView {
             proton_session,
             proton_pending_second_factor: None,
             proton_auth_status,
+            proton_auth_feedback: None,
             proton_sync_in_progress: false,
             proton_sync_queued: false,
             proton_key_unlock_required: false,
@@ -1503,7 +1518,6 @@ impl RootView {
             export_modal_open: false,
             backup_modal_open: false,
             lock_modal_open: false,
-            item_menu_open: None,
             window_active: true,
             hide_codes: ui_settings.hide_codes,
             privacy_hide_inactive: ui_settings.privacy_hide_inactive,
@@ -1898,28 +1912,28 @@ impl RootView {
                 let cancel_label = SharedString::from(self.i18n.text("action-cancel"));
                 let confirm_label = SharedString::from(self.i18n.text("action-confirm"));
 
-                window.open_dialog(cx, move |dialog, _, _| {
+                window.open_alert_dialog(cx, move |dialog, _, _| {
                     let cancel_root = root.clone();
                     let ok_root = root.clone();
                     let close_root = root.clone();
                     let confirm_id = id.clone();
 
                     dialog
-                        .w(px(460.0))
+                        .width(px(460.0))
                         .title(title.clone())
+                        .description(
+                            div()
+                                .text_size(px(14.0))
+                                .line_height(px(20.0))
+                                .whitespace_normal()
+                                .child(warning.clone()),
+                        )
                         .button_props(
                             DialogButtonProps::default()
                                 .show_cancel(true)
                                 .cancel_text(cancel_label.clone())
                                 .ok_text(confirm_label.clone())
                                 .ok_variant(ButtonVariant::Danger),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .line_height(px(20.0))
-                                .whitespace_normal()
-                                .child(warning.clone()),
                         )
                         .on_cancel(move |_, _, cx| {
                             cancel_root.update(cx, |this, cx| {
@@ -1954,22 +1968,15 @@ impl RootView {
                 let confirm_label = SharedString::from(self.i18n.text("action-confirm-reset"));
                 let danger_color = self.theme.danger;
 
-                window.open_dialog(cx, move |dialog, _, _| {
+                window.open_alert_dialog(cx, move |dialog, _, _| {
                     let cancel_root = root.clone();
                     let ok_root = root.clone();
                     let close_root = root.clone();
 
                     dialog
-                        .w(px(520.0))
+                        .width(px(520.0))
                         .title(title.clone())
-                        .button_props(
-                            DialogButtonProps::default()
-                                .show_cancel(true)
-                                .cancel_text(cancel_label.clone())
-                                .ok_text(confirm_label.clone())
-                                .ok_variant(ButtonVariant::Danger),
-                        )
-                        .child(
+                        .description(
                             div()
                                 .flex()
                                 .flex_col()
@@ -1981,6 +1988,13 @@ impl RootView {
                                 .child(
                                     div().text_color(danger_color).child(danger_warning.clone()),
                                 ),
+                        )
+                        .button_props(
+                            DialogButtonProps::default()
+                                .show_cancel(true)
+                                .cancel_text(cancel_label.clone())
+                                .ok_text(confirm_label.clone())
+                                .ok_variant(ButtonVariant::Danger),
                         )
                         .on_cancel(move |_, _, cx| {
                             cancel_root.update(cx, |this, cx| {
@@ -2125,7 +2139,6 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.item_menu_open = None;
         self.search_input
             .update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
@@ -2146,7 +2159,6 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.item_menu_open = None;
         self.ready_tab = ReadyTab::Tokens;
         cx.notify();
     }
@@ -2157,7 +2169,6 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.item_menu_open = None;
         self.ready_tab = ReadyTab::Settings;
         cx.notify();
     }
@@ -2168,7 +2179,6 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.item_menu_open = None;
         self.sync_modal_open = true;
         cx.notify();
     }
@@ -2250,7 +2260,6 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.item_menu_open = None;
         self.import_modal_open = true;
         self.import_modal_step = ImportModalStep::SourcePicker;
         self.import_feedback = None;
@@ -2317,7 +2326,6 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.item_menu_open = None;
         self.export_modal_open = true;
         self.set_export_passwords_visible(false, cx);
         cx.notify();
@@ -2411,7 +2419,6 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.item_menu_open = None;
         self.backup_modal_open = true;
         cx.notify();
     }
@@ -2449,7 +2456,6 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.item_menu_open = None;
         self.lock_modal_open = true;
         cx.notify();
     }
@@ -2469,7 +2475,6 @@ impl RootView {
     }
 
     fn show_add_form(&mut self, cx: &mut Context<Self>) {
-        self.item_menu_open = None;
         self.ready_tab = ReadyTab::Tokens;
         self.cancel_add_qr_scan();
         let issuer_placeholder = self.i18n.text("issuer-placeholder");
@@ -2807,7 +2812,6 @@ impl RootView {
     ) {
         if matches!(self.state.status, AppStatus::Ready) {
             self.ready_tab = ReadyTab::Settings;
-            self.item_menu_open = None;
             cx.notify();
         }
     }
@@ -2915,10 +2919,6 @@ impl RootView {
             cx.notify();
             return;
         }
-        if dismiss_open_item_menu(&mut self.item_menu_open) {
-            cx.notify();
-            return;
-        }
         if self.ready_tab == ReadyTab::Settings {
             self.ready_tab = ReadyTab::Tokens;
             cx.notify();
@@ -2931,14 +2931,6 @@ impl RootView {
             self.reload_current_items_with(None);
             cx.notify();
         }
-    }
-
-    fn toggle_item_menu(&mut self, id: String, cx: &mut Context<Self>) {
-        self.item_menu_open = match self.item_menu_open.as_deref() {
-            Some(open_id) if open_id == id => None,
-            _ => Some(id),
-        };
-        cx.notify();
     }
 
     fn toggle_hide_codes(
@@ -3523,7 +3515,6 @@ impl RootView {
     }
 
     fn request_delete(&mut self, id: String, cx: &mut Context<Self>) {
-        self.item_menu_open = None;
         self.pending_delete = Some(id);
         cx.notify();
     }
@@ -3680,7 +3671,6 @@ impl RootView {
             Ok(service) if service.is_ready() => {
                 match self.runtime.block_on(service.reorder_items(&ordered_ids)) {
                     Ok(()) => {
-                        self.item_menu_open = None;
                         self.reload_after_local_change(
                             self.i18n.text("notification-entries-reordered"),
                         );
@@ -3821,6 +3811,7 @@ impl RootView {
         self.proton_key_unlock_required = false;
         self.proton_sync_queued = false;
         self.proton_auth_status = ProtonAuthStatus::SignedOut;
+        self.proton_auth_feedback = None;
         self.proton_password
             .update(cx, |input, cx| input.set_text("", cx));
         self.proton_second_factor_code
@@ -4940,6 +4931,7 @@ impl RootView {
         self.proton_auth_status = ProtonAuthStatus::Busy {
             message: self.i18n.text("notification-signing-in-proton"),
         };
+        self.proton_auth_feedback = None;
         self.state.notification = Some(self.i18n.text("notification-signing-in-proton"));
         self.proton_password
             .update(cx, |input, cx| input.set_text("", cx));
@@ -4981,6 +4973,7 @@ impl RootView {
                 self.proton_pending_second_factor = None;
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
+                self.proton_auth_feedback = None;
                 self.sync_modal_open = false;
                 self.ready_tab = ReadyTab::Tokens;
                 self.proton_second_factor_code
@@ -4994,6 +4987,7 @@ impl RootView {
                 self.proton_pending_second_factor = Some(pending);
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::AwaitingSecondFactor { username };
+                self.proton_auth_feedback = None;
                 self.state.notification =
                     Some(self.i18n.text("notification-enter-proton-2fa-full"));
             }
@@ -5004,6 +4998,7 @@ impl RootView {
                 self.proton_auth_status = ProtonAuthStatus::Error {
                     message: message.clone(),
                 };
+                self.proton_auth_feedback = None;
                 self.state.notification = Some(self.i18n.text_with_str(
                     "notification-proton-signin-failed",
                     "message",
@@ -5039,7 +5034,9 @@ impl RootView {
             .collect::<String>();
         if code.is_empty() {
             self.proton_pending_second_factor = Some(pending);
-            self.state.notification = Some(self.i18n.text("notification-enter-proton-2fa"));
+            let message = self.i18n.text("notification-enter-proton-2fa");
+            self.proton_auth_feedback = Some(message.clone());
+            self.state.notification = Some(message);
             cx.notify();
             return;
         }
@@ -5051,6 +5048,7 @@ impl RootView {
         self.proton_auth_status = ProtonAuthStatus::Busy {
             message: self.i18n.text("notification-verifying-proton-2fa"),
         };
+        self.proton_auth_feedback = None;
         self.state.notification = Some(self.i18n.text("notification-verifying-proton-2fa"));
 
         let service = self.proton_session_service.clone();
@@ -5092,6 +5090,7 @@ impl RootView {
                 self.proton_pending_second_factor = None;
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
+                self.proton_auth_feedback = None;
                 self.sync_modal_open = false;
                 self.ready_tab = ReadyTab::Tokens;
                 self.proton_second_factor_code
@@ -5104,15 +5103,44 @@ impl RootView {
                 username,
                 message,
             }) => {
-                self.proton_session = None;
-                self.proton_pending_second_factor = Some(pending);
-                self.proton_key_unlock_required = false;
-                self.proton_auth_status = ProtonAuthStatus::AwaitingSecondFactor { username };
-                self.state.notification = Some(self.i18n.text_with_str(
-                    "notification-proton-2fa-failed",
-                    "message",
-                    &message,
-                ));
+                let compact_error = compact_notification_error(&message, &self.i18n);
+                tracing::warn!(
+                    second_factor_accepted = pending.second_factor_was_accepted(),
+                    error = %compact_error,
+                    "Proton two-factor sign-in failed"
+                );
+
+                if pending.second_factor_was_accepted() {
+                    let session = pending.into_session();
+                    let username = session.username.clone();
+                    self.proton_session = Some(session);
+                    self.proton_pending_second_factor = None;
+                    self.proton_key_unlock_required = requires_proton_key_unlock(&message);
+                    self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
+                    let feedback = if self.proton_key_unlock_required {
+                        proton_key_unlock_failure_notification(&message, &self.i18n)
+                    } else {
+                        self.i18n.text_with_str(
+                            "notification-proton-2fa-accepted-setup-failed",
+                            "message",
+                            &compact_error,
+                        )
+                    };
+                    self.proton_auth_feedback = Some(feedback.clone());
+                    self.state.notification = Some(feedback);
+                } else {
+                    self.proton_session = None;
+                    self.proton_pending_second_factor = Some(pending);
+                    self.proton_key_unlock_required = false;
+                    self.proton_auth_status = ProtonAuthStatus::AwaitingSecondFactor { username };
+                    let feedback = self.i18n.text_with_str(
+                        "notification-proton-2fa-failed",
+                        "message",
+                        &compact_error,
+                    );
+                    self.proton_auth_feedback = Some(feedback.clone());
+                    self.state.notification = Some(feedback);
+                }
             }
             Err(message) => {
                 self.proton_session = None;
@@ -5121,6 +5149,7 @@ impl RootView {
                 self.proton_auth_status = ProtonAuthStatus::Error {
                     message: message.clone(),
                 };
+                self.proton_auth_feedback = None;
                 self.state.notification = Some(message);
             }
         }
@@ -5136,6 +5165,7 @@ impl RootView {
         self.proton_pending_second_factor = None;
         self.proton_key_unlock_required = false;
         self.proton_auth_status = ProtonAuthStatus::SignedOut;
+        self.proton_auth_feedback = None;
         self.proton_second_factor_code
             .update(cx, |input, cx| input.set_text("", cx));
         self.state.notification = Some(self.i18n.text("notification-proton-signin-cancelled"));
@@ -5195,6 +5225,7 @@ impl RootView {
         self.proton_pending_second_factor = None;
         self.proton_key_unlock_required = false;
         self.proton_sync_queued = false;
+        self.proton_auth_feedback = None;
         self.proton_auth_status = ProtonAuthStatus::Busy {
             message: self.i18n.text("notification-sync-disabled"),
         };
@@ -5252,12 +5283,19 @@ impl RootView {
             self.local_service_ready(),
             self.proton_sync_in_progress,
         ) {
-            AutoProtonSyncAction::Skip => {}
+            AutoProtonSyncAction::Skip => {
+                tracing::debug!(
+                    has_session = self.proton_session.is_some(),
+                    storage_ready = self.local_service_ready(),
+                    "automatic Proton Authenticator sync skipped"
+                );
+            }
             AutoProtonSyncAction::Start => {
                 self.start_proton_sync_with_notification(started_notification, cx);
             }
             AutoProtonSyncAction::Queue => {
                 self.proton_sync_queued = true;
+                tracing::debug!("automatic Proton Authenticator sync queued");
             }
         }
     }
@@ -5302,6 +5340,7 @@ impl RootView {
         if let Some(notification) = started_notification {
             self.state.notification = Some(notification);
         }
+        tracing::info!("starting Proton Authenticator sync");
 
         let task = self.runtime.spawn(async move {
             let mut session = session;
@@ -5336,6 +5375,26 @@ impl RootView {
         self.proton_sync_in_progress = false;
         let run_queued_sync = match result {
             Ok(summary) => {
+                tracing::info!(
+                    remote_keys_created = summary.remote_keys_created,
+                    skipped_remote_keys = summary.skipped_remote_keys,
+                    fetched_remote_entries = summary.fetched_remote_entries,
+                    skipped_remote_entries = summary.skipped_remote_entries,
+                    local_upserts = summary.local_upserts,
+                    local_deletes = summary.local_deletes,
+                    remote_creates = summary.remote_creates,
+                    remote_updates = summary.remote_updates,
+                    remote_deletes = summary.remote_deletes,
+                    remote_reorders = summary.remote_reorders,
+                    pending_order_retained = summary.pending_order_retained,
+                    "Proton Authenticator sync completed"
+                );
+                if let Some(session) = self.proton_session.as_ref() {
+                    self.proton_auth_status = ProtonAuthStatus::Authenticated {
+                        username: session.username.clone(),
+                    };
+                }
+                self.proton_auth_feedback = None;
                 self.proton_key_unlock_required = false;
                 self.sync_modal_open = false;
                 self.ready_tab = ReadyTab::Tokens;
@@ -5343,7 +5402,49 @@ impl RootView {
                 true
             }
             Err(message) => {
-                if requires_proton_key_unlock(&message) {
+                tracing::warn!(error = %message, "Proton Authenticator sync failed");
+                if requires_proton_reauthentication(&message) {
+                    if let Some(session) = self.proton_session.as_ref() {
+                        self.proton_username
+                            .update(cx, |input, cx| input.set_text(&session.username, cx));
+                    }
+
+                    let feedback = self.i18n.text("notification-proton-session-restore-failed");
+                    let feedback = match self.proton_session_service.forget_expired_session() {
+                        Ok(()) => feedback,
+                        Err(err) => {
+                            tracing::warn!(
+                                %err,
+                                "failed to remove expired Proton session credentials"
+                            );
+                            self.i18n.text_with_two_str(
+                                "notification-proton-session-clear-failed",
+                                "message",
+                                &feedback,
+                                "error",
+                                &compact_notification_error(&err.to_string(), &self.i18n),
+                            )
+                        }
+                    };
+
+                    self.proton_session = None;
+                    self.proton_pending_second_factor = None;
+                    self.proton_key_unlock_required = false;
+                    self.proton_sync_queued = false;
+                    self.proton_auth_status = ProtonAuthStatus::Error {
+                        message: feedback.clone(),
+                    };
+                    self.proton_auth_feedback = None;
+                    self.sync_modal_open = true;
+                    self.ready_tab = ReadyTab::Settings;
+                    self.proton_password
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    self.proton_second_factor_code
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    self.proton_key_password
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    self.refresh_codes(Some(feedback));
+                } else if requires_proton_key_unlock(&message) {
                     self.proton_key_unlock_required = true;
                     self.sync_modal_open = true;
                     self.ready_tab = ReadyTab::Settings;
@@ -5404,6 +5505,7 @@ impl RootView {
         self.proton_auth_status = ProtonAuthStatus::Busy {
             message: self.i18n.text("notification-unlocking-proton-keys"),
         };
+        self.proton_auth_feedback = None;
         self.state.notification = Some(self.i18n.text("notification-unlocking-proton-keys"));
         self.proton_key_password
             .update(cx, |input, cx| input.set_text("", cx));
@@ -5444,6 +5546,7 @@ impl RootView {
                 self.proton_session = Some(session);
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
+                self.proton_auth_feedback = None;
                 self.state.notification = Some(self.i18n.text("notification-proton-keys-unlocked"));
                 self.start_proton_sync(cx);
             }
@@ -5456,8 +5559,9 @@ impl RootView {
                     .unwrap_or_else(|| self.i18n.text("proton-account-fallback"));
                 self.proton_key_unlock_required = true;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
-                self.state.notification =
-                    Some(proton_key_unlock_failure_notification(&message, &self.i18n));
+                let feedback = proton_key_unlock_failure_notification(&message, &self.i18n);
+                self.proton_auth_feedback = Some(feedback.clone());
+                self.state.notification = Some(feedback);
                 self.autofocused_password_prompt = None;
             }
         }
@@ -5475,6 +5579,7 @@ impl RootView {
                 self.proton_pending_second_factor = None;
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::SignedOut;
+                self.proton_auth_feedback = None;
                 self.sync_modal_open = false;
                 let mut parts = vec![self.i18n.text("notification-sync-disabled")];
                 if report.final_sync_attempted && !report.final_sync_completed {
@@ -5529,6 +5634,7 @@ impl Render for RootView {
                     has_session: self.proton_session.is_some(),
                     sync_in_progress: self.proton_sync_in_progress,
                     key_unlock_required: self.proton_key_unlock_required,
+                    feedback: self.proton_auth_feedback.as_deref(),
                     username: self.proton_username.clone(),
                     password: self.proton_password.clone(),
                     second_factor_code: self.proton_second_factor_code.clone(),
@@ -5643,7 +5749,6 @@ impl Render for RootView {
                             &self.proton_auth_status,
                             self.proton_session.is_some(),
                         ),
-                        item_menu_open: self.item_menu_open.as_ref(),
                         selected_item_id: self.selected_item_id.as_deref(),
                         hide_codes: self.hide_codes,
                         digit_style: self.digit_style,
@@ -5656,6 +5761,7 @@ impl Render for RootView {
                                 has_session: self.proton_session.is_some(),
                                 sync_in_progress: self.proton_sync_in_progress,
                                 key_unlock_required: self.proton_key_unlock_required,
+                                feedback: self.proton_auth_feedback.as_deref(),
                                 username: self.proton_username.clone(),
                                 password: self.proton_password.clone(),
                                 second_factor_code: self.proton_second_factor_code.clone(),
@@ -5686,6 +5792,8 @@ impl Render for RootView {
         };
         self.sync_notification_layer(window, cx);
         self.sync_component_dialog_layer(window, cx);
+        let component_dialog_layer = ComponentRoot::render_dialog_layer(window, cx);
+        let component_notification_layer = ComponentRoot::render_notification_layer(window, cx);
         let privacy_overlay = privacy_overlay_visible(
             self.privacy_hide_inactive,
             self.window_active,
@@ -5723,6 +5831,8 @@ impl Render for RootView {
             .children(backup_modal)
             .children(lock_modal)
             .children(add_modal)
+            .children(component_dialog_layer)
+            .children(component_notification_layer)
             .children(privacy_overlay)
     }
 }
@@ -5734,7 +5844,6 @@ struct MainContentProps<'a> {
     proton_status: &'a ProtonAuthStatus,
     sync_in_progress: bool,
     sync_enabled: bool,
-    item_menu_open: Option<&'a String>,
     selected_item_id: Option<&'a str>,
     hide_codes: bool,
     digit_style: DigitStyle,
@@ -5769,6 +5878,7 @@ struct ProtonSyncPanelProps<'a> {
     has_session: bool,
     sync_in_progress: bool,
     key_unlock_required: bool,
+    feedback: Option<&'a str>,
     username: Entity<TextInput>,
     password: Entity<TextInput>,
     second_factor_code: Entity<TextInput>,
@@ -5843,7 +5953,6 @@ fn tokens_page(
         .items
         .iter()
         .map(|item| {
-            let menu_open = props.item_menu_open.is_some_and(|id| id == &item.id);
             let selected = props.selected_item_id.is_some_and(|id| id == item.id);
             item_card(
                 theme,
@@ -5853,7 +5962,6 @@ fn tokens_page(
                     hide_codes: props.hide_codes,
                     digit_style: props.digit_style,
                     animate_codes: props.animate_codes,
-                    menu_open,
                     search_query: &props.state.search_query,
                     i18n: props.i18n,
                     drag_enabled,
@@ -6431,13 +6539,28 @@ fn sync_settings_row(
         }
         ProtonAuthStatus::Error { .. } => i18n.text("settings-sync-disabled"),
     };
-    let control = settings_switch(
-        "proton-sync-toggle",
-        proton_sync_toggle_checked(props.status, props.has_session),
-        proton_sync_toggle_loading(props.status, props.sync_in_progress),
-        cx.listener(RootView::toggle_proton_sync),
-    )
-    .into_any_element();
+    let control = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .children(
+            proton_sync_now_visible(props.status, props.has_session, props.sync_in_progress).then(
+                || {
+                    secondary_button_with_id(
+                        "proton-sync-now",
+                        i18n.text("sync-now"),
+                        cx.listener(RootView::sync_proton_now),
+                    )
+                },
+            ),
+        )
+        .child(settings_switch(
+            "proton-sync-toggle",
+            proton_sync_toggle_checked(props.status, props.has_session),
+            proton_sync_toggle_loading(props.status, props.sync_in_progress),
+            cx.listener(RootView::toggle_proton_sync),
+        ))
+        .into_any_element();
 
     settings_row(
         theme,
@@ -6823,7 +6946,6 @@ struct TokenCardProps<'a> {
     hide_codes: bool,
     digit_style: DigitStyle,
     animate_codes: bool,
-    menu_open: bool,
     search_query: &'a str,
     i18n: &'a I18n,
     drag_enabled: bool,
@@ -6839,6 +6961,9 @@ fn item_card(
     let copy_code = item.current_code.clone();
     let click_select_id = item.id.clone();
     let right_click_id = item.id.clone();
+    let context_menu_id = item.id.clone();
+    let context_menu_labels = ItemActionMenuLabels::new(props.i18n);
+    let context_menu_view = cx.entity();
     let drop_target_for_style = item.id.clone();
     let drop_target_for_drop = item.id.clone();
     let drag_info = TokenDragInfo {
@@ -6900,9 +7025,8 @@ fn item_card(
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
                 this.selected_item_id = Some(right_click_id.clone());
-                this.toggle_item_menu(right_click_id.clone(), cx);
+                cx.notify();
             }),
         )
         .child(
@@ -6936,6 +7060,7 @@ fn item_card(
                                 .child(highlighted_text(&item.name, props.search_query, theme)),
                         ),
                 )
+                .child(item_actions_button(&item.id, props.i18n, cx))
                 .child(div().flex_shrink_0().child(countdown_donut(
                     theme,
                     countdown_ratio,
@@ -7002,11 +7127,15 @@ fn item_card(
                         ),
                 ),
         )
-        .children(
-            props
-                .menu_open
-                .then(|| item_action_menu(item, theme, props.i18n, cx)),
-        )
+        .context_menu(move |menu, window, _| {
+            populate_item_action_menu(
+                menu,
+                context_menu_view.clone(),
+                context_menu_id.clone(),
+                context_menu_labels.clone(),
+                window,
+            )
+        })
 }
 
 fn token_drag_handle(
@@ -7293,96 +7422,92 @@ fn point_on_circle(
     )
 }
 
-fn item_action_menu(
-    item: &AuthenticatorItemViewModel,
-    theme: Theme,
-    i18n: &I18n,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    let edit_id = item.id.clone();
-    let move_up_id = item.id.clone();
-    let move_down_id = item.id.clone();
-    let delete_id = item.id.clone();
-
-    div()
-        .id(SharedString::from(format!("item-menu-{}", item.id)))
-        .absolute()
-        .right_0()
-        .top_0()
-        .mt(px(38.0))
-        .w(px(136.0))
-        .rounded_md()
-        .bg(theme.background)
-        .border_1()
-        .border_color(theme.border)
-        .p(px(4.0))
-        .flex()
-        .flex_col()
-        .gap_1()
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            if dismiss_open_item_menu(&mut this.item_menu_open) {
-                cx.stop_propagation();
-                cx.notify();
-            }
-        }))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-        .on_click(|_, _, cx| cx.stop_propagation())
-        .child(menu_item(
-            i18n.text("action-edit"),
-            theme,
-            cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.item_menu_open = None;
-                this.open_edit_form(edit_id.clone(), cx);
-            }),
-        ))
-        .child(menu_item(
-            i18n.text("action-move-up"),
-            theme,
-            cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.item_menu_open = None;
-                this.move_item(move_up_id.clone(), MoveDirection::Up, window, cx);
-            }),
-        ))
-        .child(menu_item(
-            i18n.text("action-move-down"),
-            theme,
-            cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.item_menu_open = None;
-                this.move_item(move_down_id.clone(), MoveDirection::Down, window, cx);
-            }),
-        ))
-        .child(menu_item(
-            i18n.text("action-delete"),
-            theme,
-            cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.request_delete(delete_id.clone(), cx);
-            }),
-        ))
+#[derive(Clone)]
+struct ItemActionMenuLabels {
+    edit: String,
+    move_up: String,
+    move_down: String,
+    delete: String,
 }
 
-fn menu_item(
-    label: impl Into<SharedString>,
-    theme: Theme,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let label = label.into();
+impl ItemActionMenuLabels {
+    fn new(i18n: &I18n) -> Self {
+        Self {
+            edit: i18n.text("action-edit"),
+            move_up: i18n.text("action-move-up"),
+            move_down: i18n.text("action-move-down"),
+            delete: i18n.text("action-delete"),
+        }
+    }
+}
 
-    div()
-        .id(SharedString::from(format!("menu-item-{}", label.as_ref())))
-        .rounded_md()
-        .px_2()
-        .py_1()
-        .text_color(theme.text)
-        .hover(move |style| style.bg(theme.panel_hover))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(listener)
-        .child(label)
+fn item_actions_button(item_id: &str, i18n: &I18n, cx: &mut Context<RootView>) -> impl IntoElement {
+    let view = cx.entity();
+    let menu_item_id = item_id.to_string();
+    let labels = ItemActionMenuLabels::new(i18n);
+
+    ComponentButton::new(SharedString::from(format!("item-actions-{item_id}")))
+        .ghost()
+        .w(px(28.0))
+        .h(px(28.0))
+        .p(px(0.0))
+        .rounded(px(6.0))
+        .tooltip(i18n.text("action-more"))
+        .child(lucide_icon(LucideIcon::Ellipsis, 16.0))
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+            populate_item_action_menu(
+                menu,
+                view.clone(),
+                menu_item_id.clone(),
+                labels.clone(),
+                window,
+            )
+        })
+}
+
+fn populate_item_action_menu(
+    menu: PopupMenu,
+    view: Entity<RootView>,
+    item_id: String,
+    labels: ItemActionMenuLabels,
+    window: &mut Window,
+) -> PopupMenu {
+    let edit_id = item_id.clone();
+    let edit = PopupMenuItem::new(labels.edit).on_click(
+        window.listener_for(&view, move |this, _, _, cx| {
+            this.open_edit_form(edit_id.clone(), cx)
+        }),
+    );
+
+    let move_up_id = item_id.clone();
+    let move_up = PopupMenuItem::new(labels.move_up).on_click(window.listener_for(
+        &view,
+        move |this, _, window, cx| {
+            this.move_item(move_up_id.clone(), MoveDirection::Up, window, cx)
+        },
+    ));
+
+    let move_down_id = item_id.clone();
+    let move_down = PopupMenuItem::new(labels.move_down).on_click(window.listener_for(
+        &view,
+        move |this, _, window, cx| {
+            this.move_item(move_down_id.clone(), MoveDirection::Down, window, cx)
+        },
+    ));
+
+    let delete = PopupMenuItem::new(labels.delete).on_click(
+        window.listener_for(&view, move |this, _, _, cx| {
+            this.request_delete(item_id.clone(), cx)
+        }),
+    );
+
+    menu.min_w(px(156.0))
+        .item(edit)
+        .item(move_up)
+        .item(move_down)
+        .separator()
+        .item(delete)
 }
 
 fn code_display(

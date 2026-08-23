@@ -170,7 +170,10 @@ impl TokenCredential {
                     .await
                 {
                     Ok(response) => (response.access_token, response.refresh_token),
-                    Err(_) => (current_access, current_refresh),
+                    Err(error) => {
+                        log::warn!("failed to refresh Proton session tokens: {error}");
+                        (current_access, current_refresh)
+                    }
                 }
             })
             .await
@@ -478,6 +481,7 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
         &self,
         second_factor_code: String,
     ) -> anyhow::Result<ScopesResponse> {
+        log::debug!("submitting Proton two-factor code");
         let response = self
             .http_client
             .post(self.endpoint("auth/v4/2fa")?)
@@ -487,9 +491,14 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
             })?)
             .send()
             .await?;
+        log::debug!(
+            "received Proton two-factor validation response status={}",
+            response.status()
+        );
         let response = Self::error_for_status_with_body(response).await?;
-
-        crate::utils::decode_json::<ScopesResponse>(response).await
+        let response = crate::utils::decode_json::<ScopesResponse>(response).await?;
+        response.response.ensure_success()?;
+        Ok(response)
     }
 
     async fn end_session(&self) -> anyhow::Result<ApiResponse> {

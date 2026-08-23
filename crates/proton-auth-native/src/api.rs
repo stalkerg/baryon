@@ -22,31 +22,44 @@ impl ApiResponse {
     pub fn is_success(&self) -> bool {
         self.code == ResponseCode::Success
     }
+
+    pub fn ensure_success(&self) -> anyhow::Result<()> {
+        if self.is_success() {
+            return Ok(());
+        }
+
+        let message = self
+            .error_message
+            .as_deref()
+            .filter(|message| !message.trim().is_empty())
+            .unwrap_or("Proton API request failed");
+        anyhow::bail!("{message} (Proton response code {:?})", self.code)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ResponseCode {
-    Unknown = 0,
-    Unauthorized = 401,
-    Forbidden = 403,
-    RequestTimeout = 408,
-    Success = 1000,
-    MultipleResponses = 1001,
-    InvalidRequirements = 2000,
-    InvalidValue = 2001,
-    AlreadyExists = 2500,
-    DoesNotExist = 2501,
-    Timeout = 2503,
-    IncompatibleState = 2511,
-    InvalidApp = 5002,
-    OutdatedApp = 5003,
-    Offline = 7001,
-    IncorrectLoginCredentials = 8002,
-    AccountDeleted = 10002,
-    AccountDisabled = 10003,
-    InvalidRefreshToken = 10013,
-    NoActiveSubscription = 22110,
-    UnknownAddress = 33102,
+    Unknown(i64),
+    Unauthorized,
+    Forbidden,
+    RequestTimeout,
+    Success,
+    MultipleResponses,
+    InvalidRequirements,
+    InvalidValue,
+    AlreadyExists,
+    DoesNotExist,
+    Timeout,
+    IncompatibleState,
+    InvalidApp,
+    OutdatedApp,
+    Offline,
+    IncorrectLoginCredentials,
+    AccountDeleted,
+    AccountDisabled,
+    InvalidRefreshToken,
+    NoActiveSubscription,
+    UnknownAddress,
 }
 
 impl<'de> Deserialize<'de> for ResponseCode {
@@ -76,7 +89,31 @@ impl<'de> Deserialize<'de> for ResponseCode {
             10013 => Self::InvalidRefreshToken,
             22110 => Self::NoActiveSubscription,
             33102 => Self::UnknownAddress,
-            _ => Self::Unknown,
+            _ => Self::Unknown(code),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_response_rejects_application_level_error() {
+        let response: ApiResponse = serde_json::from_str(
+            r#"{"Code":12087,"Error":"Invalid two-factor authentication code"}"#,
+        )
+        .unwrap();
+
+        let error = response.ensure_success().unwrap_err().to_string();
+        assert!(error.contains("Invalid two-factor authentication code"));
+        assert!(error.contains("Unknown(12087)"));
+    }
+
+    #[test]
+    fn api_response_accepts_success_code() {
+        let response: ApiResponse = serde_json::from_str(r#"{"Code":1000}"#).unwrap();
+
+        response.ensure_success().unwrap();
     }
 }

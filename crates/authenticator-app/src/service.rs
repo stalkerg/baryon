@@ -666,6 +666,7 @@ where
         let remote_api_entries = api_client.get_all_entries(session).await?;
         let parsed_remote_entries =
             parse_remote_entries(&remote_api_entries, &remote_key_summary.keys)?;
+        ensure_no_skipped_remote_entries(remote_api_entries.len(), parsed_remote_entries.skipped)?;
         let remote_by_id = parsed_remote_entries
             .entries
             .iter()
@@ -1110,6 +1111,19 @@ fn local_sync_entries(items: Vec<AuthenticatorItem>) -> Vec<LocalSyncEntry> {
         .collect()
 }
 
+fn ensure_no_skipped_remote_entries(
+    fetched_entries: usize,
+    skipped_entries: usize,
+) -> Result<(), AppError> {
+    if skipped_entries == 0 {
+        return Ok(());
+    }
+
+    Err(AppError::SyncInvariant(format!(
+        "refusing to apply sync because {skipped_entries} of {fetched_entries} remote Authenticator entries could not be read safely"
+    )))
+}
+
 fn has_remote_sync_metadata(item: &AuthenticatorItem) -> bool {
     item.sync_metadata
         .as_ref()
@@ -1260,6 +1274,22 @@ mod tests {
             local_modify_time: None,
         });
         item
+    }
+
+    #[test]
+    fn complete_remote_entry_set_is_safe_to_sync() {
+        ensure_no_skipped_remote_entries(3, 0).unwrap();
+    }
+
+    #[test]
+    fn skipped_remote_entry_stops_sync() {
+        let error = ensure_no_skipped_remote_entries(3, 1).unwrap_err();
+
+        assert!(matches!(
+            error,
+            AppError::SyncInvariant(message)
+                if message.contains("1 of 3 remote Authenticator entries")
+        ));
     }
 
     #[tokio::test]

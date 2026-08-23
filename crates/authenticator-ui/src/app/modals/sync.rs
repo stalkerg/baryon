@@ -97,6 +97,13 @@ fn proton_sync_panel(
                 i18n.text("sync-two-factor-code"),
                 props.second_factor_code.clone(),
             ))
+            .children(props.feedback.map(|message| {
+                div()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(theme.danger)
+                    .child(message.to_string())
+            }))
             .child(
                 div()
                     .flex()
@@ -145,6 +152,13 @@ fn proton_sync_panel(
                                     .text_color(theme.muted_text)
                                     .child(i18n.text("sync-running"))
                             }))
+                            .children(props.feedback.map(|message| {
+                                div()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_color(theme.danger)
+                                    .child(message.to_string())
+                            }))
                             .child(
                                 div()
                                     .flex()
@@ -171,6 +185,13 @@ fn proton_sync_panel(
                         div()
                             .text_color(theme.muted_text)
                             .child(i18n.text("sync-running"))
+                    }))
+                    .children(props.feedback.map(|message| {
+                        div()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_color(theme.danger)
+                            .child(message.to_string())
                     }))
                     .child(
                         div()

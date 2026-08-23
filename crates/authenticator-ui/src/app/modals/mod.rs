@@ -97,6 +97,7 @@ fn modal_panel_with_footer(
     div()
         .id(id)
         .w_full()
+        .h_full()
         .max_w(width)
         .max_h(px(DEFAULT_WINDOW_HEIGHT - 48.0))
         .min_w_0()
@@ -131,14 +132,17 @@ fn modal_panel_with_footer(
                 .min_w_0()
                 .min_h_0()
                 .flex_1()
+                .overflow_hidden()
                 .child(
                     div()
                         .id(SharedString::from(format!("{id}-body")))
                         .size_full()
+                        .flex()
+                        .flex_col()
                         .overflow_y_scroll()
                         .scrollbar_width(px(8.0))
                         .track_scroll(scroll_handle)
-                        .child(body),
+                        .child(div().flex_none().h_auto().min_h_full().child(body)),
                 )
                 .child(settings_scrollbar(theme, scroll_handle).into_any_element()),
         )
