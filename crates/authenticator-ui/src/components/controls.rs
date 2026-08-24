@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::theme::Theme;
-use gpui::{App, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px};
+use gpui::{
+    App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
+    Window, div, px,
+};
 use gpui_component::{
     Disableable as _, Selectable as _,
     button::{Button as ComponentButton, ButtonVariants as _},
@@ -223,7 +226,10 @@ fn base_button_with_id(
     kind: ButtonKind,
     listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let button = ComponentButton::new(id.into())
+    let id = id.into();
+    let debug_selector = format!("button-{id}");
+    let button = ComponentButton::new(id)
+        .debug_selector(move || debug_selector)
         .compact()
         .rounded(px(6.0))
         .label(label);

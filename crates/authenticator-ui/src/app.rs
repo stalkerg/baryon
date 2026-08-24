@@ -39,7 +39,11 @@ use authenticator_app::{
     AppError, ImportProvider, LocalAuthenticatorService, PendingOrderReplay, SyncSummary,
 };
 use authenticator_domain::{AuthenticatorItem, EntryType, ItemUpdate, NewItem, OtpAlgorithm};
-use authenticator_security::{KeyringSecretStore, StorageKeySource};
+#[cfg(not(test))]
+use authenticator_security::KeyringSecretStore;
+#[cfg(test)]
+use authenticator_security::MemorySecretStore;
+use authenticator_security::StorageKeySource;
 use authenticator_storage::LibsqlItemRepository;
 use authenticator_sync::{
     PendingSecondFactorSession, ProtonAPISession, ProtonLoginOutcome, ProtonSessionService,
@@ -249,9 +253,14 @@ pub fn run() {
         });
 }
 
+#[cfg(not(test))]
+type AppSecretStore = KeyringSecretStore;
+#[cfg(test)]
+type AppSecretStore = MemorySecretStore;
+
 async fn open_service(
     allow_fallback_creation: bool,
-) -> Result<LocalAuthenticatorService<KeyringSecretStore>, String> {
+) -> Result<LocalAuthenticatorService<AppSecretStore>, String> {
     let db_path = database_path()?;
     let repo = LibsqlItemRepository::open(&db_path)
         .await
@@ -262,7 +271,8 @@ async fn open_service(
         .map_err(|e| e.to_string())
 }
 
-fn app_secret_store() -> KeyringSecretStore {
+#[cfg(not(test))]
+fn app_secret_store() -> AppSecretStore {
     let service_name = if cfg!(debug_assertions) {
         KeyringSecretStore::DEV_SERVICE_NAME
     } else {
@@ -277,6 +287,12 @@ fn app_secret_store() -> KeyringSecretStore {
     }
 }
 
+#[cfg(test)]
+fn app_secret_store() -> AppSecretStore {
+    MemorySecretStore::default()
+}
+
+#[cfg(not(test))]
 fn keyring_fallback_service_names(debug_build: bool) -> Vec<String> {
     let env_fallbacks = std::env::var("BARYON_KEYRING_FALLBACK_SERVICES")
         .ok()
@@ -704,7 +720,7 @@ impl NotificationLifetime {
     }
 }
 
-type UiService = Result<LocalAuthenticatorService<KeyringSecretStore>, String>;
+type UiService = Result<LocalAuthenticatorService<AppSecretStore>, String>;
 
 fn load_ui_settings(runtime: &Runtime, service: &UiService) -> UiSettings {
     let Ok(service) = service.as_ref() else {
@@ -1287,7 +1303,7 @@ impl ReadyTab {
 struct RootView {
     runtime: Arc<Runtime>,
     service: UiService,
-    proton_session_service: ProtonSessionService<KeyringSecretStore>,
+    proton_session_service: ProtonSessionService<AppSecretStore>,
     proton_session: Option<ProtonAPISession>,
     proton_pending_second_factor: Option<PendingSecondFactorSession>,
     proton_auth_status: ProtonAuthStatus,
@@ -4442,7 +4458,7 @@ impl RootView {
     fn finish_google_camera_scan(
         &mut self,
         scan_id: u64,
-        service: LocalAuthenticatorService<KeyringSecretStore>,
+        service: LocalAuthenticatorService<AppSecretStore>,
         result: Result<String, String>,
         cx: &mut Context<Self>,
     ) {

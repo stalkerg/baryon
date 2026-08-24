@@ -201,21 +201,25 @@ fn add_form_fields(
                 .child(i18n.text("add-review-imported"))
         }))
         .child(labeled_input(
+            "add-name",
             theme,
             i18n.text("add-title-label"),
             form.name.clone(),
         ))
         .child(labeled_input(
+            "add-secret",
             theme,
             i18n.text("add-secret-label"),
             form.secret.clone(),
         ))
         .child(labeled_input(
+            "add-issuer",
             theme,
             i18n.text("add-issuer-label"),
             form.issuer.clone(),
         ))
         .child(labeled_input(
+            "add-note",
             theme,
             i18n.text("add-note-label"),
             form.note.clone(),
@@ -302,6 +306,7 @@ fn add_form_footer(
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
+        .debug_selector(|| "entry-form-footer".to_string())
         .flex_none()
         .border_t_1()
         .border_color(theme.border)
@@ -329,12 +334,14 @@ fn add_form_footer(
                 .flex()
                 .justify_end()
                 .gap_2()
-                .child(secondary_button(
+                .child(secondary_button_with_id(
+                    "add-cancel",
                     i18n.text("action-cancel"),
                     cx.listener(RootView::cancel_add_form),
                 ))
                 .children((form.mode != AddFormMode::ScanQr).then(|| {
-                    primary_button(
+                    primary_button_with_id(
+                        "add-save",
                         i18n.text("add-save-code"),
                         cx.listener(RootView::submit_add_form),
                     )

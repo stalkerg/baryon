@@ -19,6 +19,7 @@ pub(super) use unlock::{lock_modal, unlock_panel};
 fn modal_overlay(id: &'static str, theme: Theme, panel: AnyElement) -> impl IntoElement {
     div()
         .id(id)
+        .debug_selector(move || id.to_string())
         .absolute()
         .top_0()
         .left_0()
@@ -51,6 +52,7 @@ fn modal_panel(
     let close_id = SharedString::from(format!("{id}-close"));
     div()
         .id(id)
+        .debug_selector(move || id.to_string())
         .w_full()
         .max_w(width)
         .min_w_0()
@@ -94,8 +96,11 @@ fn modal_panel_with_footer(
 ) -> AnyElement {
     let title = title.into();
     let close_id = SharedString::from(format!("{id}-close"));
+    let body_id = SharedString::from(format!("{id}-body"));
+    let body_debug_selector = body_id.to_string();
     div()
         .id(id)
+        .debug_selector(move || id.to_string())
         .w_full()
         .h_full()
         .max_w(width)
@@ -135,7 +140,8 @@ fn modal_panel_with_footer(
                 .overflow_hidden()
                 .child(
                     div()
-                        .id(SharedString::from(format!("{id}-body")))
+                        .id(body_id)
+                        .debug_selector(move || body_debug_selector)
                         .size_full()
                         .flex()
                         .flex_col()
@@ -151,13 +157,18 @@ fn modal_panel_with_footer(
 }
 
 fn labeled_input(
+    id: &'static str,
     theme: Theme,
     label: impl Into<SharedString>,
     input: Entity<TextInput>,
 ) -> impl IntoElement {
     let label = label.into();
+    let field_id = SharedString::from(format!("{id}-field"));
+    let debug_selector = field_id.to_string();
 
     div()
+        .id(field_id)
+        .debug_selector(move || debug_selector)
         .flex()
         .flex_col()
         .gap_1()

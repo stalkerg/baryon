@@ -136,11 +136,13 @@ fn app_lock_panel(
                 .child(i18n.text("app-lock-help")),
         )
         .child(labeled_input(
+            "lock-password",
             theme,
             i18n.text("new-password-placeholder"),
             password,
         ))
         .child(labeled_input(
+            "lock-password-confirmation",
             theme,
             i18n.text("confirm-password-label"),
             confirmation,

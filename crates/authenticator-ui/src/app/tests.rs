@@ -1,16 +1,16 @@
 use super::{
-    AddFormValues, AutoProtonSyncAction, BARYON_APP_ICON_PNG, BARYON_ISSUES_URL,
-    BARYON_PROJECT_URL, DEFAULT_WINDOW_WIDTH, DigitStyle, IMPORT_SOURCE_ORDER,
-    ISSUER_FALLBACK_GRADIENT_SLICES, ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportRunReport,
-    ImportSource, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, PROTON_SIGNUP_URL,
-    ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP,
-    TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
-    about_baryon_unofficial_note, about_baryon_version_label, add_form_item_from_authenticator_uri,
-    app_lock_detail, auto_proton_sync_action, backup_settings_detail, bool_from_setting,
-    bool_setting_value, compact_notification_error, countdown_label,
-    entry_form_payload_from_values, import_error_bad_password, import_error_needs_password,
-    import_failure_message, import_result_notification, import_run_detail,
-    import_source_allows_multiple_files, import_source_can_retry_with_password,
+    AddFormValues, AppSecretStore, AutoProtonSyncAction, BARYON_APP_ICON_PNG, BARYON_ISSUES_URL,
+    BARYON_PROJECT_URL, ComponentDialogRequest, DEFAULT_WINDOW_WIDTH, DigitStyle,
+    IMPORT_SOURCE_ORDER, ISSUER_FALLBACK_GRADIENT_SLICES, ISSUER_FALLBACK_WARM_BOTTOM_HEX,
+    ImportRunReport, ImportSource, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime,
+    PROTON_SIGNUP_URL, ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, RootView, TOKEN_CARD_BASIS,
+    TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING,
+    TOKEN_GRID_SCROLLBAR_WIDTH, about_baryon_unofficial_note, about_baryon_version_label,
+    add_form_item_from_authenticator_uri, app_lock_detail, auto_proton_sync_action,
+    backup_settings_detail, bool_from_setting, bool_setting_value, compact_notification_error,
+    countdown_label, entry_form_payload_from_values, import_error_bad_password,
+    import_error_needs_password, import_failure_message, import_result_notification,
+    import_run_detail, import_source_allows_multiple_files, import_source_can_retry_with_password,
     import_source_extension_error, import_source_file_hint, import_source_has_valid_extension,
     import_source_instruction, import_source_label, import_source_provider_for_path,
     import_source_supported, inferred_user_legacy_keyring_service_name, interpolate_rgba,
@@ -27,11 +27,166 @@ use super::{
 };
 use crate::i18n::{I18n, LanguagePreference};
 use crate::state::{AppStatus, AuthenticatorItemViewModel};
-use authenticator_app::{ImportProvider, SyncSummary};
-use authenticator_domain::{EntryType, OtpAlgorithm};
-use authenticator_security::StorageKeySource;
-use gpui::{Bounds, point, px, rgb, rgba};
+use authenticator_app::{ImportProvider, LocalAuthenticatorService, SyncSummary};
+use authenticator_domain::{EntryType, NewItem, OtpAlgorithm};
+use authenticator_security::{MemorySecretStore, StorageKeySource};
+use authenticator_storage::LibsqlItemRepository;
+use gpui::{
+    AppContext as _, Bounds, Entity, Modifiers, TestAppContext, VisualTestContext, point, px, rgb,
+    rgba, size,
+};
+use gpui_component::{Root as ComponentRoot, WindowExt as _, dialog::ConfirmDialog};
 use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::runtime::Runtime;
+
+fn ready_test_service(runtime: &Runtime) -> LocalAuthenticatorService<AppSecretStore> {
+    let repository = runtime
+        .block_on(LibsqlItemRepository::open_in_memory())
+        .expect("in-memory repository should open");
+    runtime
+        .block_on(LocalAuthenticatorService::open(
+            repository,
+            MemorySecretStore::default(),
+            false,
+        ))
+        .expect("test service should open")
+}
+
+fn open_test_root(
+    cx: &mut TestAppContext,
+    runtime: Arc<Runtime>,
+    service: LocalAuthenticatorService<AppSecretStore>,
+) -> (Entity<RootView>, &mut VisualTestContext) {
+    cx.update(gpui_component::init);
+
+    let mut root_view = None;
+    let (_, visual_cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| RootView::new(runtime, Ok(service), window.appearance(), cx));
+        root_view = Some(view.clone());
+        ComponentRoot::new(view, window, cx).bordered(false)
+    });
+    visual_cx.simulate_resize(size(px(800.0), px(600.0)));
+
+    (root_view.expect("root view should be captured"), visual_cx)
+}
+
+fn draw_root(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+    cx.run_until_parked();
+}
+
+fn visible_bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<gpui::Pixels> {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("expected `{selector}` to be rendered"));
+    assert!(
+        bounds.size.width > px(0.0) && bounds.size.height > px(0.0),
+        "`{selector}` must have non-zero bounds, got {bounds:?}"
+    );
+    bounds
+}
+
+#[gpui::test]
+fn add_token_modal_renders_fields_and_actions_inside_panel(cx: &mut TestAppContext) {
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let service = ready_test_service(&runtime);
+    let (root, cx) = open_test_root(cx, runtime, service);
+    draw_root(cx);
+
+    let add_button = visible_bounds(cx, "button-empty-create-new-code");
+    cx.simulate_click(add_button.center(), Modifiers::default());
+    draw_root(cx);
+
+    assert!(root.read_with(cx, |root, _| root.add_form.is_some()));
+
+    let overlay = visible_bounds(cx, "entry-form-modal-overlay");
+    let panel = visible_bounds(cx, "entry-form-modal-panel");
+    let body = visible_bounds(cx, "entry-form-modal-panel-body");
+    let footer = visible_bounds(cx, "entry-form-footer");
+
+    assert!(overlay.contains(&panel.center()));
+    assert!(panel.contains(&body.center()));
+    assert!(panel.contains(&footer.center()));
+    assert!(body.bottom() <= footer.top());
+
+    for selector in [
+        "add-name-field",
+        "add-secret-field",
+        "add-issuer-field",
+        "add-note-field",
+        "button-add-cancel",
+        "button-add-save",
+    ] {
+        let bounds = visible_bounds(cx, selector);
+        assert!(
+            panel.contains(&bounds.center()),
+            "`{selector}` must be visible inside the modal panel"
+        );
+    }
+
+    let cancel_button = visible_bounds(cx, "button-add-cancel");
+    cx.simulate_click(cancel_button.center(), Modifiers::default());
+    draw_root(cx);
+
+    assert!(root.read_with(cx, |root, _| root.add_form.is_none()));
+    assert!(cx.debug_bounds("entry-form-modal-panel").is_none());
+}
+
+#[gpui::test]
+fn delete_confirmation_dispatches_confirm_and_removes_item(cx: &mut TestAppContext) {
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let service = ready_test_service(&runtime);
+    let item = runtime
+        .block_on(service.add_item(NewItem {
+            entry_type: EntryType::Totp,
+            issuer: "Example".to_string(),
+            name: "alice@example.com".to_string(),
+            note: String::new(),
+            period: 30,
+            digits: 6,
+            algorithm: OtpAlgorithm::Sha1,
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+        }))
+        .expect("test item should be created");
+    let retained_service = service.clone();
+    let (root, cx) = open_test_root(cx, runtime.clone(), service);
+    draw_root(cx);
+
+    root.update(cx, |root, cx| root.request_delete(item.id.clone(), cx));
+    draw_root(cx);
+
+    let dialog_state = root.read_with(cx, |root, _| {
+        (
+            root.pending_delete.clone(),
+            root.active_component_dialog.clone(),
+        )
+    });
+    assert_eq!(dialog_state.0.as_deref(), Some(item.id.as_str()));
+    assert_eq!(
+        dialog_state.1,
+        Some(ComponentDialogRequest::Delete(item.id.clone()))
+    );
+    assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+
+    cx.dispatch_action(ConfirmDialog);
+    draw_root(cx);
+
+    assert!(
+        runtime
+            .block_on(retained_service.list_items())
+            .expect("items should remain readable")
+            .is_empty()
+    );
+    root.read_with(cx, |root, _| {
+        assert!(root.pending_delete.is_none());
+        assert!(root.active_component_dialog.is_none());
+        assert!(root.state.items.is_empty());
+    });
+}
 
 #[test]
 fn issuer_initials_match_original_otp_logo_fallback() {

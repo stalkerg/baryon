@@ -54,7 +54,7 @@ the broader public-API and dependency audit remains in Phase 3.
 
 ## Phase 1 — UI state and orchestration
 
-- [ ] Add GPUI regression tests for add-token and delete-confirmation flows before restructuring.
+- [x] Add GPUI regression tests for add-token and delete-confirmation flows before restructuring.
 - [ ] Split `RootView` behavior into focused feature modules without changing visual behavior.
 - [ ] Group related state into small explicit structures such as `ProtonUiState`, `ImportUiState`,
       `SecurityUiState`, and `BackupUiState`.

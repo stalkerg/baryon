@@ -96,6 +96,7 @@ fn export_panel(
             .into_any_element(),
         ))
         .child(labeled_input(
+            "export-password-confirmation",
             theme,
             i18n.text("confirm-password-label"),
             export_password_confirmation,
@@ -151,11 +152,13 @@ fn backup_panel(
             .into_any_element(),
         ))
         .child(labeled_input(
+            "backup-password",
             theme,
             i18n.text("backup-password-label"),
             backup_password,
         ))
         .child(labeled_input(
+            "backup-password-confirmation",
             theme,
             i18n.text("backup-confirm-password-label"),
             backup_password_confirmation,

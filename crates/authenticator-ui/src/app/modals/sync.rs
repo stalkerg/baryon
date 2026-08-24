@@ -93,6 +93,7 @@ fn proton_sync_panel(
                 account,
             )))
             .child(labeled_input(
+                "proton-second-factor",
                 theme,
                 i18n.text("sync-two-factor-code"),
                 props.second_factor_code.clone(),
@@ -143,6 +144,7 @@ fn proton_sync_panel(
                                     .child(i18n.text("sync-key-unlock-help")),
                             )
                             .child(labeled_input(
+                                "proton-key-password",
                                 theme,
                                 i18n.text("sync-key-password"),
                                 props.key_password.clone(),
@@ -272,11 +274,13 @@ fn proton_sign_in_controls(
                 .child(message)
         }))
         .child(labeled_input(
+            "proton-username",
             theme,
             i18n.text("username-or-email-label"),
             username,
         ))
         .child(labeled_input(
+            "proton-password",
             theme,
             i18n.text("password-placeholder"),
             password,

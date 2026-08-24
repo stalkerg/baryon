@@ -23,6 +23,9 @@ tokio.workspace = true
 tracing.workspace = true
 unicode-segmentation = "1"
 
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd.workspace = true
 image.workspace = true
