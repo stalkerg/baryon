@@ -610,7 +610,6 @@ dependencies = [
  "proton-authenticator",
  "serde",
  "thiserror 2.0.20",
- "uuid",
 ]
 
 [[package]]
@@ -629,7 +628,6 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "argon2",
- "base64",
  "keyring-core",
  "rand 0.8.7",
  "serde",
