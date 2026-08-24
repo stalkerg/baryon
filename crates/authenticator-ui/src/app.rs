@@ -22,10 +22,9 @@ use crate::components::theme_bridge::{apply_component_theme, theme_is_light};
 use crate::gpui_http::BaryonGpuiHttpClient;
 use crate::i18n::{I18n, LanguagePreference};
 use crate::import_flow::{
-    IMPORT_SOURCE_ORDER, ImportModalStep, ImportRunReport, ImportSource,
-    apply_import_summary_to_report, import_error_bad_password, import_error_needs_password,
-    import_failure_message, import_result_notification, import_run_detail,
-    import_source_allows_multiple_files, import_source_can_retry_with_password,
+    IMPORT_SOURCE_ORDER, ImportFailureReason, ImportModalStep, ImportRunReport, ImportSource,
+    apply_import_summary_to_report, import_failure_message, import_result_notification,
+    import_run_detail, import_source_allows_multiple_files, import_source_can_retry_with_password,
     import_source_extension_error, import_source_file_hint_text, import_source_has_valid_extension,
     import_source_instruction_texts, import_source_label, import_source_provider_for_path,
     import_source_supported,
@@ -36,7 +35,8 @@ use crate::preferences::DigitStyle;
 use crate::state::{AppStatus, AuthenticatorAppState, AuthenticatorItemViewModel, unix_now};
 use crate::theme::{Theme, ThemeMode};
 use authenticator_app::{
-    AppError, ImportProvider, LocalAuthenticatorService, PendingOrderReplay, SyncSummary,
+    AppError, ImportError, ImportProvider, LocalAuthenticatorService, PendingOrderReplay,
+    SyncSummary,
 };
 use authenticator_domain::{AuthenticatorItem, EntryType, ItemUpdate, NewItem, OtpAlgorithm};
 #[cfg(not(test))]

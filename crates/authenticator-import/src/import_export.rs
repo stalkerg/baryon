@@ -2,10 +2,10 @@
 
 use authenticator_domain::{AuthenticatorItem, DomainError};
 use proton_authenticator::{
-    AuthenticatorClient, AuthenticatorEntry, ImportResult as ProtonImportResult, parse_2fas_file,
-    parse_aegis_json, parse_aegis_txt, parse_bitwarden_csv, parse_bitwarden_json,
-    parse_ente_encrypted, parse_ente_txt, parse_google_authenticator_totp, parse_lastpass_json,
-    parse_pass_zip, parse_proton_authenticator_export,
+    AuthenticatorClient, AuthenticatorEntry, ImportResult as ProtonImportResult,
+    ThirdPartyImportError, parse_2fas_file, parse_aegis_json, parse_aegis_txt, parse_bitwarden_csv,
+    parse_bitwarden_json, parse_ente_encrypted, parse_ente_txt, parse_google_authenticator_totp,
+    parse_lastpass_json, parse_pass_zip, parse_proton_authenticator_export,
     parse_proton_authenticator_export_with_password, qr::parse_qr_code,
 };
 use thiserror::Error;
@@ -45,6 +45,8 @@ pub enum ImportError {
     InvalidUtf8,
     #[error("password is required for this import")]
     MissingPassword,
+    #[error("password is incorrect for this import")]
+    BadPassword,
     #[error("QR code was not found in the selected image")]
     QrCodeNotFound,
     #[error("provider parser failed: {0}")]
@@ -65,9 +67,7 @@ pub fn import_items(
             let input = parse_qr_code(bytes).ok_or(ImportError::QrCodeNotFound)?;
             return import_authenticator_uri(&input);
         }
-        ImportProvider::ProtonPassZip => {
-            parse_pass_zip(bytes).map_err(|e| ImportError::Parser(format!("{e:?}")))?
-        }
+        ImportProvider::ProtonPassZip => parse_pass_zip(bytes).map_err(classify_parser_error)?,
         ImportProvider::GoogleAuthenticatorUri => {
             let input = std::str::from_utf8(bytes).map_err(|_| ImportError::InvalidUtf8)?;
             return import_authenticator_uri(input);
@@ -78,6 +78,20 @@ pub fn import_items(
         }
     };
     to_summary(result)
+}
+
+fn classify_parser_error<E>(error: E) -> ImportError
+where
+    E: Into<ThirdPartyImportError> + std::fmt::Debug,
+{
+    let detail = format!("{error:?}");
+    match error.into() {
+        ThirdPartyImportError::MissingPassword => ImportError::MissingPassword,
+        ThirdPartyImportError::BadPassword => ImportError::BadPassword,
+        ThirdPartyImportError::BadContent | ThirdPartyImportError::DecryptionFailed => {
+            ImportError::Parser(detail)
+        }
+    }
 }
 
 fn import_authenticator_uri(input: &str) -> Result<ImportSummary, ImportError> {
@@ -130,40 +144,34 @@ fn parse_text_provider(
     password: Option<&str>,
 ) -> Result<ProtonImportResult, ImportError> {
     match provider {
-        ImportProvider::TwoFas => parse_2fas_file(input, password.map(ToOwned::to_owned))
-            .map_err(|e| ImportError::Parser(format!("{e:?}"))),
-        ImportProvider::AegisJson => parse_aegis_json(input, password.map(ToOwned::to_owned))
-            .map_err(|e| ImportError::Parser(format!("{e:?}"))),
-        ImportProvider::AegisTxt => {
-            parse_aegis_txt(input).map_err(|e| ImportError::Parser(format!("{e:?}")))
+        ImportProvider::TwoFas => {
+            parse_2fas_file(input, password.map(ToOwned::to_owned)).map_err(classify_parser_error)
         }
-        ImportProvider::BitwardenCsv => {
-            parse_bitwarden_csv(input).map_err(|e| ImportError::Parser(format!("{e:?}")))
+        ImportProvider::AegisJson => {
+            parse_aegis_json(input, password.map(ToOwned::to_owned)).map_err(classify_parser_error)
         }
-        ImportProvider::BitwardenJson => {
-            parse_bitwarden_json(input).map_err(|e| ImportError::Parser(format!("{e:?}")))
-        }
-        ImportProvider::EnteTxt => {
-            parse_ente_txt(input).map_err(|e| ImportError::Parser(format!("{e:?}")))
-        }
+        ImportProvider::AegisTxt => parse_aegis_txt(input).map_err(classify_parser_error),
+        ImportProvider::BitwardenCsv => parse_bitwarden_csv(input).map_err(classify_parser_error),
+        ImportProvider::BitwardenJson => parse_bitwarden_json(input).map_err(classify_parser_error),
+        ImportProvider::EnteTxt => parse_ente_txt(input).map_err(classify_parser_error),
         ImportProvider::EnteEncrypted => {
             let password = password.ok_or(ImportError::MissingPassword)?;
-            parse_ente_encrypted(input, password).map_err(|e| ImportError::Parser(format!("{e:?}")))
+            parse_ente_encrypted(input, password).map_err(classify_parser_error)
         }
-        ImportProvider::GoogleAuthenticatorUri => parse_google_authenticator_totp(input)
-            .map_err(|e| ImportError::Parser(format!("{e:?}"))),
+        ImportProvider::GoogleAuthenticatorUri => {
+            parse_google_authenticator_totp(input).map_err(classify_parser_error)
+        }
         ImportProvider::GoogleAuthenticatorQrImage => {
             unreachable!("QR image provider is handled before text parsing")
         }
-        ImportProvider::LastPassJson => {
-            parse_lastpass_json(input).map_err(|e| ImportError::Parser(format!("{e:?}")))
+        ImportProvider::LastPassJson => parse_lastpass_json(input).map_err(classify_parser_error),
+        ImportProvider::ProtonAuthenticatorJson => {
+            parse_proton_authenticator_export(input).map_err(classify_parser_error)
         }
-        ImportProvider::ProtonAuthenticatorJson => parse_proton_authenticator_export(input)
-            .map_err(|e| ImportError::Parser(format!("{e:?}"))),
         ImportProvider::ProtonAuthenticatorEncryptedJson => {
             let password = password.ok_or(ImportError::MissingPassword)?;
             parse_proton_authenticator_export_with_password(input, password)
-                .map_err(|e| ImportError::Parser(format!("{e:?}")))
+                .map_err(classify_parser_error)
         }
         ImportProvider::ProtonPassZip => {
             unreachable!("zip provider is handled before text parsing")
@@ -421,28 +429,28 @@ mod tests {
         ));
         assert!(matches!(
             import_items(ImportProvider::EnteEncrypted, ente, Some("wrong-password")),
-            Err(ImportError::Parser(message)) if message.contains("BadPassword")
+            Err(ImportError::BadPassword)
         ));
 
         let twofas = include_bytes!("../test_data/authenticator/2fas/encrypted.2fas");
         assert!(matches!(
             import_items(ImportProvider::TwoFas, twofas, None),
-            Err(ImportError::Parser(message)) if message.contains("MissingPassword")
+            Err(ImportError::MissingPassword)
         ));
         assert!(matches!(
             import_items(ImportProvider::TwoFas, twofas, Some("wrong-password")),
-            Err(ImportError::Parser(_))
+            Err(ImportError::BadPassword)
         ));
 
         let aegis =
             include_bytes!("../test_data/authenticator/aegis/aegis-json-encrypted-test.json");
         assert!(matches!(
             import_items(ImportProvider::AegisJson, aegis, None),
-            Err(ImportError::Parser(message)) if message.contains("EncryptedBackupWithNoPassword")
+            Err(ImportError::MissingPassword)
         ));
         assert!(matches!(
             import_items(ImportProvider::AegisJson, aegis, Some("wrong-password")),
-            Err(ImportError::Parser(message)) if message.contains("BadPassword")
+            Err(ImportError::BadPassword)
         ));
     }
 

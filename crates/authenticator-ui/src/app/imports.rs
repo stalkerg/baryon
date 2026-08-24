@@ -20,7 +20,7 @@ enum ImportFileFailure {
     InvalidExtension(PathBuf),
     UnsupportedProvider(PathBuf),
     Read { path: PathBuf, error: String },
-    Import { path: PathBuf, error: String },
+    Import { path: PathBuf, error: AppError },
 }
 
 enum ImportTaskOutcome {
@@ -71,17 +71,15 @@ async fn run_import_task(
             .await
         {
             Ok(summary) => apply_import_summary_to_report(&mut report, summary),
+            Err(AppError::ImportExport(ImportError::BadPassword)) if has_password => {
+                return ImportTaskOutcome::WrongPassword;
+            }
+            Err(AppError::ImportExport(ImportError::MissingPassword))
+                if !has_password && import_source_can_retry_with_password(source) =>
+            {
+                return ImportTaskOutcome::NeedsPassword(path);
+            }
             Err(error) => {
-                let error = error.to_string();
-                if has_password && import_error_bad_password(&error) {
-                    return ImportTaskOutcome::WrongPassword;
-                }
-                if !has_password
-                    && import_error_needs_password(&error)
-                    && import_source_can_retry_with_password(source)
-                {
-                    return ImportTaskOutcome::NeedsPassword(path);
-                }
                 failures.push(ImportFileFailure::Import { path, error });
             }
         }
@@ -440,13 +438,13 @@ impl RootView {
             Ok(Err(error)) => report.failed_files.push(import_failure_message(
                 ImportSource::Google,
                 &self.i18n.text("import-camera-scan-source"),
-                &error.to_string(),
+                ImportFailureReason::from_app_error(&error),
                 &self.i18n,
             )),
             Err(error) => report.failed_files.push(import_failure_message(
                 ImportSource::Google,
                 &self.i18n.text("import-camera-scan-source"),
-                &error,
+                ImportFailureReason::Other(error),
                 &self.i18n,
             )),
         }
@@ -591,9 +589,12 @@ impl RootView {
                 "error",
                 &error,
             ),
-            ImportFileFailure::Import { path, error } => {
-                import_failure_message(source, &display_file_name(&path), &error, &self.i18n)
-            }
+            ImportFileFailure::Import { path, error } => import_failure_message(
+                source,
+                &display_file_name(&path),
+                ImportFailureReason::from_app_error(&error),
+                &self.i18n,
+            ),
         }
     }
 
@@ -623,19 +624,36 @@ impl RootView {
 mod tests {
     use super::*;
 
-    #[test]
-    fn import_task_reports_invalid_extensions_without_reading_the_file() {
-        let runtime = Runtime::new().expect("test runtime should open");
+    fn test_service(runtime: &Runtime) -> LocalAuthenticatorService<AppSecretStore> {
         let repository = runtime
             .block_on(LibsqlItemRepository::open_in_memory())
             .expect("in-memory repository should open");
-        let service = runtime
+        runtime
             .block_on(LocalAuthenticatorService::open(
                 repository,
                 MemorySecretStore::default(),
                 false,
             ))
-            .expect("test service should open");
+            .expect("test service should open")
+    }
+
+    fn temporary_import_file(extension: &str, bytes: &[u8]) -> PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time should be after Unix epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "baryon-import-test-{}-{unique}.{extension}",
+            std::process::id()
+        ));
+        fs::write(&path, bytes).expect("test import file should be written");
+        path
+    }
+
+    #[test]
+    fn import_task_reports_invalid_extensions_without_reading_the_file() {
+        let runtime = Runtime::new().expect("test runtime should open");
+        let service = test_service(&runtime);
 
         let outcome = runtime.block_on(run_import_task(
             service,
@@ -655,5 +673,38 @@ mod tests {
             ImportFileFailure::InvalidExtension(path)
                 if path == &PathBuf::from("not-an-aegis-export.bin")
         ));
+    }
+
+    #[test]
+    fn import_task_uses_typed_password_failures() {
+        let runtime = Runtime::new().expect("test runtime should open");
+        let service = test_service(&runtime);
+        let path = temporary_import_file(
+            "txt",
+            include_bytes!(
+                "../../../authenticator-import/test_data/authenticator/ente/encrypted.lowcomplexity.txt"
+            ),
+        );
+
+        let without_password = runtime.block_on(run_import_task(
+            service.clone(),
+            ImportSource::Ente,
+            vec![path.clone()],
+            None,
+        ));
+        assert!(matches!(
+            without_password,
+            ImportTaskOutcome::NeedsPassword(ref pending_path) if pending_path == &path
+        ));
+
+        let wrong_password = runtime.block_on(run_import_task(
+            service,
+            ImportSource::Ente,
+            vec![path.clone()],
+            Some("wrong-password".to_string()),
+        ));
+        assert!(matches!(wrong_password, ImportTaskOutcome::WrongPassword));
+
+        fs::remove_file(path).expect("test import file should be removed");
     }
 }

@@ -2,16 +2,15 @@ use super::{
     ActiveModalKind, AddFormValues, AppSecretStore, AutoProtonSyncAction, BARYON_APP_ICON_PNG,
     BARYON_ISSUES_URL, BARYON_PROJECT_URL, ComponentDialogRequest, DEFAULT_WINDOW_WIDTH,
     DigitStyle, IMPORT_SOURCE_ORDER, ISSUER_FALLBACK_GRADIENT_SLICES,
-    ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportRunReport, ImportSource, NOTIFICATION_VISIBLE_TICKS,
-    NotificationLifetime, PROTON_SIGNUP_URL, ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab,
-    RootView, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP,
-    TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
+    ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportFailureReason, ImportRunReport, ImportSource,
+    NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, PROTON_SIGNUP_URL, ProtonAuthStatus,
+    READY_SIDEBAR_WIDTH, ReadyTab, RootView, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP,
+    TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
     about_baryon_unofficial_note, about_baryon_version_label, add_form_item_from_authenticator_uri,
     app_lock_detail, auto_proton_sync_action, backup_settings_detail, bool_from_setting,
     bool_setting_value, compact_notification_error, countdown_label,
-    entry_form_payload_from_values, import_error_bad_password, import_error_needs_password,
-    import_failure_message, import_result_notification, import_run_detail,
-    import_source_allows_multiple_files, import_source_can_retry_with_password,
+    entry_form_payload_from_values, import_failure_message, import_result_notification,
+    import_run_detail, import_source_allows_multiple_files, import_source_can_retry_with_password,
     import_source_extension_error, import_source_file_hint, import_source_has_valid_extension,
     import_source_instruction, import_source_label, import_source_provider_for_path,
     import_source_supported, inferred_user_legacy_keyring_service_name, interpolate_rgba,
@@ -28,7 +27,9 @@ use super::{
 };
 use crate::i18n::{I18n, LanguagePreference};
 use crate::state::{AppStatus, AuthenticatorItemViewModel};
-use authenticator_app::{ImportProvider, LocalAuthenticatorService, SyncSummary};
+use authenticator_app::{
+    AppError, ImportError, ImportProvider, LocalAuthenticatorService, SyncSummary,
+};
 use authenticator_domain::{EntryType, NewItem, OtpAlgorithm};
 use authenticator_security::{MemorySecretStore, StorageKeySource};
 use authenticator_storage::LibsqlItemRepository;
@@ -500,12 +501,14 @@ fn import_source_guidance_matches_provider_contracts() {
         ),
         Some(ImportProvider::ProtonAuthenticatorEncryptedJson)
     );
-    assert!(import_error_needs_password(
-        "provider parser failed: MissingPassword"
-    ));
-    assert!(import_error_bad_password(
-        "provider parser failed: BadPassword"
-    ));
+    assert_eq!(
+        ImportFailureReason::from_app_error(&AppError::ImportExport(ImportError::MissingPassword)),
+        ImportFailureReason::MissingPassword
+    );
+    assert_eq!(
+        ImportFailureReason::from_app_error(&AppError::ImportExport(ImportError::BadPassword)),
+        ImportFailureReason::BadPassword
+    );
 }
 
 #[test]
@@ -712,7 +715,7 @@ fn import_report_detail_keeps_modal_retry_information() {
         import_failure_message(
             ImportSource::ProtonAuthenticator,
             "vault.json",
-            "password is required for this import",
+            ImportFailureReason::MissingPassword,
             &i18n,
         ),
         "Proton Authenticator needs a password. Enter it and choose the file again."

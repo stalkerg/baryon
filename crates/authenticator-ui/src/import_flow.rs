@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::i18n::I18n;
-use authenticator_app::{ImportProvider, ImportSummary};
+use authenticator_app::{AppError, ImportError, ImportProvider, ImportSummary};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -327,12 +327,21 @@ fn file_extension(path: &Path) -> Option<String> {
         .map(|extension| extension.to_ascii_lowercase())
 }
 
-pub(crate) fn import_error_needs_password(error: &str) -> bool {
-    error.contains("password is required") || error.contains("MissingPassword")
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum ImportFailureReason {
+    MissingPassword,
+    BadPassword,
+    Other(String),
 }
 
-pub(crate) fn import_error_bad_password(error: &str) -> bool {
-    error.contains("BadPassword") || error.contains("WrongPassword")
+impl ImportFailureReason {
+    pub(crate) fn from_app_error(error: &AppError) -> Self {
+        match error {
+            AppError::ImportExport(ImportError::MissingPassword) => Self::MissingPassword,
+            AppError::ImportExport(ImportError::BadPassword) => Self::BadPassword,
+            _ => Self::Other(error.to_string()),
+        }
+    }
 }
 
 pub(crate) fn apply_import_summary_to_report(report: &mut ImportRunReport, summary: ImportSummary) {
@@ -460,27 +469,28 @@ fn import_file_count(count: usize, i18n: &I18n) -> String {
 pub(crate) fn import_failure_message(
     source: ImportSource,
     file_name: &str,
-    error: &str,
+    reason: ImportFailureReason,
     i18n: &I18n,
 ) -> String {
-    if import_error_needs_password(error) && import_source_can_retry_with_password(source) {
-        i18n.text_with_str(
-            "import-failure-needs-password",
-            "source",
-            import_source_label(source),
-        )
-    } else if import_error_needs_password(error) {
-        i18n.text_with_two_str(
+    match reason {
+        ImportFailureReason::MissingPassword if import_source_can_retry_with_password(source) => {
+            i18n.text_with_str(
+                "import-failure-needs-password",
+                "source",
+                import_source_label(source),
+            )
+        }
+        ImportFailureReason::MissingPassword => i18n.text_with_two_str(
             "import-failure-protected-not-supported",
             "file",
             file_name,
             "source",
             import_source_label(source),
-        )
-    } else if import_error_bad_password(error) {
-        i18n.text("import-failure-wrong-password")
-    } else {
-        i18n.text_with_two_str("import-failure-generic", "file", file_name, "error", error)
+        ),
+        ImportFailureReason::BadPassword => i18n.text("import-failure-wrong-password"),
+        ImportFailureReason::Other(error) => {
+            i18n.text_with_two_str("import-failure-generic", "file", file_name, "error", &error)
+        }
     }
 }
 
