@@ -2,6 +2,35 @@
 
 use super::*;
 
+#[derive(Debug)]
+enum AddQrImageTaskError {
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    Scan(String),
+    Task(String),
+}
+
+fn read_add_qr_image(path: PathBuf) -> Result<String, AddQrImageTaskError> {
+    let bytes = fs::read(&path).map_err(|source| AddQrImageTaskError::Read { path, source })?;
+    scan_authenticator_qr_image(&bytes).map_err(AddQrImageTaskError::Scan)
+}
+
+fn add_qr_image_error_message(error: AddQrImageTaskError, i18n: &I18n) -> String {
+    match error {
+        AddQrImageTaskError::Read { path, source } => i18n.text_with_two_str(
+            "notification-read-file-failed",
+            "file",
+            &display_file_name(&path),
+            "error",
+            &source.to_string(),
+        ),
+        AddQrImageTaskError::Scan(error) => localize_camera_message(&error, i18n),
+        AddQrImageTaskError::Task(error) => error,
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct AddFormValues {
     pub(super) entry_type: EntryType,
@@ -608,24 +637,51 @@ impl RootView {
             return;
         }
 
-        match fs::read(&path)
-            .map_err(|error| {
-                self.i18n.text_with_two_str(
-                    "notification-read-file-failed",
-                    "file",
-                    &display_file_name(&path),
-                    "error",
-                    &error.to_string(),
-                )
-            })
-            .and_then(|bytes| scan_authenticator_qr_image(&bytes))
-        {
+        let Some(form) = self.modals.add_form_mut() else {
+            return;
+        };
+        cancel_add_form_qr_scan(form);
+        form.mode = AddFormMode::ScanQr;
+        form.qr_scanning = true;
+        form.qr_status = Some(self.i18n.text("add-reading-qr-image"));
+        form.error = None;
+        let scan_id = form.qr_scan_id;
+
+        let task = self.runtime.spawn_blocking(move || read_add_qr_image(path));
+        cx.spawn(async move |view: WeakEntity<RootView>, cx: &mut AsyncApp| {
+            let result = task
+                .await
+                .map_err(|error| AddQrImageTaskError::Task(error.to_string()))
+                .and_then(|result| result);
+            let _ = view.update(cx, |view, cx| {
+                view.finish_add_qr_image(scan_id, result, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_add_qr_image(
+        &mut self,
+        scan_id: u64,
+        result: Result<String, AddQrImageTaskError>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.modals.add_form_mut() else {
+            return;
+        };
+        if scan_id != form.qr_scan_id || form.mode != AddFormMode::ScanQr {
+            tracing::debug!(scan_id, "discarding stale add-code QR image result");
+            return;
+        }
+
+        form.qr_scanning = false;
+        match result {
             Ok(text) => {
                 self.apply_add_qr_text(text, cx);
-                cx.notify();
             }
             Err(error) => {
-                let error = localize_camera_message(&error, &self.i18n);
+                let error = add_qr_image_error_message(error, &self.i18n);
                 if let Some(form) = self.modals.add_form_mut() {
                     form.error = Some(self.i18n.text_with_str(
                         "notification-read-qr-image-failed",
@@ -634,9 +690,9 @@ impl RootView {
                     ));
                     form.qr_status = None;
                 }
-                cx.notify();
             }
         }
+        cx.notify();
     }
 
     fn apply_add_qr_text(&mut self, text: String, cx: &mut Context<Self>) {
@@ -734,5 +790,28 @@ impl RootView {
             Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qr_image_worker_preserves_the_unreadable_path() {
+        let path = std::env::temp_dir().join(format!(
+            "baryon-missing-qr-image-{}.png",
+            std::process::id()
+        ));
+
+        let error = read_add_qr_image(path.clone()).expect_err("missing file must fail");
+
+        assert!(matches!(
+            error,
+            AddQrImageTaskError::Read {
+                path: error_path,
+                ..
+            } if error_path == path
+        ));
     }
 }

@@ -266,7 +266,12 @@ fn add_form_scan_panel(
                 .flex_wrap()
                 .gap_2()
                 .child(if form.qr_scanning {
-                    disabled_button(theme, i18n.text("import-scanning-camera")).into_any_element()
+                    let label = if form.qr_cancel.is_some() {
+                        i18n.text("import-scanning-camera")
+                    } else {
+                        i18n.text("add-reading-qr-image")
+                    };
+                    disabled_button(theme, label).into_any_element()
                 } else {
                     primary_button(
                         i18n.text("add-start-camera"),
