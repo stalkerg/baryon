@@ -8,7 +8,7 @@ enum AddQrImageTaskError {
         path: PathBuf,
         source: std::io::Error,
     },
-    Scan(String),
+    Scan(CameraScanError),
     Task(String),
 }
 
@@ -26,7 +26,7 @@ fn add_qr_image_error_message(error: AddQrImageTaskError, i18n: &I18n) -> String
             "error",
             &source.to_string(),
         ),
-        AddQrImageTaskError::Scan(error) => localize_camera_message(&error, i18n),
+        AddQrImageTaskError::Scan(error) => localize_camera_error(&error, i18n),
         AddQrImageTaskError::Task(error) => error,
     }
 }
@@ -471,11 +471,12 @@ impl RootView {
             })
             .detach();
 
-        let camera_channel_closed = self.i18n.text("notification-camera-channel-closed");
         let view = cx.entity();
         window
             .spawn(cx, async move |cx| {
-                let result = result_receiver.await.unwrap_or(Err(camera_channel_closed));
+                let result = result_receiver
+                    .await
+                    .unwrap_or(Err(CameraScanError::ChannelClosed));
                 let _ = cx.update(|_, cx| {
                     view.update(cx, |view, cx| {
                         view.finish_add_qr_camera_scan(scan_id, result, cx);
@@ -520,7 +521,7 @@ impl RootView {
 
         match event {
             CameraScanEvent::Status(status) => {
-                let status = localize_camera_message(&status, &self.i18n);
+                let status = localize_camera_status(&status, &self.i18n);
                 tracing::info!(scan_id, status = %status, "add-code camera QR scan status");
                 form.qr_status = Some(status);
             }
@@ -540,7 +541,7 @@ impl RootView {
     fn finish_add_qr_camera_scan(
         &mut self,
         scan_id: u64,
-        result: Result<String, String>,
+        result: Result<String, CameraScanError>,
         cx: &mut Context<Self>,
     ) {
         let Some(form) = self.modals.add_form_mut() else {
@@ -557,7 +558,7 @@ impl RootView {
         let text = match result {
             Ok(text) => text,
             Err(error) => {
-                let error = localize_camera_message(&error, &self.i18n);
+                let error = localize_camera_error(&error, &self.i18n);
                 form.qr_status = Some(error.clone());
                 form.error = Some(error.clone());
                 self.state.notification = Some(error);

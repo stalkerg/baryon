@@ -3,14 +3,72 @@
 use authenticator_domain::authenticator_uri_kind;
 use proton_authenticator::qr::parse_qr_code;
 
-pub(crate) fn scan_authenticator_qr_image(bytes: &[u8]) -> Result<String, String> {
+pub(crate) type CameraScanSender = tokio::sync::mpsc::UnboundedSender<CameraScanEvent>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CameraPreview {
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CameraScanStatus {
+    OpeningDevice,
+    PortalFallback,
+    RequestingAccess,
+    Connected,
+    WaitingForFrames,
+    ReceivingFrames { size: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CameraScanError {
+    NoQrInImage,
+    Cancelled,
+    NoPortalCamera,
+    Timeout,
+    StreamEnded,
+    NoPortalStream,
+    NoDevice,
+    #[cfg(not(target_os = "linux"))]
+    UnsupportedPlatform,
+    ChannelClosed,
+    TaskFailed(String),
+    PortalStreamFailed(String),
+    OpenPortalFailed(String),
+    QueryPortalFailed(String),
+    QrNotFound(String),
+    ScanFailed {
+        portal: Box<CameraScanError>,
+        direct: Box<CameraScanError>,
+    },
+    Technical(String),
+}
+
+impl From<String> for CameraScanError {
+    fn from(message: String) -> Self {
+        Self::Technical(message)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CameraScanEvent {
+    Status(CameraScanStatus),
+    Preview(CameraPreview),
+}
+
+pub(crate) fn scan_authenticator_qr_image(bytes: &[u8]) -> Result<String, CameraScanError> {
     parse_qr_code(bytes)
         .filter(|text| authenticator_uri_kind(text).is_some())
-        .ok_or_else(|| "No authenticator QR code was found in the image.".to_string())
+        .ok_or(CameraScanError::NoQrInImage)
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use super::{
+        CameraPreview, CameraScanError, CameraScanEvent, CameraScanSender, CameraScanStatus,
+    };
     use ashpd::desktop::camera::Camera;
     use authenticator_domain::authenticator_uri_kind;
     use image::{ColorType, GrayImage, ImageEncoder, codecs::png::PngEncoder};
@@ -42,21 +100,6 @@ mod linux {
         (640, 480),
         (1920, 1080),
     ];
-
-    pub(crate) type CameraScanSender = tokio::sync::mpsc::UnboundedSender<CameraScanEvent>;
-
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub(crate) struct CameraPreview {
-        pub png: Vec<u8>,
-        pub width: u32,
-        pub height: u32,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub(crate) enum CameraScanEvent {
-        Status(String),
-        Preview(CameraPreview),
-    }
 
     #[derive(Debug)]
     struct DecodedFrame {
@@ -131,7 +174,7 @@ mod linux {
         timeout: Duration,
         events: CameraScanSender,
         cancelled: Arc<AtomicBool>,
-    ) -> Result<String, String> {
+    ) -> Result<String, CameraScanError> {
         match CameraBackendPreference::from_env() {
             CameraBackendPreference::Portal => {
                 tracing::info!("forcing camera portal backend from BARYON_CAMERA_BACKEND");
@@ -139,12 +182,12 @@ mod linux {
             }
             CameraBackendPreference::V4l2 => {
                 tracing::info!("forcing direct V4L2 backend from BARYON_CAMERA_BACKEND");
-                send_status(&events, "Opening camera device…");
+                send_status(&events, CameraScanStatus::OpeningDevice);
                 return tokio::task::spawn_blocking(move || {
                     scan_v4l2_devices(timeout, events, cancelled)
                 })
                 .await
-                .map_err(|error| format!("Camera scan task failed: {error}"))?;
+                .map_err(|error| CameraScanError::TaskFailed(error.to_string()))?;
             }
             CameraBackendPreference::Auto => {}
         }
@@ -153,22 +196,16 @@ mod linux {
             Ok(text) => Ok(text),
             Err(error) if cancelled.load(Ordering::Relaxed) => Err(error),
             Err(portal_error) => {
-                tracing::warn!(error = %portal_error, "camera portal scan failed; falling back to V4L2");
-                send_status(
-                    &events,
-                    "Camera portal did not return frames. Trying direct camera access…",
-                );
+                tracing::warn!(error = ?portal_error, "camera portal scan failed; falling back to V4L2");
+                send_status(&events, CameraScanStatus::PortalFallback);
 
-                tokio::task::spawn_blocking(move || {
-                    scan_v4l2_devices(timeout, events, cancelled)
-                })
-                .await
-                .map_err(|error| format!("Camera scan task failed: {error}"))?
-                .map_err(|direct_error| {
-                    format!(
-                        "Camera scan failed. Camera portal: {portal_error}. Direct camera: {direct_error}"
-                    )
-                })
+                tokio::task::spawn_blocking(move || scan_v4l2_devices(timeout, events, cancelled))
+                    .await
+                    .map_err(|error| CameraScanError::TaskFailed(error.to_string()))?
+                    .map_err(|direct_error| CameraScanError::ScanFailed {
+                        portal: Box::new(portal_error),
+                        direct: Box::new(direct_error),
+                    })
             }
         }
     }
@@ -177,22 +214,22 @@ mod linux {
         timeout: Duration,
         events: CameraScanSender,
         cancelled: Arc<AtomicBool>,
-    ) -> Result<String, String> {
+    ) -> Result<String, CameraScanError> {
         if cancelled.load(Ordering::Relaxed) {
-            return Err("Camera scan was cancelled.".to_string());
+            return Err(CameraScanError::Cancelled);
         }
 
-        send_status(&events, "Requesting camera access…");
+        send_status(&events, CameraScanStatus::RequestingAccess);
         tracing::info!("requesting camera access through xdg-desktop-portal");
         let camera = Camera::new()
             .await
-            .map_err(|error| format!("failed to open camera portal: {error}"))?;
+            .map_err(|error| CameraScanError::OpenPortalFailed(error.to_string()))?;
         let present = camera
             .is_present()
             .await
-            .map_err(|error| format!("failed to query camera portal: {error}"))?;
+            .map_err(|error| CameraScanError::QueryPortalFailed(error.to_string()))?;
         if !present {
-            return Err("No camera is available through the desktop portal.".to_string());
+            return Err(CameraScanError::NoPortalCamera);
         }
 
         camera
@@ -200,21 +237,25 @@ mod linux {
             .await
             .map_err(|error| format!("camera access was not granted: {error}"))?;
         if cancelled.load(Ordering::Relaxed) {
-            return Err("Camera scan was cancelled.".to_string());
+            return Err(CameraScanError::Cancelled);
         }
 
-        send_status(&events, "Camera connected. Looking for QR code…");
+        send_status(&events, CameraScanStatus::Connected);
         tracing::info!("camera portal returned a PipeWire remote");
 
         let fd = open_camera_pipewire_remote(&camera).await?;
         run_native_pipewire_reader(fd, timeout, events, cancelled).await
     }
 
-    async fn open_camera_pipewire_remote(camera: &Camera) -> Result<OwnedFd, String> {
+    async fn open_camera_pipewire_remote(camera: &Camera) -> Result<OwnedFd, CameraScanError> {
         camera
             .open_pipe_wire_remote(Default::default())
             .await
-            .map_err(|error| format!("failed to open camera PipeWire remote: {error}"))
+            .map_err(|error| {
+                CameraScanError::Technical(format!(
+                    "failed to open camera PipeWire remote: {error}"
+                ))
+            })
     }
 
     async fn run_native_pipewire_reader(
@@ -222,10 +263,10 @@ mod linux {
         timeout: Duration,
         events: CameraScanSender,
         cancelled: Arc<AtomicBool>,
-    ) -> Result<String, String> {
+    ) -> Result<String, CameraScanError> {
         tokio::task::spawn_blocking(move || scan_pipewire_stream(fd, timeout, events, cancelled))
             .await
-            .map_err(|error| format!("Camera scan task failed: {error}"))?
+            .map_err(|error| CameraScanError::TaskFailed(error.to_string()))?
     }
 
     fn scan_pipewire_stream(
@@ -233,7 +274,7 @@ mod linux {
         timeout: Duration,
         events: CameraScanSender,
         cancelled: Arc<AtomicBool>,
-    ) -> Result<String, String> {
+    ) -> Result<String, CameraScanError> {
         pw::init();
 
         let mainloop = pw::main_loop::MainLoopRc::new(None)
@@ -251,7 +292,7 @@ mod linux {
             description = ?node.description,
             "found camera PipeWire node"
         );
-        send_status(&events, "Camera stream found. Waiting for frames…");
+        send_status(&events, CameraScanStatus::WaitingForFrames);
         let timed_out = Arc::new(AtomicBool::new(false));
         let (found_sender, found_receiver) = mpsc::channel::<String>();
         let (stream_error_sender, stream_error_receiver) = mpsc::channel::<String>();
@@ -351,7 +392,9 @@ mod linux {
                         user_data.reported_format = true;
                         send_status(
                             &user_data.events,
-                            &format!("Receiving camera frames: {}×{}", size.width, size.height),
+                            CameraScanStatus::ReceivingFrames {
+                                size: format!("{}×{}", size.width, size.height),
+                            },
                         );
                     }
 
@@ -579,15 +622,15 @@ mod linux {
         if let Ok(text) = found_receiver.try_recv() {
             Ok(text)
         } else if let Ok(error) = stream_error_receiver.try_recv() {
-            Err(format!("Camera portal stream failed: {error}"))
+            Err(CameraScanError::PortalStreamFailed(error))
         } else if timed_out.load(Ordering::Relaxed) {
             tracing::warn!("camera scan timed out before a QR code was found");
-            Err("Camera scan timed out before a QR code was found.".to_string())
+            Err(CameraScanError::Timeout)
         } else if cancelled.load(Ordering::Relaxed) {
             tracing::info!("camera scan was cancelled");
-            Err("Camera scan was cancelled.".to_string())
+            Err(CameraScanError::Cancelled)
         } else {
-            Err("Camera stream ended before a QR code was found.".to_string())
+            Err(CameraScanError::StreamEnded)
         }
     }
 
@@ -804,7 +847,7 @@ mod linux {
     fn find_camera_node(
         mainloop: &pw::main_loop::MainLoopRc,
         core: &pw::core::CoreRc,
-    ) -> Result<PipeWireCameraNode, String> {
+    ) -> Result<PipeWireCameraNode, CameraScanError> {
         let registry = core
             .get_registry()
             .map_err(|error| format!("failed to get PipeWire registry: {error}"))?;
@@ -868,9 +911,7 @@ mod linux {
             mainloop.run();
         }
 
-        node.borrow()
-            .clone()
-            .ok_or_else(|| "Camera portal did not expose a camera stream.".to_string())
+        node.borrow().clone().ok_or(CameraScanError::NoPortalStream)
     }
 
     fn property_value(props: &pw::spa::utils::dict::DictRef, key: &str) -> Option<String> {
@@ -958,7 +999,7 @@ mod linux {
         timeout: Duration,
         events: CameraScanSender,
         cancelled: Arc<AtomicBool>,
-    ) -> Result<String, String> {
+    ) -> Result<String, CameraScanError> {
         scan_v4l2_devices_with_candidates(timeout, events, cancelled, camera_device_candidates())
     }
 
@@ -967,19 +1008,16 @@ mod linux {
         events: CameraScanSender,
         cancelled: Arc<AtomicBool>,
         devices: Vec<PathBuf>,
-    ) -> Result<String, String> {
+    ) -> Result<String, CameraScanError> {
         let deadline = Instant::now() + timeout;
         if devices.is_empty() {
-            return Err(
-                "No camera device was found. In Flatpak, make sure the camera portal is available."
-                    .to_string(),
-            );
+            return Err(CameraScanError::NoDevice);
         }
 
         let mut attempts = Vec::new();
         for device in devices {
             if cancelled.load(Ordering::Relaxed) {
-                return Err("Camera scan was cancelled.".to_string());
+                return Err(CameraScanError::Cancelled);
             }
             if Instant::now() >= deadline {
                 break;
@@ -995,14 +1033,11 @@ mod linux {
         }
 
         if cancelled.load(Ordering::Relaxed) {
-            Err("Camera scan was cancelled.".to_string())
+            Err(CameraScanError::Cancelled)
         } else if attempts.is_empty() {
-            Err("Camera scan timed out before a QR code was found.".to_string())
+            Err(CameraScanError::Timeout)
         } else {
-            Err(format!(
-                "Camera scan did not find a Google Authenticator QR code. {}",
-                attempts.join("; ")
-            ))
+            Err(CameraScanError::QrNotFound(attempts.join("; ")))
         }
     }
 
@@ -1242,8 +1277,8 @@ mod linux {
         }
     }
 
-    fn send_status(events: &CameraScanSender, status: &str) {
-        let _ = events.send(CameraScanEvent::Status(status.to_string()));
+    fn send_status(events: &CameraScanSender, status: CameraScanStatus) {
+        let _ = events.send(CameraScanEvent::Status(status));
     }
 
     fn compressed_frame_to_luma(frame: &[u8]) -> Result<DecodedFrame, String> {
@@ -1569,28 +1604,26 @@ mod linux {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{CameraScanEvent, scan_google_authenticator_qr_from_camera};
-
-#[cfg(not(target_os = "linux"))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CameraPreview {
-    pub png: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
-}
-
-#[cfg(not(target_os = "linux"))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum CameraScanEvent {
-    Status(String),
-    Preview(CameraPreview),
-}
+pub(crate) use linux::scan_google_authenticator_qr_from_camera;
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) async fn scan_google_authenticator_qr_from_camera(
     _timeout: std::time::Duration,
     _events: tokio::sync::mpsc::UnboundedSender<CameraScanEvent>,
     _cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> Result<String, String> {
-    Err("Camera import is currently available only on Linux.".to_string())
+) -> Result<String, CameraScanError> {
+    Err(CameraScanError::UnsupportedPlatform)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CameraScanError, scan_authenticator_qr_image};
+
+    #[test]
+    fn image_scan_reports_a_typed_missing_qr_error() {
+        assert_eq!(
+            scan_authenticator_qr_image(b"not an image"),
+            Err(CameraScanError::NoQrInImage)
+        );
+    }
 }

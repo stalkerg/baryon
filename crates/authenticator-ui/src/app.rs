@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::camera_import::{
-    CameraScanEvent, scan_authenticator_qr_image, scan_google_authenticator_qr_from_camera,
+    CameraScanError, CameraScanEvent, CameraScanStatus, scan_authenticator_qr_image,
+    scan_google_authenticator_qr_from_camera,
 };
 use crate::components::controls::{
     choice_button, choice_button_with_id, danger_button, danger_button_with_id, disabled_button,
@@ -617,54 +618,55 @@ fn proton_key_unlock_failure_notification(message: &str, i18n: &I18n) -> String 
     }
 }
 
-fn localize_camera_message(message: &str, i18n: &I18n) -> String {
-    match message {
-        "No authenticator QR code was found in the image." => {
-            i18n.text("camera-error-no-qr-in-image")
+fn localize_camera_status(status: &CameraScanStatus, i18n: &I18n) -> String {
+    match status {
+        CameraScanStatus::OpeningDevice => i18n.text("camera-status-opening-device"),
+        CameraScanStatus::PortalFallback => i18n.text("camera-status-portal-fallback"),
+        CameraScanStatus::RequestingAccess => i18n.text("camera-status-requesting-access"),
+        CameraScanStatus::Connected => i18n.text("camera-status-connected"),
+        CameraScanStatus::WaitingForFrames => i18n.text("camera-status-waiting-frames"),
+        CameraScanStatus::ReceivingFrames { size } => {
+            i18n.text_with_str("camera-status-receiving-frames", "size", size)
         }
-        "Opening camera device…" => i18n.text("camera-status-opening-device"),
-        "Camera portal did not return frames. Trying direct camera access…" => {
-            i18n.text("camera-status-portal-fallback")
+    }
+}
+
+fn localize_camera_error(error: &CameraScanError, i18n: &I18n) -> String {
+    match error {
+        CameraScanError::NoQrInImage => i18n.text("camera-error-no-qr-in-image"),
+        CameraScanError::Cancelled => i18n.text("camera-error-cancelled"),
+        CameraScanError::NoPortalCamera => i18n.text("camera-error-no-portal-camera"),
+        CameraScanError::Timeout => i18n.text("camera-error-timeout"),
+        CameraScanError::StreamEnded => i18n.text("camera-error-stream-ended"),
+        CameraScanError::NoPortalStream => i18n.text("camera-error-no-portal-stream"),
+        CameraScanError::NoDevice => i18n.text("camera-error-no-device"),
+        #[cfg(not(target_os = "linux"))]
+        CameraScanError::UnsupportedPlatform => i18n.text("camera-error-linux-only"),
+        CameraScanError::ChannelClosed => i18n.text("notification-camera-channel-closed"),
+        CameraScanError::TaskFailed(error) => {
+            i18n.text_with_str("camera-error-task-failed", "error", error)
         }
-        "Requesting camera access…" => i18n.text("camera-status-requesting-access"),
-        "Camera connected. Looking for QR code…" => i18n.text("camera-status-connected"),
-        "Camera stream found. Waiting for frames…" => i18n.text("camera-status-waiting-frames"),
-        "Camera scan was cancelled." => i18n.text("camera-error-cancelled"),
-        "No camera is available through the desktop portal." => {
-            i18n.text("camera-error-no-portal-camera")
+        CameraScanError::PortalStreamFailed(error) => {
+            i18n.text_with_str("camera-error-portal-stream-failed", "error", error)
         }
-        "Camera scan timed out before a QR code was found." => i18n.text("camera-error-timeout"),
-        "Camera stream ended before a QR code was found." => i18n.text("camera-error-stream-ended"),
-        "Camera portal did not expose a camera stream." => {
-            i18n.text("camera-error-no-portal-stream")
+        CameraScanError::OpenPortalFailed(error) => {
+            i18n.text_with_str("camera-error-open-portal-failed", "error", error)
         }
-        "No camera device was found. In Flatpak, make sure the camera portal is available." => {
-            i18n.text("camera-error-no-device")
+        CameraScanError::QueryPortalFailed(error) => {
+            i18n.text_with_str("camera-error-query-portal-failed", "error", error)
         }
-        "Camera import is currently available only on Linux." => {
-            i18n.text("camera-error-linux-only")
+        CameraScanError::QrNotFound(details) => {
+            i18n.text_with_str("camera-error-google-qr-not-found", "details", details)
         }
-        _ => {
-            if let Some(size) = message.strip_prefix("Receiving camera frames: ") {
-                i18n.text_with_str("camera-status-receiving-frames", "size", size)
-            } else if let Some(error) = message.strip_prefix("Camera scan task failed: ") {
-                i18n.text_with_str("camera-error-task-failed", "error", error)
-            } else if let Some(error) = message.strip_prefix("Camera portal stream failed: ") {
-                i18n.text_with_str("camera-error-portal-stream-failed", "error", error)
-            } else if let Some(error) = message.strip_prefix("failed to open camera portal: ") {
-                i18n.text_with_str("camera-error-open-portal-failed", "error", error)
-            } else if let Some(error) = message.strip_prefix("failed to query camera portal: ") {
-                i18n.text_with_str("camera-error-query-portal-failed", "error", error)
-            } else if let Some(details) =
-                message.strip_prefix("Camera scan did not find a Google Authenticator QR code. ")
-            {
-                i18n.text_with_str("camera-error-google-qr-not-found", "details", details)
-            } else if let Some(details) = message.strip_prefix("Camera scan failed. ") {
-                i18n.text_with_str("camera-error-scan-failed", "details", details)
-            } else {
-                message.to_string()
-            }
+        CameraScanError::ScanFailed { portal, direct } => {
+            let details = format!(
+                "{}; {}",
+                localize_camera_error(portal, i18n),
+                localize_camera_error(direct, i18n)
+            );
+            i18n.text_with_str("camera-error-scan-failed", "details", &details)
         }
+        CameraScanError::Technical(message) => message.clone(),
     }
 }
 

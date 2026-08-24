@@ -1,23 +1,24 @@
 use super::{
     ActiveModalKind, AddFormValues, AppSecretStore, AutoProtonSyncAction, BARYON_APP_ICON_PNG,
-    BARYON_ISSUES_URL, BARYON_PROJECT_URL, ComponentDialogRequest, DEFAULT_WINDOW_WIDTH,
-    DigitStyle, IMPORT_SOURCE_ORDER, ISSUER_FALLBACK_GRADIENT_SLICES,
-    ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportFailureReason, ImportRunReport, ImportSource,
-    NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, PROTON_SIGNUP_URL, ProtonAuthStatus,
-    READY_SIDEBAR_WIDTH, ReadyTab, RootView, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP,
-    TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
-    about_baryon_unofficial_note, about_baryon_version_label, add_form_item_from_authenticator_uri,
-    app_lock_detail, auto_proton_sync_action, backup_settings_detail, bool_from_setting,
-    bool_setting_value, compact_notification_error, countdown_label,
-    entry_form_payload_from_values, import_failure_message, import_result_notification,
-    import_run_detail, import_source_allows_multiple_files, import_source_can_retry_with_password,
-    import_source_extension_error, import_source_file_hint, import_source_has_valid_extension,
-    import_source_instruction, import_source_label, import_source_provider_for_path,
-    import_source_supported, inferred_user_legacy_keyring_service_name, interpolate_rgba,
-    issuer_fallback_background, issuer_fallback_border, issuer_fallback_gradient_color,
-    issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
-    item_sync_indicator_enabled, language_label, language_preference_label,
-    last_backup_relative_label, looks_like_supported_authenticator_uri, next_focus_index,
+    BARYON_ISSUES_URL, BARYON_PROJECT_URL, CameraScanError, CameraScanStatus,
+    ComponentDialogRequest, DEFAULT_WINDOW_WIDTH, DigitStyle, IMPORT_SOURCE_ORDER,
+    ISSUER_FALLBACK_GRADIENT_SLICES, ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportFailureReason,
+    ImportRunReport, ImportSource, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime,
+    PROTON_SIGNUP_URL, ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, RootView, TOKEN_CARD_BASIS,
+    TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING,
+    TOKEN_GRID_SCROLLBAR_WIDTH, about_baryon_unofficial_note, about_baryon_version_label,
+    add_form_item_from_authenticator_uri, app_lock_detail, auto_proton_sync_action,
+    backup_settings_detail, bool_from_setting, bool_setting_value, compact_notification_error,
+    countdown_label, entry_form_payload_from_values, import_failure_message,
+    import_result_notification, import_run_detail, import_source_allows_multiple_files,
+    import_source_can_retry_with_password, import_source_extension_error, import_source_file_hint,
+    import_source_has_valid_extension, import_source_instruction, import_source_label,
+    import_source_provider_for_path, import_source_supported,
+    inferred_user_legacy_keyring_service_name, interpolate_rgba, issuer_fallback_background,
+    issuer_fallback_border, issuer_fallback_gradient_color, issuer_fallback_warm_bottom,
+    issuer_icon_url, issuer_initials, item_display_name, item_sync_indicator_enabled,
+    language_label, language_preference_label, last_backup_relative_label, localize_camera_error,
+    localize_camera_status, looks_like_supported_authenticator_uri, next_focus_index,
     ordered_ids_after_drag_drop, ordered_ids_after_move, parse_keyring_fallback_service_names,
     preferred_ui_font_family_for_language, privacy_overlay_visible,
     proton_key_unlock_failure_notification, proton_sync_intro_visible, proton_sync_now_visible,
@@ -1122,6 +1123,36 @@ fn authenticator_uri_detection_accepts_supported_schemes_only() {
         "OTPAUTH://totp/Test?secret=ABC"
     ));
     assert!(!looks_like_supported_authenticator_uri("JBSWY3DPEHPK3PXP"));
+}
+
+#[test]
+fn camera_messages_are_localized_from_typed_values() {
+    let i18n = I18n::new(LanguagePreference::English);
+
+    assert_eq!(
+        localize_camera_status(
+            &CameraScanStatus::ReceivingFrames {
+                size: "640×480".to_string(),
+            },
+            &i18n,
+        ),
+        i18n.text_with_str("camera-status-receiving-frames", "size", "640×480")
+    );
+    assert_eq!(
+        localize_camera_error(&CameraScanError::NoDevice, &i18n),
+        i18n.text("camera-error-no-device")
+    );
+    assert_eq!(
+        localize_camera_error(
+            &CameraScanError::TaskFailed("worker wording can change".to_string()),
+            &i18n,
+        ),
+        i18n.text_with_str(
+            "camera-error-task-failed",
+            "error",
+            "worker wording can change",
+        )
+    );
 }
 
 #[test]

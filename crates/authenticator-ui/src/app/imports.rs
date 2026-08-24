@@ -265,11 +265,12 @@ impl RootView {
                     })
                     .detach();
 
-                let camera_channel_closed = self.i18n.text("notification-camera-channel-closed");
                 let view = cx.entity();
                 window
                     .spawn(cx, async move |cx| {
-                        let result = result_receiver.await.unwrap_or(Err(camera_channel_closed));
+                        let result = result_receiver
+                            .await
+                            .unwrap_or(Err(CameraScanError::ChannelClosed));
                         let _ = cx.update(|_, cx| {
                             view.update(cx, |view, cx| {
                                 view.finish_google_camera_scan(scan_id, service, result, cx);
@@ -305,7 +306,7 @@ impl RootView {
 
         match event {
             CameraScanEvent::Status(status) => {
-                let status = localize_camera_message(&status, &self.i18n);
+                let status = localize_camera_status(&status, &self.i18n);
                 tracing::info!(scan_id, status = %status, "camera QR scan status");
                 self.import.feedback = Some(status);
             }
@@ -375,7 +376,7 @@ impl RootView {
         &mut self,
         scan_id: u64,
         service: LocalAuthenticatorService<AppSecretStore>,
-        result: Result<String, String>,
+        result: Result<String, CameraScanError>,
         cx: &mut Context<Self>,
     ) {
         if scan_id != self.import.camera_scan_id {
@@ -393,7 +394,7 @@ impl RootView {
         let text = match result {
             Ok(text) => text,
             Err(error) => {
-                let error = localize_camera_message(&error, &self.i18n);
+                let error = localize_camera_error(&error, &self.i18n);
                 self.import.feedback = Some(error.clone());
                 self.state.notification = Some(error);
                 self.notification_lifetime = NotificationLifetime::default();

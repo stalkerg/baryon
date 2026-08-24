@@ -100,9 +100,9 @@ Exit criteria:
 - duplicated domain-field mappings and URI rules have one source of truth;
 - sync decision logic is testable without a network session.
 
-Phase 2 is in progress. Import password failures now remain typed through the application layer,
-and authenticator URI scheme recognition is shared by domain conversion, imports, add-token flows,
-image scanning, and live camera scanning.
+Phase 2 is in progress. Import password failures and camera statuses/errors now remain typed through
+the localization boundary. Authenticator URI scheme recognition is shared by domain conversion,
+imports, add-token flows, image scanning, and live camera scanning.
 
 ## Phase 3 — YAGNI and dependency cleanup
 
