@@ -96,6 +96,7 @@ use backups::BackupUiState;
 use exports::ExportUiState;
 use imports::ImportUiState;
 use modal_state::{ActiveModal, ActiveModalKind, ModalState};
+use proton::ProtonUiState;
 use security::SecurityUiState;
 
 #[cfg(test)]
@@ -1167,14 +1168,7 @@ impl ReadyTab {
 struct RootView {
     runtime: Arc<Runtime>,
     service: UiService,
-    proton_session_service: ProtonSessionService<AppSecretStore>,
-    proton_session: Option<ProtonAPISession>,
-    proton_pending_second_factor: Option<PendingSecondFactorSession>,
-    proton_auth_status: ProtonAuthStatus,
-    proton_auth_feedback: Option<String>,
-    proton_sync_in_progress: bool,
-    proton_sync_queued: bool,
-    proton_key_unlock_required: bool,
+    proton: ProtonUiState,
     loaded_items: Vec<AuthenticatorItem>,
     state: AuthenticatorAppState,
     notification_lifetime: NotificationLifetime,
@@ -1197,10 +1191,6 @@ struct RootView {
     _activation_subscription: Option<Subscription>,
     settings_scroll_handle: ScrollHandle,
     token_grid_scroll_handle: ScrollHandle,
-    proton_username: Entity<TextInput>,
-    proton_password: Entity<TextInput>,
-    proton_second_factor_code: Entity<TextInput>,
-    proton_key_password: Entity<TextInput>,
     security: SecurityUiState,
     import: ImportUiState,
     export: ExportUiState,
@@ -1322,14 +1312,20 @@ impl RootView {
         let mut this = Self {
             runtime,
             service,
-            proton_session_service,
-            proton_session,
-            proton_pending_second_factor: None,
-            proton_auth_status,
-            proton_auth_feedback: None,
-            proton_sync_in_progress: false,
-            proton_sync_queued: false,
-            proton_key_unlock_required: false,
+            proton: ProtonUiState {
+                session_service: proton_session_service,
+                session: proton_session,
+                pending_second_factor: None,
+                auth_status: proton_auth_status,
+                auth_feedback: None,
+                sync_in_progress: false,
+                sync_queued: false,
+                key_unlock_required: false,
+                username: proton_username,
+                password: proton_password,
+                second_factor_code: proton_second_factor_code,
+                key_password: proton_key_password,
+            },
             loaded_items: Vec::new(),
             state: AuthenticatorAppState::new(AppStatus::Launching),
             notification_lifetime: NotificationLifetime::default(),
@@ -1352,10 +1348,6 @@ impl RootView {
             _activation_subscription: None,
             settings_scroll_handle: ScrollHandle::new(),
             token_grid_scroll_handle: ScrollHandle::new(),
-            proton_username,
-            proton_password,
-            proton_second_factor_code,
-            proton_key_password,
             security: SecurityUiState {
                 unlock_password,
                 unlock_password_visible: false,
@@ -1475,16 +1467,16 @@ impl RootView {
         self.search_input.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("search-placeholder"), cx)
         });
-        self.proton_username.update(cx, |input, cx| {
+        self.proton.username.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("proton-username-placeholder"), cx)
         });
-        self.proton_password.update(cx, |input, cx| {
+        self.proton.password.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("proton-password-placeholder"), cx)
         });
-        self.proton_second_factor_code.update(cx, |input, cx| {
+        self.proton.second_factor_code.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("proton-2fa-placeholder"), cx)
         });
-        self.proton_key_password.update(cx, |input, cx| {
+        self.proton.key_password.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("proton-key-password-placeholder"), cx)
         });
         self.security.unlock_password.update(cx, |input, cx| {
@@ -1657,10 +1649,10 @@ impl RootView {
     fn all_text_fields(&self) -> Vec<Entity<TextInput>> {
         let mut fields = vec![
             self.search_input.clone(),
-            self.proton_username.clone(),
-            self.proton_password.clone(),
-            self.proton_second_factor_code.clone(),
-            self.proton_key_password.clone(),
+            self.proton.username.clone(),
+            self.proton.password.clone(),
+            self.proton.second_factor_code.clone(),
+            self.proton.key_password.clone(),
             self.security.unlock_password.clone(),
             self.security.lock_password.clone(),
             self.security.lock_password_confirmation.clone(),
@@ -2089,14 +2081,14 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         if self.modal_open(ActiveModalKind::Sync) {
-            match self.proton_auth_status {
+            match self.proton.auth_status {
                 ProtonAuthStatus::SignedOut | ProtonAuthStatus::Error { .. } => {
                     self.submit_proton_sign_in(window, cx);
                 }
                 ProtonAuthStatus::AwaitingSecondFactor { .. } => {
                     self.submit_proton_second_factor(window, cx);
                 }
-                ProtonAuthStatus::Authenticated { .. } if self.proton_key_unlock_required => {
+                ProtonAuthStatus::Authenticated { .. } if self.proton.key_unlock_required => {
                     self.submit_proton_key_unlock(window, cx);
                 }
                 ProtonAuthStatus::Busy { .. } | ProtonAuthStatus::Authenticated { .. } => {}
@@ -2169,15 +2161,15 @@ impl RootView {
             return vec![self.import.password.clone()];
         }
         if self.modal_open(ActiveModalKind::Sync) {
-            return match self.proton_auth_status {
+            return match self.proton.auth_status {
                 ProtonAuthStatus::SignedOut | ProtonAuthStatus::Error { .. } => {
-                    vec![self.proton_username.clone(), self.proton_password.clone()]
+                    vec![self.proton.username.clone(), self.proton.password.clone()]
                 }
                 ProtonAuthStatus::AwaitingSecondFactor { .. } => {
-                    vec![self.proton_second_factor_code.clone()]
+                    vec![self.proton.second_factor_code.clone()]
                 }
-                ProtonAuthStatus::Authenticated { .. } if self.proton_key_unlock_required => {
-                    vec![self.proton_key_password.clone()]
+                ProtonAuthStatus::Authenticated { .. } if self.proton.key_unlock_required => {
+                    vec![self.proton.key_password.clone()]
                 }
                 ProtonAuthStatus::Busy { .. } | ProtonAuthStatus::Authenticated { .. } => {
                     Vec::new()
@@ -2214,16 +2206,16 @@ impl RootView {
         }
 
         if self.modal_open(ActiveModalKind::Sync)
-            && self.proton_key_unlock_required
+            && self.proton.key_unlock_required
             && matches!(
-                self.proton_auth_status,
+                self.proton.auth_status,
                 ProtonAuthStatus::Authenticated { .. }
             )
         {
             return Some((
                 PasswordPromptFocusTarget::ProtonKeyUnlock,
-                self.proton_key_password.clone(),
-                vec![self.proton_key_password.clone()],
+                self.proton.key_password.clone(),
+                vec![self.proton.key_password.clone()],
             ));
         }
 
@@ -2690,15 +2682,15 @@ impl Render for RootView {
             sync_auth_modal(
                 theme,
                 ProtonSyncPanelProps {
-                    status: &self.proton_auth_status,
-                    has_session: self.proton_session.is_some(),
-                    sync_in_progress: self.proton_sync_in_progress,
-                    key_unlock_required: self.proton_key_unlock_required,
-                    feedback: self.proton_auth_feedback.as_deref(),
-                    username: self.proton_username.clone(),
-                    password: self.proton_password.clone(),
-                    second_factor_code: self.proton_second_factor_code.clone(),
-                    key_password: self.proton_key_password.clone(),
+                    status: &self.proton.auth_status,
+                    has_session: self.proton.session.is_some(),
+                    sync_in_progress: self.proton.sync_in_progress,
+                    key_unlock_required: self.proton.key_unlock_required,
+                    feedback: self.proton.auth_feedback.as_deref(),
+                    username: self.proton.username.clone(),
+                    password: self.proton.password.clone(),
+                    second_factor_code: self.proton.second_factor_code.clone(),
+                    key_password: self.proton.key_password.clone(),
                 },
                 &self.i18n,
                 cx,
@@ -2803,11 +2795,11 @@ impl Render for RootView {
                         state: &self.state,
                         search_input: self.search_input.clone(),
                         token_grid_scroll_handle: self.token_grid_scroll_handle.clone(),
-                        proton_status: &self.proton_auth_status,
-                        sync_in_progress: self.proton_sync_in_progress,
+                        proton_status: &self.proton.auth_status,
+                        sync_in_progress: self.proton.sync_in_progress,
                         sync_enabled: proton_sync_toggle_checked(
-                            &self.proton_auth_status,
-                            self.proton_session.is_some(),
+                            &self.proton.auth_status,
+                            self.proton.session.is_some(),
                         ),
                         selected_item_id: self.selected_item_id.as_deref(),
                         hide_codes: self.hide_codes,
@@ -2817,15 +2809,15 @@ impl Render for RootView {
                         i18n: &self.i18n,
                         settings: SettingsPageProps {
                             proton: ProtonSyncPanelProps {
-                                status: &self.proton_auth_status,
-                                has_session: self.proton_session.is_some(),
-                                sync_in_progress: self.proton_sync_in_progress,
-                                key_unlock_required: self.proton_key_unlock_required,
-                                feedback: self.proton_auth_feedback.as_deref(),
-                                username: self.proton_username.clone(),
-                                password: self.proton_password.clone(),
-                                second_factor_code: self.proton_second_factor_code.clone(),
-                                key_password: self.proton_key_password.clone(),
+                                status: &self.proton.auth_status,
+                                has_session: self.proton.session.is_some(),
+                                sync_in_progress: self.proton.sync_in_progress,
+                                key_unlock_required: self.proton.key_unlock_required,
+                                feedback: self.proton.auth_feedback.as_deref(),
+                                username: self.proton.username.clone(),
+                                password: self.proton.password.clone(),
+                                second_factor_code: self.proton.second_factor_code.clone(),
+                                key_password: self.proton.key_password.clone(),
                             },
                             backup_directory: self.backup.directory.clone(),
                             last_backup_epoch: self.backup.last_backup_epoch,

@@ -164,29 +164,34 @@ impl RootView {
         notification: String,
         cx: &mut Context<Self>,
     ) -> String {
-        let had_local_session = self.proton_session.is_some();
+        let had_local_session = self.proton.session.is_some();
         let session_user_id = self
-            .proton_session
+            .proton
+            .session
             .as_ref()
             .map(|session| session.user_id.raw().to_string());
 
-        self.proton_session = None;
-        self.proton_pending_second_factor = None;
-        self.proton_key_unlock_required = false;
-        self.proton_sync_queued = false;
-        self.proton_auth_status = ProtonAuthStatus::SignedOut;
-        self.proton_auth_feedback = None;
-        self.proton_password
+        self.proton.session = None;
+        self.proton.pending_second_factor = None;
+        self.proton.key_unlock_required = false;
+        self.proton.sync_queued = false;
+        self.proton.auth_status = ProtonAuthStatus::SignedOut;
+        self.proton.auth_feedback = None;
+        self.proton
+            .password
             .update(cx, |input, cx| input.set_text("", cx));
-        self.proton_second_factor_code
+        self.proton
+            .second_factor_code
             .update(cx, |input, cx| input.set_text("", cx));
-        self.proton_key_password
+        self.proton
+            .key_password
             .update(cx, |input, cx| input.set_text("", cx));
 
-        let sign_out_result = self.proton_session_service.sign_out();
+        let sign_out_result = self.proton.session_service.sign_out();
         if let Some(user_id) = session_user_id.as_deref()
             && let Err(err) = self
-                .proton_session_service
+                .proton
+                .session_service
                 .store()
                 .delete_account_key_passphrases(user_id)
         {

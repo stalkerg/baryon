@@ -2,6 +2,21 @@
 
 use super::*;
 
+pub(super) struct ProtonUiState {
+    pub(super) session_service: ProtonSessionService<AppSecretStore>,
+    pub(super) session: Option<ProtonAPISession>,
+    pub(super) pending_second_factor: Option<PendingSecondFactorSession>,
+    pub(super) auth_status: ProtonAuthStatus,
+    pub(super) auth_feedback: Option<String>,
+    pub(super) sync_in_progress: bool,
+    pub(super) sync_queued: bool,
+    pub(super) key_unlock_required: bool,
+    pub(super) username: Entity<TextInput>,
+    pub(super) password: Entity<TextInput>,
+    pub(super) second_factor_code: Entity<TextInput>,
+    pub(super) key_password: Entity<TextInput>,
+}
+
 impl RootView {
     pub(super) fn start_initial_proton_sync(&mut self, cx: &mut Context<Self>) {
         self.request_automatic_proton_sync(
@@ -47,7 +62,7 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.proton_session.clone() else {
+        let Some(session) = self.proton.session.clone() else {
             return;
         };
         let service = match self.service.clone() {
@@ -124,8 +139,8 @@ impl RootView {
     }
 
     pub(super) fn submit_proton_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let username = self.proton_username.read(cx).text().trim().to_string();
-        let password = self.proton_password.read(cx).text();
+        let username = self.proton.username.read(cx).text().trim().to_string();
+        let password = self.proton.password.read(cx).text();
 
         if username.is_empty() {
             self.state.notification = Some(self.i18n.text("notification-enter-proton-username"));
@@ -138,17 +153,19 @@ impl RootView {
             return;
         }
 
-        self.proton_auth_status = ProtonAuthStatus::Busy {
+        self.proton.auth_status = ProtonAuthStatus::Busy {
             message: self.i18n.text("notification-signing-in-proton"),
         };
-        self.proton_auth_feedback = None;
+        self.proton.auth_feedback = None;
         self.state.notification = Some(self.i18n.text("notification-signing-in-proton"));
-        self.proton_password
+        self.proton
+            .password
             .update(cx, |input, cx| input.set_text("", cx));
-        self.proton_second_factor_code
+        self.proton
+            .second_factor_code
             .update(cx, |input, cx| input.set_text("", cx));
 
-        let service = self.proton_session_service.clone();
+        let service = self.proton.session_service.clone();
         let login_username = username.clone();
         let task = self
             .runtime
@@ -179,36 +196,37 @@ impl RootView {
         match result {
             Ok(ProtonLoginOutcome::Ready { session }) => {
                 let username = session.username.clone();
-                self.proton_session = Some(session);
-                self.proton_pending_second_factor = None;
-                self.proton_key_unlock_required = false;
-                self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
-                self.proton_auth_feedback = None;
+                self.proton.session = Some(session);
+                self.proton.pending_second_factor = None;
+                self.proton.key_unlock_required = false;
+                self.proton.auth_status = ProtonAuthStatus::Authenticated { username };
+                self.proton.auth_feedback = None;
                 self.dismiss_modal(ActiveModalKind::Sync);
                 self.ready_tab = ReadyTab::Tokens;
-                self.proton_second_factor_code
+                self.proton
+                    .second_factor_code
                     .update(cx, |input, cx| input.set_text("", cx));
                 self.state.notification =
                     Some(self.i18n.text("notification-proton-session-stored"));
                 self.start_proton_sync(cx);
             }
             Ok(ProtonLoginOutcome::NeedsSecondFactor { pending }) => {
-                self.proton_session = None;
-                self.proton_pending_second_factor = Some(pending);
-                self.proton_key_unlock_required = false;
-                self.proton_auth_status = ProtonAuthStatus::AwaitingSecondFactor { username };
-                self.proton_auth_feedback = None;
+                self.proton.session = None;
+                self.proton.pending_second_factor = Some(pending);
+                self.proton.key_unlock_required = false;
+                self.proton.auth_status = ProtonAuthStatus::AwaitingSecondFactor { username };
+                self.proton.auth_feedback = None;
                 self.state.notification =
                     Some(self.i18n.text("notification-enter-proton-2fa-full"));
             }
             Err(message) => {
-                self.proton_session = None;
-                self.proton_pending_second_factor = None;
-                self.proton_key_unlock_required = false;
-                self.proton_auth_status = ProtonAuthStatus::Error {
+                self.proton.session = None;
+                self.proton.pending_second_factor = None;
+                self.proton.key_unlock_required = false;
+                self.proton.auth_status = ProtonAuthStatus::Error {
                     message: message.clone(),
                 };
-                self.proton_auth_feedback = None;
+                self.proton.auth_feedback = None;
                 self.state.notification = Some(self.i18n.text_with_str(
                     "notification-proton-signin-failed",
                     "message",
@@ -233,39 +251,40 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut pending) = self.proton_pending_second_factor.take() else {
+        let Some(mut pending) = self.proton.pending_second_factor.take() else {
             self.state.notification =
                 Some(self.i18n.text("notification-start-proton-signin-first"));
             cx.notify();
             return;
         };
         let code = self
-            .proton_second_factor_code
+            .proton
+            .second_factor_code
             .read(cx)
             .text()
             .chars()
             .filter(|character| !character.is_whitespace())
             .collect::<String>();
         if code.is_empty() {
-            self.proton_pending_second_factor = Some(pending);
+            self.proton.pending_second_factor = Some(pending);
             let message = self.i18n.text("notification-enter-proton-2fa");
-            self.proton_auth_feedback = Some(message.clone());
+            self.proton.auth_feedback = Some(message.clone());
             self.state.notification = Some(message);
             cx.notify();
             return;
         }
-        let username = match &self.proton_auth_status {
+        let username = match &self.proton.auth_status {
             ProtonAuthStatus::AwaitingSecondFactor { username } => username.clone(),
             _ => self.i18n.text("proton-account-fallback"),
         };
 
-        self.proton_auth_status = ProtonAuthStatus::Busy {
+        self.proton.auth_status = ProtonAuthStatus::Busy {
             message: self.i18n.text("notification-verifying-proton-2fa"),
         };
-        self.proton_auth_feedback = None;
+        self.proton.auth_feedback = None;
         self.state.notification = Some(self.i18n.text("notification-verifying-proton-2fa"));
 
-        let service = self.proton_session_service.clone();
+        let service = self.proton.session_service.clone();
         let task = self.runtime.spawn(async move {
             match service.complete_second_factor(&mut pending, code).await {
                 Ok(session) => ProtonSecondFactorTaskResult::Ready(session),
@@ -300,14 +319,15 @@ impl RootView {
         match result {
             Ok(ProtonSecondFactorTaskResult::Ready(session)) => {
                 let username = session.username.clone();
-                self.proton_session = Some(session);
-                self.proton_pending_second_factor = None;
-                self.proton_key_unlock_required = false;
-                self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
-                self.proton_auth_feedback = None;
+                self.proton.session = Some(session);
+                self.proton.pending_second_factor = None;
+                self.proton.key_unlock_required = false;
+                self.proton.auth_status = ProtonAuthStatus::Authenticated { username };
+                self.proton.auth_feedback = None;
                 self.dismiss_modal(ActiveModalKind::Sync);
                 self.ready_tab = ReadyTab::Tokens;
-                self.proton_second_factor_code
+                self.proton
+                    .second_factor_code
                     .update(cx, |input, cx| input.set_text("", cx));
                 self.state.notification = Some(self.i18n.text("notification-proton-2fa-accepted"));
                 self.start_proton_sync(cx);
@@ -327,11 +347,11 @@ impl RootView {
                 if pending.second_factor_was_accepted() {
                     let session = pending.into_session();
                     let username = session.username.clone();
-                    self.proton_session = Some(session);
-                    self.proton_pending_second_factor = None;
-                    self.proton_key_unlock_required = requires_proton_key_unlock(&message);
-                    self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
-                    let feedback = if self.proton_key_unlock_required {
+                    self.proton.session = Some(session);
+                    self.proton.pending_second_factor = None;
+                    self.proton.key_unlock_required = requires_proton_key_unlock(&message);
+                    self.proton.auth_status = ProtonAuthStatus::Authenticated { username };
+                    let feedback = if self.proton.key_unlock_required {
                         proton_key_unlock_failure_notification(&message, &self.i18n)
                     } else {
                         self.i18n.text_with_str(
@@ -340,30 +360,30 @@ impl RootView {
                             &compact_error,
                         )
                     };
-                    self.proton_auth_feedback = Some(feedback.clone());
+                    self.proton.auth_feedback = Some(feedback.clone());
                     self.state.notification = Some(feedback);
                 } else {
-                    self.proton_session = None;
-                    self.proton_pending_second_factor = Some(pending);
-                    self.proton_key_unlock_required = false;
-                    self.proton_auth_status = ProtonAuthStatus::AwaitingSecondFactor { username };
+                    self.proton.session = None;
+                    self.proton.pending_second_factor = Some(pending);
+                    self.proton.key_unlock_required = false;
+                    self.proton.auth_status = ProtonAuthStatus::AwaitingSecondFactor { username };
                     let feedback = self.i18n.text_with_str(
                         "notification-proton-2fa-failed",
                         "message",
                         &compact_error,
                     );
-                    self.proton_auth_feedback = Some(feedback.clone());
+                    self.proton.auth_feedback = Some(feedback.clone());
                     self.state.notification = Some(feedback);
                 }
             }
             Err(message) => {
-                self.proton_session = None;
-                self.proton_pending_second_factor = None;
-                self.proton_key_unlock_required = false;
-                self.proton_auth_status = ProtonAuthStatus::Error {
+                self.proton.session = None;
+                self.proton.pending_second_factor = None;
+                self.proton.key_unlock_required = false;
+                self.proton.auth_status = ProtonAuthStatus::Error {
                     message: message.clone(),
                 };
-                self.proton_auth_feedback = None;
+                self.proton.auth_feedback = None;
                 self.state.notification = Some(message);
             }
         }
@@ -376,11 +396,12 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.proton_pending_second_factor = None;
-        self.proton_key_unlock_required = false;
-        self.proton_auth_status = ProtonAuthStatus::SignedOut;
-        self.proton_auth_feedback = None;
-        self.proton_second_factor_code
+        self.proton.pending_second_factor = None;
+        self.proton.key_unlock_required = false;
+        self.proton.auth_status = ProtonAuthStatus::SignedOut;
+        self.proton.auth_feedback = None;
+        self.proton
+            .second_factor_code
             .update(cx, |input, cx| input.set_text("", cx));
         self.state.notification = Some(self.i18n.text("notification-proton-signin-cancelled"));
         cx.notify();
@@ -392,20 +413,20 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.proton_sync_in_progress
-            || matches!(self.proton_auth_status, ProtonAuthStatus::Busy { .. })
+        if self.proton.sync_in_progress
+            || matches!(self.proton.auth_status, ProtonAuthStatus::Busy { .. })
         {
             self.state.notification = Some(self.i18n.text("notification-device-sync-busy"));
             cx.notify();
             return;
         }
 
-        match self.proton_auth_status {
+        match self.proton.auth_status {
             ProtonAuthStatus::SignedOut | ProtonAuthStatus::AwaitingSecondFactor { .. } => {
                 self.open_sync_modal(event, window, cx)
             }
             ProtonAuthStatus::Authenticated { .. } => self.sign_out_proton(event, window, cx),
-            ProtonAuthStatus::Error { .. } if self.proton_session.is_some() => {
+            ProtonAuthStatus::Error { .. } if self.proton.session.is_some() => {
                 self.sign_out_proton(event, window, cx)
             }
             ProtonAuthStatus::Error { .. } => self.open_sync_modal(event, window, cx),
@@ -436,19 +457,20 @@ impl RootView {
             }
         };
 
-        self.proton_pending_second_factor = None;
-        self.proton_key_unlock_required = false;
-        self.proton_sync_queued = false;
-        self.proton_auth_feedback = None;
-        self.proton_auth_status = ProtonAuthStatus::Busy {
+        self.proton.pending_second_factor = None;
+        self.proton.key_unlock_required = false;
+        self.proton.sync_queued = false;
+        self.proton.auth_feedback = None;
+        self.proton.auth_status = ProtonAuthStatus::Busy {
             message: self.i18n.text("notification-sync-disabled"),
         };
         self.state.notification = Some(self.i18n.text("notification-sync-disabled"));
-        self.proton_second_factor_code
+        self.proton
+            .second_factor_code
             .update(cx, |input, cx| input.set_text("", cx));
 
-        let session_service = self.proton_session_service.clone();
-        let session = self.proton_session.clone();
+        let session_service = self.proton.session_service.clone();
+        let session = self.proton.session.clone();
         let task = self.runtime.spawn(async move {
             let mut report = ProtonSyncDisableReport::default();
             if let Some(mut session) = session {
@@ -493,13 +515,13 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         match auto_proton_sync_action(
-            self.proton_session.is_some(),
+            self.proton.session.is_some(),
             self.local_service_ready(),
-            self.proton_sync_in_progress,
+            self.proton.sync_in_progress,
         ) {
             AutoProtonSyncAction::Skip => {
                 tracing::debug!(
-                    has_session = self.proton_session.is_some(),
+                    has_session = self.proton.session.is_some(),
                     storage_ready = self.local_service_ready(),
                     "automatic Proton Authenticator sync skipped"
                 );
@@ -508,7 +530,7 @@ impl RootView {
                 self.start_proton_sync_with_notification(started_notification, cx);
             }
             AutoProtonSyncAction::Queue => {
-                self.proton_sync_queued = true;
+                self.proton.sync_queued = true;
                 tracing::debug!("automatic Proton Authenticator sync queued");
             }
         }
@@ -526,12 +548,12 @@ impl RootView {
         started_notification: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.proton_sync_in_progress {
+        if self.proton.sync_in_progress {
             self.state.notification =
                 Some(self.i18n.text("notification-proton-sync-already-running"));
             return;
         }
-        let Some(session) = self.proton_session.clone() else {
+        let Some(session) = self.proton.session.clone() else {
             self.state.notification =
                 Some(self.i18n.text("notification-sign-in-proton-before-syncing"));
             return;
@@ -549,7 +571,7 @@ impl RootView {
             }
         };
 
-        self.proton_sync_in_progress = true;
+        self.proton.sync_in_progress = true;
         self.state.status = AppStatus::Syncing;
         if let Some(notification) = started_notification {
             self.state.notification = Some(notification);
@@ -589,7 +611,7 @@ impl RootView {
         result: Result<SyncSummary, ProtonSyncTaskError>,
         cx: &mut Context<Self>,
     ) {
-        self.proton_sync_in_progress = false;
+        self.proton.sync_in_progress = false;
         let run_queued_sync = match result {
             Ok(summary) => {
                 tracing::info!(
@@ -607,13 +629,13 @@ impl RootView {
                     pending_order_retained = summary.pending_order_retained,
                     "Proton Authenticator sync completed"
                 );
-                if let Some(session) = self.proton_session.as_ref() {
-                    self.proton_auth_status = ProtonAuthStatus::Authenticated {
+                if let Some(session) = self.proton.session.as_ref() {
+                    self.proton.auth_status = ProtonAuthStatus::Authenticated {
                         username: session.username.clone(),
                     };
                 }
-                self.proton_auth_feedback = None;
-                self.proton_key_unlock_required = false;
+                self.proton.auth_feedback = None;
+                self.proton.key_unlock_required = false;
                 self.dismiss_modal(ActiveModalKind::Sync);
                 self.ready_tab = ReadyTab::Tokens;
                 self.reload_current_items(sync_summary_message(&summary, &self.i18n));
@@ -623,13 +645,14 @@ impl RootView {
                 let message = error.to_string();
                 tracing::warn!(error = %message, "Proton Authenticator sync failed");
                 if error.requires_reauthentication() {
-                    if let Some(session) = self.proton_session.as_ref() {
-                        self.proton_username
+                    if let Some(session) = self.proton.session.as_ref() {
+                        self.proton
+                            .username
                             .update(cx, |input, cx| input.set_text(&session.username, cx));
                     }
 
                     let feedback = self.i18n.text("notification-proton-session-restore-failed");
-                    let feedback = match self.proton_session_service.forget_expired_session() {
+                    let feedback = match self.proton.session_service.forget_expired_session() {
                         Ok(()) => feedback,
                         Err(err) => {
                             tracing::warn!(
@@ -646,28 +669,32 @@ impl RootView {
                         }
                     };
 
-                    self.proton_session = None;
-                    self.proton_pending_second_factor = None;
-                    self.proton_key_unlock_required = false;
-                    self.proton_sync_queued = false;
-                    self.proton_auth_status = ProtonAuthStatus::Error {
+                    self.proton.session = None;
+                    self.proton.pending_second_factor = None;
+                    self.proton.key_unlock_required = false;
+                    self.proton.sync_queued = false;
+                    self.proton.auth_status = ProtonAuthStatus::Error {
                         message: feedback.clone(),
                     };
-                    self.proton_auth_feedback = None;
+                    self.proton.auth_feedback = None;
                     self.activate_modal(ActiveModal::Sync);
                     self.ready_tab = ReadyTab::Settings;
-                    self.proton_password
+                    self.proton
+                        .password
                         .update(cx, |input, cx| input.set_text("", cx));
-                    self.proton_second_factor_code
+                    self.proton
+                        .second_factor_code
                         .update(cx, |input, cx| input.set_text("", cx));
-                    self.proton_key_password
+                    self.proton
+                        .key_password
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.refresh_codes(Some(feedback));
                 } else if requires_proton_key_unlock(&message) {
-                    self.proton_key_unlock_required = true;
+                    self.proton.key_unlock_required = true;
                     self.activate_modal(ActiveModal::Sync);
                     self.ready_tab = ReadyTab::Settings;
-                    self.proton_key_password
+                    self.proton
+                        .key_password
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.refresh_codes(Some(
                         self.i18n.text("notification-sync-key-unlock-required"),
@@ -683,8 +710,8 @@ impl RootView {
             }
         };
 
-        if self.proton_sync_queued {
-            self.proton_sync_queued = false;
+        if self.proton.sync_queued {
+            self.proton.sync_queued = false;
             if run_queued_sync {
                 self.request_automatic_proton_sync(None, cx);
             }
@@ -702,7 +729,7 @@ impl RootView {
     }
 
     pub(super) fn submit_proton_key_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut session) = self.proton_session.clone() else {
+        let Some(mut session) = self.proton.session.clone() else {
             self.state.notification = Some(
                 self.i18n
                     .text("notification-sign-in-proton-before-unlocking-keys"),
@@ -710,7 +737,7 @@ impl RootView {
             cx.notify();
             return;
         };
-        let password = self.proton_key_password.read(cx).text();
+        let password = self.proton.key_password.read(cx).text();
         if password.is_empty() {
             self.state.notification = Some(
                 self.i18n
@@ -721,15 +748,16 @@ impl RootView {
             return;
         }
 
-        self.proton_auth_status = ProtonAuthStatus::Busy {
+        self.proton.auth_status = ProtonAuthStatus::Busy {
             message: self.i18n.text("notification-unlocking-proton-keys"),
         };
-        self.proton_auth_feedback = None;
+        self.proton.auth_feedback = None;
         self.state.notification = Some(self.i18n.text("notification-unlocking-proton-keys"));
-        self.proton_key_password
+        self.proton
+            .key_password
             .update(cx, |input, cx| input.set_text("", cx));
 
-        let service = self.proton_session_service.clone();
+        let service = self.proton.session_service.clone();
         let task = self.runtime.spawn(async move {
             service
                 .unlock_account_keys(&mut session, &password)
@@ -762,24 +790,25 @@ impl RootView {
         match result {
             Ok(session) => {
                 let username = session.username.clone();
-                self.proton_session = Some(session);
-                self.proton_key_unlock_required = false;
-                self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
-                self.proton_auth_feedback = None;
+                self.proton.session = Some(session);
+                self.proton.key_unlock_required = false;
+                self.proton.auth_status = ProtonAuthStatus::Authenticated { username };
+                self.proton.auth_feedback = None;
                 self.state.notification = Some(self.i18n.text("notification-proton-keys-unlocked"));
                 self.start_proton_sync(cx);
             }
             Err(message) => {
                 tracing::warn!("Proton key unlock failed: {message}");
                 let username = self
-                    .proton_session
+                    .proton
+                    .session
                     .as_ref()
                     .map(|session| session.username.clone())
                     .unwrap_or_else(|| self.i18n.text("proton-account-fallback"));
-                self.proton_key_unlock_required = true;
-                self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
+                self.proton.key_unlock_required = true;
+                self.proton.auth_status = ProtonAuthStatus::Authenticated { username };
                 let feedback = proton_key_unlock_failure_notification(&message, &self.i18n);
-                self.proton_auth_feedback = Some(feedback.clone());
+                self.proton.auth_feedback = Some(feedback.clone());
                 self.state.notification = Some(feedback);
                 self.autofocused_password_prompt = None;
             }
@@ -794,11 +823,11 @@ impl RootView {
     ) {
         match result {
             Ok(report) => {
-                self.proton_session = None;
-                self.proton_pending_second_factor = None;
-                self.proton_key_unlock_required = false;
-                self.proton_auth_status = ProtonAuthStatus::SignedOut;
-                self.proton_auth_feedback = None;
+                self.proton.session = None;
+                self.proton.pending_second_factor = None;
+                self.proton.key_unlock_required = false;
+                self.proton.auth_status = ProtonAuthStatus::SignedOut;
+                self.proton.auth_feedback = None;
                 self.dismiss_modal(ActiveModalKind::Sync);
                 let mut parts = vec![self.i18n.text("notification-sync-disabled")];
                 if report.final_sync_attempted && !report.final_sync_completed {
@@ -813,7 +842,7 @@ impl RootView {
                 self.reload_current_items(format!("{}.", parts.join("; ")));
             }
             Err(message) => {
-                self.proton_auth_status = ProtonAuthStatus::Error {
+                self.proton.auth_status = ProtonAuthStatus::Error {
                     message: message.clone(),
                 };
                 self.refresh_codes(Some(self.i18n.text_with_str(
