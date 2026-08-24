@@ -55,15 +55,15 @@ the broader public-API and dependency audit remains in Phase 3.
 ## Phase 1 — UI state and orchestration
 
 - [x] Add GPUI regression tests for add-token and delete-confirmation flows before restructuring.
-- [ ] Split `RootView` behavior into focused feature modules without changing visual behavior.
-- [ ] Group related state into small explicit structures such as `ProtonUiState`, `ImportUiState`,
+- [x] Split `RootView` behavior into focused feature modules without changing visual behavior.
+- [x] Group related state into small explicit structures such as `ProtonUiState`, `ImportUiState`,
       `SecurityUiState`, and `BackupUiState`.
 - [x] Replace independent modal booleans with one explicit active-modal state if only one modal may
       be visible.
-- [ ] Remove duplicate sources of truth such as `AppStatus::Syncing` versus
+- [x] Remove duplicate sources of truth such as `AppStatus::Syncing` versus
       `proton_sync_in_progress`.
-- [ ] Move Argon2, import/export, backup, and other heavy work off the GPUI event thread.
-- [ ] Keep `RootView` responsible for rendering and interaction; move orchestration to the app layer.
+- [x] Move Argon2, import/export, backup, and other heavy work off the GPUI event thread.
+- [x] Keep `RootView` responsible for rendering and interaction; move orchestration to the app layer.
 
 Exit criteria:
 
@@ -72,9 +72,15 @@ Exit criteria:
 - long-running work does not block the GPUI event thread;
 - current user-visible behavior is protected by regression tests.
 
-Phase 1 progress on 2026-08-24: the add-token and import flows were extracted from `RootView`, and
-all custom modal windows now share one explicit `ModalState`. Further feature extraction and state
-grouping remain intentionally incremental.
+Phase 1 was completed on 2026-08-24. Add-token, import, export, backup, security, and Proton flows
+now live in focused feature modules. Their related UI state is grouped, all custom modal windows
+share one explicit `ModalState`, and authenticated versus pending-two-factor Proton sessions are
+mutually exclusive in `ProtonSessionState`. `AppStatus::Syncing` was removed in favor of the single
+Proton progress state. Password KDFs, imports, exports, backups, QR image decoding, local resets,
+storage-key rotations, and biometric secret operations now run outside the GPUI event thread;
+conflicting storage operations are serialized explicitly. The UI remains responsible for rendering,
+input, and task completion while storage, security, import/export, backup, and sync behavior remains
+in the existing application services.
 
 ## Phase 2 — typed boundaries and DRY cleanup
 
