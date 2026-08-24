@@ -10,7 +10,7 @@ pub(super) struct SecurityUiState {
     pub(super) storage_key_source: Option<StorageKeySource>,
     pub(super) biometric_unlock_enabled: bool,
     pub(super) biometric_unlock_busy: bool,
-    pub(super) password_task_in_progress: bool,
+    pub(super) storage_task_in_progress: bool,
 }
 
 struct PasswordUnlockTaskOutput {
@@ -21,12 +21,52 @@ struct PasswordUnlockTaskOutput {
     startup_status: authenticator_app::StartupStatus,
 }
 
-struct PasswordLockTaskOutput {
+struct StorageMutationTaskOutput {
     service: LocalAuthenticatorService<AppSecretStore>,
     result: Result<(), AppError>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StorageMutation {
+    AcceptFallback,
+    EnablePasswordLock,
+    DisablePasswordLock,
+    SecureFallbackStorage,
+    EnableBiometricUnlock,
+    DisableBiometricUnlock,
+    UnlockWithBiometric,
+    ResetLocalData { reset_from_locked_storage: bool },
+}
+
 impl RootView {
+    fn clone_service(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<LocalAuthenticatorService<AppSecretStore>> {
+        match self.service.as_ref() {
+            Ok(service) => Some(service.clone()),
+            Err(error) => {
+                self.state = AuthenticatorAppState::new(AppStatus::Error(error.clone()));
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    fn clone_ready_service(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<LocalAuthenticatorService<AppSecretStore>> {
+        let service = self.clone_service(cx)?;
+        if service.is_ready() {
+            Some(service)
+        } else {
+            self.state.notification = Some(self.i18n.text("notification-storage-not-ready"));
+            cx.notify();
+            None
+        }
+    }
+
     pub(super) fn refresh_security_state(&mut self) {
         self.security.storage_key_source = load_storage_key_source(&self.runtime, &self.service);
         self.security.biometric_unlock_enabled =
@@ -39,22 +79,17 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.service.as_mut() {
-            Ok(service) => match self.runtime.block_on(service.accept_fallback_storage()) {
-                Ok(()) => {
-                    self.reload_current_items(self.i18n.text("notification-fallback-accepted"));
-                    self.request_automatic_proton_sync(
-                        Some(self.i18n.text("notification-proton-sync-started")),
-                        cx,
-                    );
-                }
-                Err(err) => {
-                    self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
-                }
-            },
-            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+        if self.reject_if_storage_task_in_progress(cx) {
+            return;
         }
-        cx.notify();
+        let Some(mut service) = self.clone_service(cx) else {
+            return;
+        };
+        let task = self.runtime.spawn(async move {
+            let result = service.accept_fallback_storage().await;
+            StorageMutationTaskOutput { service, result }
+        });
+        self.observe_storage_mutation(StorageMutation::AcceptFallback, task, cx);
     }
 
     pub(super) fn set_unlock_password_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -80,6 +115,9 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.security.storage_task_in_progress {
+            return;
+        }
         self.activate_modal(ActiveModal::Lock);
         cx.notify();
     }
@@ -90,7 +128,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.security.password_task_in_progress {
+        if self.security.storage_task_in_progress {
             return;
         }
         self.dismiss_modal(ActiveModalKind::Lock);
@@ -109,7 +147,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.security.password_task_in_progress {
+        if self.security.storage_task_in_progress {
             return;
         }
         self.pending_reset = true;
@@ -117,57 +155,67 @@ impl RootView {
     }
 
     pub(super) fn confirm_local_reset_value(&mut self, cx: &mut Context<Self>) {
-        match self.service.as_mut() {
-            Ok(service) => match self.runtime.block_on(service.reset_local_data()) {
-                Ok(()) => {
-                    let reset_from_locked_storage = matches!(self.state.status, AppStatus::Locked);
-                    self.pending_reset = false;
-                    self.loaded_items.clear();
-                    self.selected_item_id = None;
-                    self.state.search_query.clear();
-                    self.search_input
-                        .update(cx, |input, cx| input.set_text("", cx));
-                    self.security
-                        .unlock_password
-                        .update(cx, |input, cx| input.set_text("", cx));
-                    self.set_unlock_password_visible(false, cx);
-                    self.security
-                        .lock_password
-                        .update(cx, |input, cx| input.set_text("", cx));
-                    self.security
-                        .lock_password_confirmation
-                        .update(cx, |input, cx| input.set_text("", cx));
-                    self.import
-                        .password
-                        .update(cx, |input, cx| input.set_text("", cx));
-                    self.set_import_password_visible(false, cx);
-                    self.cancel_import_camera_scan();
-                    self.import.modal_step = ImportModalStep::SourcePicker;
-                    self.import.pending_paths.clear();
-                    self.import.feedback = None;
-                    self.export
-                        .password
-                        .update(cx, |input, cx| input.set_text("", cx));
-                    self.export
-                        .password_confirmation
-                        .update(cx, |input, cx| input.set_text("", cx));
-                    self.set_export_passwords_visible(false, cx);
-                    let mut notification = self.i18n.text("notification-local-data-reset");
-                    if reset_from_locked_storage {
-                        notification = self.drop_proton_session_after_local_wipe(notification, cx);
-                    }
-                    self.security.biometric_unlock_busy = false;
-                    self.refresh_security_state();
-                    self.refresh_backup_state();
-                    self.reload_current_items(notification);
-                }
-                Err(err) => {
-                    self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
-                }
-            },
-            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+        self.pending_reset = false;
+        if self.storage_mutation_is_blocked(cx) {
+            return;
         }
-        cx.notify();
+        let reset_from_locked_storage = matches!(self.state.status, AppStatus::Locked);
+        let Some(mut service) = self.clone_service(cx) else {
+            return;
+        };
+
+        let task = self.runtime.spawn(async move {
+            let result = service.reset_local_data().await;
+            StorageMutationTaskOutput { service, result }
+        });
+        self.observe_storage_mutation(
+            StorageMutation::ResetLocalData {
+                reset_from_locked_storage,
+            },
+            task,
+            cx,
+        );
+    }
+
+    fn finish_local_reset(&mut self, reset_from_locked_storage: bool, cx: &mut Context<Self>) {
+        self.loaded_items.clear();
+        self.selected_item_id = None;
+        self.state.search_query.clear();
+        self.search_input
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.security
+            .unlock_password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.set_unlock_password_visible(false, cx);
+        self.security
+            .lock_password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.security
+            .lock_password_confirmation
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.import
+            .password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.set_import_password_visible(false, cx);
+        self.cancel_import_camera_scan();
+        self.import.modal_step = ImportModalStep::SourcePicker;
+        self.import.pending_paths.clear();
+        self.import.feedback = None;
+        self.export
+            .password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.export
+            .password_confirmation
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.set_export_passwords_visible(false, cx);
+        let mut notification = self.i18n.text("notification-local-data-reset");
+        if reset_from_locked_storage {
+            notification = self.drop_proton_session_after_local_wipe(notification, cx);
+        }
+        self.security.biometric_unlock_busy = false;
+        self.refresh_security_state();
+        self.refresh_backup_state();
+        self.reload_current_items(notification);
     }
 
     pub(super) fn unlock_with_password(
@@ -245,7 +293,7 @@ impl RootView {
     }
 
     pub(super) fn submit_local_storage_unlock(&mut self, cx: &mut Context<Self>) {
-        if self.security.password_task_in_progress {
+        if self.security.storage_task_in_progress {
             return;
         }
         let password = self.security.unlock_password.read(cx).text();
@@ -255,16 +303,11 @@ impl RootView {
             cx.notify();
             return;
         }
-        let mut service = match self.service.as_ref() {
-            Ok(service) => service.clone(),
-            Err(error) => {
-                self.state = AuthenticatorAppState::new(AppStatus::Error(error.clone()));
-                cx.notify();
-                return;
-            }
+        let Some(mut service) = self.clone_service(cx) else {
+            return;
         };
 
-        self.security.password_task_in_progress = true;
+        self.security.storage_task_in_progress = true;
         let task = self.runtime.spawn(async move {
             let result = service.unlock_with_password(&password).await;
             let attempts = service.failed_unlock_attempts();
@@ -293,7 +336,7 @@ impl RootView {
         result: Result<PasswordUnlockTaskOutput, String>,
         cx: &mut Context<Self>,
     ) {
-        self.security.password_task_in_progress = false;
+        self.security.storage_task_in_progress = false;
         let PasswordUnlockTaskOutput {
             service,
             result,
@@ -362,7 +405,7 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.security.biometric_unlock_busy || self.security.password_task_in_progress {
+        if self.security.biometric_unlock_busy || self.security.storage_task_in_progress {
             return;
         }
         if self.security.storage_key_source != Some(StorageKeySource::Password) {
@@ -415,39 +458,25 @@ impl RootView {
         verification_result: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        self.security.biometric_unlock_busy = false;
-        match verification_result {
-            Ok(()) => match self.service.as_mut() {
-                Ok(service) if service.is_ready() => {
-                    match self.runtime.block_on(service.enable_biometric_unlock()) {
-                        Ok(()) => {
-                            self.refresh_security_state();
-                            self.state.notification =
-                                Some(self.i18n.text("notification-biometric-enabled"));
-                        }
-                        Err(err) => {
-                            self.state.notification = Some(self.i18n.text_with_str(
-                                "notification-biometric-failed",
-                                "error",
-                                &compact_notification_error(&err.to_string(), &self.i18n),
-                            ));
-                        }
-                    }
-                }
-                Ok(_) => {
-                    self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
-                }
-                Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
-            },
-            Err(error) => {
-                self.state.notification = Some(self.i18n.text_with_str(
-                    "notification-biometric-failed",
-                    "error",
-                    &compact_notification_error(&error, &self.i18n),
-                ));
-            }
+        if let Err(error) = verification_result {
+            self.security.biometric_unlock_busy = false;
+            self.state.notification = Some(self.i18n.text_with_str(
+                "notification-biometric-failed",
+                "error",
+                &compact_notification_error(&error, &self.i18n),
+            ));
+            cx.notify();
+            return;
         }
-        cx.notify();
+        let Some(mut service) = self.clone_ready_service(cx) else {
+            self.security.biometric_unlock_busy = false;
+            return;
+        };
+        let task = self.runtime.spawn(async move {
+            let result = service.enable_biometric_unlock().await;
+            StorageMutationTaskOutput { service, result }
+        });
+        self.observe_storage_mutation(StorageMutation::EnableBiometricUnlock, task, cx);
     }
 
     pub(super) fn disable_biometric_unlock(
@@ -456,32 +485,18 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.security.biometric_unlock_busy || self.security.password_task_in_progress {
+        if self.security.biometric_unlock_busy || self.security.storage_task_in_progress {
             return;
         }
-        match self.service.as_mut() {
-            Ok(service) if service.is_ready() => {
-                match self.runtime.block_on(service.disable_biometric_unlock()) {
-                    Ok(()) => {
-                        self.refresh_security_state();
-                        self.state.notification =
-                            Some(self.i18n.text("notification-biometric-disabled"));
-                    }
-                    Err(err) => {
-                        self.state.notification = Some(self.i18n.text_with_str(
-                            "notification-biometric-failed",
-                            "error",
-                            &compact_notification_error(&err.to_string(), &self.i18n),
-                        ));
-                    }
-                }
-            }
-            Ok(_) => {
-                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
-            }
-            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
-        }
-        cx.notify();
+        let Some(mut service) = self.clone_ready_service(cx) else {
+            return;
+        };
+        self.security.biometric_unlock_busy = true;
+        let task = self.runtime.spawn(async move {
+            let result = service.disable_biometric_unlock().await;
+            StorageMutationTaskOutput { service, result }
+        });
+        self.observe_storage_mutation(StorageMutation::DisableBiometricUnlock, task, cx);
     }
 
     pub(super) fn unlock_with_biometric(
@@ -490,7 +505,7 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.security.biometric_unlock_busy || self.security.password_task_in_progress {
+        if self.security.biometric_unlock_busy || self.security.storage_task_in_progress {
             return;
         }
         if !self.security.biometric_unlock_enabled {
@@ -526,48 +541,25 @@ impl RootView {
         verification_result: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        self.security.biometric_unlock_busy = false;
-        match verification_result {
-            Ok(()) => match self.service.as_mut() {
-                Ok(service) => match self
-                    .runtime
-                    .block_on(service.unlock_with_biometric_secret())
-                {
-                    Ok(()) => {
-                        self.security
-                            .unlock_password
-                            .update(cx, |input, cx| input.set_text("", cx));
-                        self.set_unlock_password_visible(false, cx);
-                        self.refresh_security_state();
-                        self.refresh_backup_state();
-                        self.reload_current_items(
-                            self.i18n.text("notification-biometric-unlocked"),
-                        );
-                        self.request_automatic_proton_sync(
-                            Some(self.i18n.text("notification-proton-sync-started")),
-                            cx,
-                        );
-                    }
-                    Err(err) => {
-                        self.refresh_security_state();
-                        self.state.notification = Some(self.i18n.text_with_str(
-                            "notification-biometric-failed",
-                            "error",
-                            &compact_notification_error(&err.to_string(), &self.i18n),
-                        ));
-                    }
-                },
-                Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
-            },
-            Err(error) => {
-                self.state.notification = Some(self.i18n.text_with_str(
-                    "notification-biometric-failed",
-                    "error",
-                    &compact_notification_error(&error, &self.i18n),
-                ));
-            }
+        if let Err(error) = verification_result {
+            self.security.biometric_unlock_busy = false;
+            self.state.notification = Some(self.i18n.text_with_str(
+                "notification-biometric-failed",
+                "error",
+                &compact_notification_error(&error, &self.i18n),
+            ));
+            cx.notify();
+            return;
         }
-        cx.notify();
+        let Some(mut service) = self.clone_service(cx) else {
+            self.security.biometric_unlock_busy = false;
+            return;
+        };
+        let task = self.runtime.spawn(async move {
+            let result = service.unlock_with_biometric_secret().await;
+            StorageMutationTaskOutput { service, result }
+        });
+        self.observe_storage_mutation(StorageMutation::UnlockWithBiometric, task, cx);
     }
 
     pub(super) fn enable_password_lock(
@@ -576,7 +568,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.security.password_task_in_progress {
+        if self.storage_mutation_is_blocked(cx) {
             return;
         }
         let password = self.security.lock_password.read(cx).text();
@@ -595,43 +587,123 @@ impl RootView {
             cx.notify();
             return;
         }
-        let mut service = match self.service.as_ref() {
-            Ok(service) if service.is_ready() => service.clone(),
-            Ok(_) => {
-                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"));
-                cx.notify();
-                return;
-            }
-            Err(error) => {
-                self.state = AuthenticatorAppState::new(AppStatus::Error(error.clone()));
-                cx.notify();
-                return;
-            }
+        let Some(mut service) = self.clone_ready_service(cx) else {
+            return;
         };
 
-        self.security.password_task_in_progress = true;
         let task = self.runtime.spawn(async move {
             let result = service.enable_password_lock(&password).await;
-            PasswordLockTaskOutput { service, result }
+            StorageMutationTaskOutput { service, result }
         });
+        self.observe_storage_mutation(StorageMutation::EnablePasswordLock, task, cx);
+    }
+
+    pub(super) fn disable_password_lock(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.storage_mutation_is_blocked(cx) {
+            return;
+        }
+        if self.security.storage_key_source != Some(StorageKeySource::Password) {
+            cx.notify();
+            return;
+        }
+        let Some(mut service) = self.clone_ready_service(cx) else {
+            return;
+        };
+
+        let task = self.runtime.spawn(async move {
+            let result = service.disable_password_lock().await;
+            StorageMutationTaskOutput { service, result }
+        });
+        self.observe_storage_mutation(StorageMutation::DisablePasswordLock, task, cx);
+    }
+
+    pub(super) fn secure_fallback_storage(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.storage_mutation_is_blocked(cx) {
+            return;
+        }
+        let Some(mut service) = self.clone_ready_service(cx) else {
+            return;
+        };
+
+        let task = self.runtime.spawn(async move {
+            let result = service.secure_fallback_storage().await;
+            StorageMutationTaskOutput { service, result }
+        });
+        self.observe_storage_mutation(StorageMutation::SecureFallbackStorage, task, cx);
+    }
+
+    fn storage_mutation_is_blocked(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.reject_if_storage_task_in_progress(cx) {
+            return true;
+        }
+        let blocked = self.security.biometric_unlock_busy
+            || self.import.in_progress
+            || self.export.in_progress
+            || self.backup.in_progress
+            || self.proton.sync_in_progress
+            || matches!(self.proton.auth_status, ProtonAuthStatus::Busy { .. });
+        if blocked {
+            self.state.notification = Some(self.i18n.text("notification-storage-operation-busy"));
+            self.notification_lifetime = NotificationLifetime::default();
+            cx.notify();
+        }
+        blocked
+    }
+
+    pub(super) fn reject_if_storage_task_in_progress(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.security.storage_task_in_progress {
+            return false;
+        }
+        self.state.notification = Some(self.i18n.text("notification-storage-operation-busy"));
+        self.notification_lifetime = NotificationLifetime::default();
+        cx.notify();
+        true
+    }
+
+    fn observe_storage_mutation(
+        &mut self,
+        operation: StorageMutation,
+        task: tokio::task::JoinHandle<StorageMutationTaskOutput>,
+        cx: &mut Context<Self>,
+    ) {
+        self.security.storage_task_in_progress = true;
         cx.spawn(async move |view: WeakEntity<RootView>, cx: &mut AsyncApp| {
             let result = task.await.map_err(|error| error.to_string());
             let _ = view.update(cx, |view, cx| {
-                view.finish_enable_password_lock(result, cx);
+                view.finish_storage_mutation(operation, result, cx);
             });
         })
         .detach();
         cx.notify();
     }
 
-    fn finish_enable_password_lock(
+    fn finish_storage_mutation(
         &mut self,
-        result: Result<PasswordLockTaskOutput, String>,
+        operation: StorageMutation,
+        output: Result<StorageMutationTaskOutput, String>,
         cx: &mut Context<Self>,
     ) {
-        self.security.password_task_in_progress = false;
-        let PasswordLockTaskOutput { service, result } = match result {
-            Ok(result) => result,
+        self.security.storage_task_in_progress = false;
+        if matches!(
+            operation,
+            StorageMutation::EnableBiometricUnlock
+                | StorageMutation::DisableBiometricUnlock
+                | StorageMutation::UnlockWithBiometric
+        ) {
+            self.security.biometric_unlock_busy = false;
+        }
+        let StorageMutationTaskOutput { service, result } = match output {
+            Ok(output) => output,
             Err(error) => {
                 self.state = AuthenticatorAppState::new(AppStatus::Error(error));
                 cx.notify();
@@ -640,8 +712,16 @@ impl RootView {
         };
         self.service = Ok(service);
 
-        match result {
-            Ok(()) => {
+        match (operation, result) {
+            (StorageMutation::AcceptFallback, Ok(())) => {
+                self.refresh_security_state();
+                self.reload_current_items(self.i18n.text("notification-fallback-accepted"));
+                self.request_automatic_proton_sync(
+                    Some(self.i18n.text("notification-proton-sync-started")),
+                    cx,
+                );
+            }
+            (StorageMutation::EnablePasswordLock, Ok(())) => {
                 self.security
                     .lock_password
                     .update(cx, |input, cx| input.set_text("", cx));
@@ -653,70 +733,64 @@ impl RootView {
                 self.state.notification =
                     Some(self.i18n.text("notification-password-lock-updated"));
             }
-            Err(error) => {
+            (StorageMutation::DisablePasswordLock, Ok(())) => {
+                self.refresh_security_state();
+                self.reload_current_items(self.i18n.text("notification-app-lock-disabled"));
+            }
+            (StorageMutation::SecureFallbackStorage, Ok(())) => {
+                self.refresh_security_state();
+                self.reload_current_items(self.i18n.text("notification-storage-key-secured"));
+            }
+            (StorageMutation::EnableBiometricUnlock, Ok(())) => {
+                self.refresh_security_state();
+                self.state.notification = Some(self.i18n.text("notification-biometric-enabled"));
+            }
+            (StorageMutation::DisableBiometricUnlock, Ok(())) => {
+                self.refresh_security_state();
+                self.state.notification = Some(self.i18n.text("notification-biometric-disabled"));
+            }
+            (StorageMutation::UnlockWithBiometric, Ok(())) => {
+                self.security
+                    .unlock_password
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.set_unlock_password_visible(false, cx);
+                self.refresh_security_state();
+                self.refresh_backup_state();
+                self.reload_current_items(self.i18n.text("notification-biometric-unlocked"));
+                self.request_automatic_proton_sync(
+                    Some(self.i18n.text("notification-proton-sync-started")),
+                    cx,
+                );
+            }
+            (
+                StorageMutation::ResetLocalData {
+                    reset_from_locked_storage,
+                },
+                Ok(()),
+            ) => self.finish_local_reset(reset_from_locked_storage, cx),
+            (StorageMutation::SecureFallbackStorage, Err(error)) => {
+                self.state.notification = Some(self.i18n.text_with_str(
+                    "notification-storage-key-secure-failed",
+                    "error",
+                    &error.to_string(),
+                ));
+            }
+            (
+                StorageMutation::EnableBiometricUnlock
+                | StorageMutation::DisableBiometricUnlock
+                | StorageMutation::UnlockWithBiometric,
+                Err(error),
+            ) => {
+                self.refresh_security_state();
+                self.state.notification = Some(self.i18n.text_with_str(
+                    "notification-biometric-failed",
+                    "error",
+                    &compact_notification_error(&error.to_string(), &self.i18n),
+                ));
+            }
+            (_, Err(error)) => {
                 self.state = AuthenticatorAppState::new(AppStatus::Error(error.to_string()));
             }
-        }
-        cx.notify();
-    }
-    pub(super) fn disable_password_lock(
-        &mut self,
-        _event: &gpui::ClickEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.security.storage_key_source != Some(StorageKeySource::Password) {
-            cx.notify();
-            return;
-        }
-        match self.service.as_mut() {
-            Ok(service) if service.is_ready() => {
-                match self.runtime.block_on(service.disable_password_lock()) {
-                    Ok(()) => {
-                        self.refresh_security_state();
-                        self.state.notification =
-                            Some(self.i18n.text("notification-app-lock-disabled"));
-                    }
-                    Err(err) => {
-                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
-                    }
-                }
-            }
-            Ok(_) => {
-                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
-            }
-            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
-        }
-        cx.notify();
-    }
-
-    pub(super) fn secure_fallback_storage(
-        &mut self,
-        _event: &gpui::ClickEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.service.as_mut() {
-            Ok(service) if service.is_ready() => {
-                match self.runtime.block_on(service.secure_fallback_storage()) {
-                    Ok(()) => {
-                        self.refresh_security_state();
-                        self.state.notification =
-                            Some(self.i18n.text("notification-storage-key-secured"));
-                    }
-                    Err(err) => {
-                        self.state.notification = Some(self.i18n.text_with_str(
-                            "notification-storage-key-secure-failed",
-                            "error",
-                            &err.to_string(),
-                        ));
-                    }
-                }
-            }
-            Ok(_) => {
-                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
-            }
-            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
         }
         cx.notify();
     }

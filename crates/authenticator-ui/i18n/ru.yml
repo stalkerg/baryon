@@ -272,6 +272,7 @@ notification-scan-paste-uri: "Отсканируйте QR-код или вста
 notification-requesting-camera-access: "Запрос доступа к камере…"
 notification-camera-channel-closed: "Канал сканирования камеры закрыт"
 notification-storage-not-ready: "Хранилище не готово"
+notification-storage-operation-busy: "Дождитесь завершения текущей операции с данными."
 notification-unlock-or-initialize-storage-add: "Разблокируйте или инициализируйте хранилище перед добавлением записей"
 notification-saved-local-entry: "Локальная запись сохранена"
 notification-deleted-local-entry: "Локальная запись удалена"

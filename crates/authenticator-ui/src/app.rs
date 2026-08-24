@@ -1356,7 +1356,7 @@ impl RootView {
                 storage_key_source,
                 biometric_unlock_enabled,
                 biometric_unlock_busy: false,
-                password_task_in_progress: false,
+                storage_task_in_progress: false,
             },
             import: ImportUiState {
                 source: ImportSource::ProtonAuthenticator,
@@ -1703,6 +1703,9 @@ impl RootView {
     }
 
     fn reload_current_items_with(&mut self, notification: Option<String>) {
+        if self.security.storage_task_in_progress {
+            return;
+        }
         let query = self.state.search_query.clone();
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
@@ -2042,7 +2045,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.security.password_task_in_progress {
+        if self.security.storage_task_in_progress {
             return;
         }
         if matches!(self.state.status, AppStatus::Ready) {
@@ -2310,6 +2313,7 @@ impl RootView {
 
     fn token_keyboard_shortcuts_allowed(&self, window: &Window, cx: &App) -> bool {
         matches!(self.state.status, AppStatus::Ready)
+            && !self.security.storage_task_in_progress
             && self.ready_tab == ReadyTab::Tokens
             && self.pending_delete.is_none()
             && !self.pending_reset
@@ -2328,7 +2332,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.security.password_task_in_progress {
+        if self.security.storage_task_in_progress {
             return;
         }
         if matches!(self.state.status, AppStatus::Ready) {
@@ -2368,7 +2372,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.security.password_task_in_progress {
+        if self.security.storage_task_in_progress {
             return;
         }
         if matches!(self.state.status, AppStatus::Ready) {
@@ -2454,7 +2458,7 @@ impl RootView {
             return;
         }
         if self.modal_open(ActiveModalKind::Lock) {
-            if self.security.password_task_in_progress {
+            if self.security.storage_task_in_progress {
                 return;
             }
             self.dismiss_modal(ActiveModalKind::Lock);
@@ -2544,11 +2548,17 @@ impl RootView {
     }
 
     fn request_delete(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.security.storage_task_in_progress {
+            return;
+        }
         self.pending_delete = Some(id);
         cx.notify();
     }
 
     fn confirm_delete(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.security.storage_task_in_progress {
+            return;
+        }
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
                 match self.runtime.block_on(service.delete_item(&id)) {
@@ -2579,6 +2589,9 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.security.storage_task_in_progress {
+            return;
+        }
         if !self.state.search_query.trim().is_empty() {
             self.state.notification =
                 Some(self.i18n.text("notification-clear-search-before-reorder"));
@@ -2604,6 +2617,9 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.security.storage_task_in_progress {
+            return;
+        }
         if !self.state.search_query.trim().is_empty() {
             self.state.notification =
                 Some(self.i18n.text("notification-clear-search-before-reorder"));
@@ -2767,7 +2783,7 @@ impl Render for RootView {
                 theme,
                 self.security.lock_password.clone(),
                 self.security.lock_password_confirmation.clone(),
-                self.security.password_task_in_progress,
+                self.security.storage_task_in_progress,
                 &self.i18n,
                 cx,
             )
@@ -2807,7 +2823,7 @@ impl Render for RootView {
                         max_attempts,
                         self.security.biometric_unlock_enabled,
                         self.security.biometric_unlock_busy
-                            || self.security.password_task_in_progress,
+                            || self.security.storage_task_in_progress,
                         &self.i18n,
                         cx,
                     )
@@ -2854,7 +2870,8 @@ impl Render for RootView {
                             backup_in_progress: self.backup.in_progress,
                             storage_key_source: self.security.storage_key_source,
                             biometric_unlock_enabled: self.security.biometric_unlock_enabled,
-                            biometric_unlock_busy: self.security.biometric_unlock_busy,
+                            biometric_unlock_busy: self.security.biometric_unlock_busy
+                                || self.security.storage_task_in_progress,
                             theme_mode: self.theme_mode,
                             hide_codes: self.hide_codes,
                             privacy_hide_inactive: self.privacy_hide_inactive,

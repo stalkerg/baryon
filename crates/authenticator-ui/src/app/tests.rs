@@ -232,6 +232,46 @@ fn delete_confirmation_dispatches_confirm_and_removes_item(cx: &mut TestAppConte
     });
 }
 
+#[gpui::test]
+fn local_reset_runs_asynchronously_and_replaces_the_service_state(cx: &mut TestAppContext) {
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let service = ready_test_service(&runtime);
+    runtime
+        .block_on(service.add_item(NewItem {
+            entry_type: EntryType::Totp,
+            issuer: "Example".to_string(),
+            name: "alice@example.com".to_string(),
+            note: String::new(),
+            period: 30,
+            digits: 6,
+            algorithm: OtpAlgorithm::Sha1,
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+        }))
+        .expect("test item should be created");
+    let retained_service = service.clone();
+    let (root, cx) = open_test_root(cx, runtime.clone(), service);
+    draw_root(cx);
+
+    root.update(cx, |root, cx| {
+        root.confirm_local_reset_value(cx);
+        assert!(root.security.storage_task_in_progress);
+    });
+    draw_root(cx);
+
+    assert!(
+        runtime
+            .block_on(retained_service.list_items())
+            .expect("reset repository should remain readable")
+            .is_empty()
+    );
+    root.read_with(cx, |root, _| {
+        assert!(!root.security.storage_task_in_progress);
+        assert!(root.loaded_items.is_empty());
+        assert!(root.state.items.is_empty());
+        assert!(matches!(root.state.status, AppStatus::Ready));
+    });
+}
+
 #[test]
 fn issuer_initials_match_original_otp_logo_fallback() {
     assert_eq!(issuer_initials("Proton Mail"), "P");

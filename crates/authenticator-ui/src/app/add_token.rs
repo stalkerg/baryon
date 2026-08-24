@@ -202,6 +202,9 @@ impl RootView {
     }
 
     pub(super) fn show_add_form(&mut self, cx: &mut Context<Self>) {
+        if self.security.storage_task_in_progress {
+            return;
+        }
         self.ready_tab = ReadyTab::Tokens;
         let issuer_placeholder = self.i18n.text("issuer-placeholder");
         let name_placeholder = self.i18n.text("title-account-placeholder");
@@ -234,6 +237,9 @@ impl RootView {
     }
 
     pub(super) fn open_edit_form(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.security.storage_task_in_progress {
+            return;
+        }
         let Some(item) = self.loaded_items.iter().find(|item| item.id == id).cloned() else {
             self.state.notification = Some(self.i18n.text("notification-entry-not-found"));
             cx.notify();
@@ -728,6 +734,9 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.security.storage_task_in_progress {
+            return;
+        }
         let (editing_id, payload) = {
             let Some(form) = self.modals.add_form() else {
                 return;

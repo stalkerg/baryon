@@ -22,6 +22,9 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.security.storage_task_in_progress {
+            return;
+        }
         self.activate_modal(ActiveModal::Export);
         self.set_export_passwords_visible(false, cx);
         cx.notify();
@@ -138,7 +141,7 @@ impl RootView {
     }
 
     fn export_to_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.export.in_progress {
+        if self.export.in_progress || self.security.storage_task_in_progress {
             return;
         }
         let password = self.export.password.read(cx).text();

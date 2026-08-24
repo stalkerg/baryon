@@ -272,6 +272,7 @@ notification-scan-paste-uri: "QR コードをスキャンするか、認証コ�
 notification-requesting-camera-access: "カメラへのアクセスをリクエストしています…"
 notification-camera-channel-closed: "カメラスキャンチャンネルが閉じられています"
 notification-storage-not-ready: "ストレージの準備ができていません"
+notification-storage-operation-busy: "現在のデータ操作が完了するまでお待ちください。"
 notification-unlock-or-initialize-storage-add: "アイテムを追加する前にストレージのロックを解除または初期化してください"
 notification-saved-local-entry: "保存されたローカルエントリ"
 notification-deleted-local-entry: "削除されたローカルエントリ"

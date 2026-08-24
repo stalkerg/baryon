@@ -97,6 +97,9 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.security.storage_task_in_progress {
+            return;
+        }
         if self.import.in_progress {
             self.activate_modal(ActiveModal::Import);
             cx.notify();
@@ -213,7 +216,7 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.import.in_progress {
+        if self.import.in_progress || self.security.storage_task_in_progress {
             return;
         }
         if self.import.source != ImportSource::Google {
@@ -480,7 +483,7 @@ impl RootView {
             cx.notify();
             return;
         }
-        if self.import.in_progress {
+        if self.import.in_progress || self.security.storage_task_in_progress {
             return;
         }
 

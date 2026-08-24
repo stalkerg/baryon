@@ -41,6 +41,9 @@ impl RootView {
         notification: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if self.security.storage_task_in_progress {
+            return;
+        }
         if self.backup.in_progress {
             if let Some(notification) = notification {
                 self.backup.pending_auto_notification = Some(notification);
@@ -185,6 +188,9 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.security.storage_task_in_progress {
+            return;
+        }
         self.activate_modal(ActiveModal::Backup);
         cx.notify();
     }
@@ -195,7 +201,7 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.backup.in_progress {
+        if self.backup.in_progress || self.security.storage_task_in_progress {
             return;
         }
         if self.backup.directory.is_some() {
@@ -227,7 +233,7 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.backup.in_progress {
+        if self.backup.in_progress || self.security.storage_task_in_progress {
             return;
         }
         let receiver = cx.prompt_for_paths(PathPromptOptions {
@@ -274,7 +280,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.backup.in_progress {
+        if self.backup.in_progress || self.security.storage_task_in_progress {
             return;
         }
         let Some(directory) = self.backup.directory.clone() else {
@@ -368,7 +374,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.backup.in_progress {
+        if self.backup.in_progress || self.security.storage_task_in_progress {
             return;
         }
         let service = match self.service.as_ref() {

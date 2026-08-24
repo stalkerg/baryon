@@ -62,6 +62,19 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        match auto_proton_sync_action(
+            self.proton.session.is_some(),
+            self.local_service_ready(),
+            self.proton.sync_in_progress,
+        ) {
+            AutoProtonSyncAction::Skip => return,
+            AutoProtonSyncAction::Queue => {
+                self.proton.sync_queued = true;
+                tracing::debug!("Proton reorder replay queued behind active sync");
+                return;
+            }
+            AutoProtonSyncAction::Start => {}
+        }
         let Some(session) = self.proton.session.clone() else {
             return;
         };
@@ -70,6 +83,7 @@ impl RootView {
             _ => return,
         };
 
+        self.proton.sync_in_progress = true;
         let task = self.runtime.spawn(async move {
             let mut session = session;
             service
@@ -98,6 +112,7 @@ impl RootView {
         result: Result<PendingOrderReplay, String>,
         cx: &mut Context<Self>,
     ) {
+        self.proton.sync_in_progress = false;
         match result {
             Ok(replay) if replay.remote_reorders > 0 && replay.retained_for_unsynced_items => {
                 self.state.notification = Some(
@@ -126,6 +141,10 @@ impl RootView {
                 ));
             }
         }
+        if self.proton.sync_queued {
+            self.proton.sync_queued = false;
+            self.request_automatic_proton_sync(None, cx);
+        }
         cx.notify();
     }
 
@@ -139,6 +158,9 @@ impl RootView {
     }
 
     pub(super) fn submit_proton_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reject_if_storage_task_in_progress(cx) {
+            return;
+        }
         let username = self.proton.username.read(cx).text().trim().to_string();
         let password = self.proton.password.read(cx).text();
 
@@ -251,6 +273,9 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_if_storage_task_in_progress(cx) {
+            return;
+        }
         let Some(mut pending) = self.proton.pending_second_factor.take() else {
             self.state.notification =
                 Some(self.i18n.text("notification-start-proton-signin-first"));
@@ -413,6 +438,9 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_if_storage_task_in_progress(cx) {
+            return;
+        }
         if self.proton.sync_in_progress
             || matches!(self.proton.auth_status, ProtonAuthStatus::Busy { .. })
         {
@@ -440,6 +468,9 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_if_storage_task_in_progress(cx) {
+            return;
+        }
         let service = match self.service.clone() {
             Ok(service) if service.is_ready() => service,
             Ok(_) => {
@@ -514,6 +545,10 @@ impl RootView {
         started_notification: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if self.security.storage_task_in_progress {
+            tracing::debug!("automatic Proton Authenticator sync skipped during storage update");
+            return;
+        }
         match auto_proton_sync_action(
             self.proton.session.is_some(),
             self.local_service_ready(),
@@ -548,6 +583,9 @@ impl RootView {
         started_notification: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_if_storage_task_in_progress(cx) {
+            return;
+        }
         if self.proton.sync_in_progress {
             self.state.notification =
                 Some(self.i18n.text("notification-proton-sync-already-running"));
@@ -728,6 +766,9 @@ impl RootView {
     }
 
     pub(super) fn submit_proton_key_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reject_if_storage_task_in_progress(cx) {
+            return;
+        }
         let Some(mut session) = self.proton.session.clone() else {
             self.state.notification = Some(
                 self.i18n

@@ -272,6 +272,7 @@ notification-scan-paste-uri: "Scannen Sie einen QR-Code oder fügen Sie einen Au
 notification-requesting-camera-access: "Kamerazugriff wird angefordert…"
 notification-camera-channel-closed: "Kamera-Scankanal geschlossen"
 notification-storage-not-ready: "Der Speicher ist nicht bereit"
+notification-storage-operation-busy: "Warten Sie, bis der aktuelle Datenvorgang abgeschlossen ist."
 notification-unlock-or-initialize-storage-add: "Entsperren oder initialisieren Sie den Speicher, bevor Sie Elemente hinzufügen"
 notification-saved-local-entry: "Lokaler Eintrag gespeichert"
 notification-deleted-local-entry: "Lokaler Eintrag gelöscht"
