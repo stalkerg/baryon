@@ -572,7 +572,6 @@ impl RootView {
         };
 
         self.proton.sync_in_progress = true;
-        self.state.status = AppStatus::Syncing;
         if let Some(notification) = started_notification {
             self.state.notification = Some(notification);
         }

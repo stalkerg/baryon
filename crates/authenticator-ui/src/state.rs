@@ -11,7 +11,6 @@ pub enum AppStatus {
     Locked,
     Ready,
     NeedsFallbackConsent { reason: String },
-    Syncing,
     Error(String),
 }
 

@@ -3173,12 +3173,7 @@ fn centered_screen(panel: AnyElement) -> impl IntoElement {
 }
 
 fn privacy_overlay_visible(enabled: bool, window_active: bool, status: &AppStatus) -> bool {
-    enabled
-        && !window_active
-        && matches!(
-            status,
-            AppStatus::Locked | AppStatus::Ready | AppStatus::Syncing
-        )
+    enabled && !window_active && matches!(status, AppStatus::Locked | AppStatus::Ready)
 }
 
 fn privacy_protection_overlay(theme: Theme, i18n: &I18n) -> impl IntoElement {

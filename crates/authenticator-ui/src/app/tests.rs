@@ -880,7 +880,6 @@ fn ready_tab_labels_are_stable() {
 #[test]
 fn privacy_overlay_only_covers_ready_inactive_windows() {
     assert!(privacy_overlay_visible(true, false, &AppStatus::Ready));
-    assert!(privacy_overlay_visible(true, false, &AppStatus::Syncing));
     assert!(!privacy_overlay_visible(false, false, &AppStatus::Ready));
     assert!(!privacy_overlay_visible(true, true, &AppStatus::Ready));
     assert!(privacy_overlay_visible(true, false, &AppStatus::Locked));
