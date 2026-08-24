@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-pub mod migrations;
-pub mod repository;
+mod migrations;
+mod repository;
 
-pub use migrations::run_migrations;
 pub use repository::{LibsqlItemRepository, StorageError};

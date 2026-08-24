@@ -8,8 +8,9 @@ use authenticator_import::{
     export_items_with_password, import_items, plan_backup_pruning,
 };
 use authenticator_security::{
-    CipherTag, OfflineVerifier, PasswordKdf, PasswordVerifier, SecretStore, StorageKey,
-    StorageKeyRef, StorageKeySource, decrypt, encrypt, keyring_store::SecretStoreError,
+    CipherTag, CryptoError, OfflineVerifier, PasswordError, PasswordKdf, PasswordVerifier,
+    SecretStore, SecretStoreError, StorageKey, StorageKeyError, StorageKeyRef, StorageKeySource,
+    decrypt, encrypt,
 };
 use authenticator_storage::{LibsqlItemRepository, StorageError};
 use authenticator_sync::{
@@ -48,11 +49,11 @@ pub enum AppError {
     #[error("storage error: {0}")]
     Storage(#[from] StorageError),
     #[error("secret store error: {0}")]
-    SecretStore(#[from] authenticator_security::keyring_store::SecretStoreError),
+    SecretStore(#[from] SecretStoreError),
     #[error("domain error: {0}")]
     Domain(#[from] authenticator_domain::DomainError),
     #[error("storage key has invalid length: {0}")]
-    InvalidStorageKey(#[from] authenticator_security::storage_key::StorageKeyError),
+    InvalidStorageKey(#[from] StorageKeyError),
     #[error("storage key ref is missing adapter key id")]
     MissingAdapterKeyId,
     #[error("fallback storage key ref is missing unsafe key bytes")]
@@ -62,9 +63,9 @@ pub enum AppError {
     #[error("service is not waiting for fallback consent")]
     NotWaitingForFallbackConsent,
     #[error("password error: {0}")]
-    Password(#[from] authenticator_security::password::PasswordError),
+    Password(#[from] PasswordError),
     #[error("crypto error: {0}")]
-    Crypto(#[from] authenticator_security::crypto::CryptoError),
+    Crypto(#[from] CryptoError),
     #[error("storage key ref does not contain a password verifier")]
     MissingPasswordVerifier,
     #[error("fingerprint unlock requires password app lock")]
@@ -1460,7 +1461,7 @@ mod tests {
     use super::*;
     use authenticator_domain::{EntryType, ItemSyncMetadata, OtpAlgorithm};
     use authenticator_security::MemorySecretStore;
-    use authenticator_security::keyring_store::{SecretStore, SecretStoreError};
+    use authenticator_security::{SecretStore, SecretStoreError};
     use std::sync::{Arc, Mutex};
 
     #[derive(Clone, Default)]

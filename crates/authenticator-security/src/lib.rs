@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-pub mod crypto;
-pub mod keyring_store;
-pub mod password;
-pub mod storage_key;
+mod crypto;
+mod keyring_store;
+mod password;
+mod storage_key;
 
-pub use crypto::{CipherTag, decrypt, encrypt};
-pub use keyring_store::{KeyringSecretStore, MemorySecretStore, SecretStore};
-pub use password::{OfflineVerifier, PasswordKdf, PasswordVerifier};
-pub use storage_key::{StorageKey, StorageKeyRef, StorageKeySource};
+pub use crypto::{CipherTag, CryptoError, decrypt, encrypt};
+pub use keyring_store::{KeyringSecretStore, MemorySecretStore, SecretStore, SecretStoreError};
+pub use password::{OfflineVerifier, PasswordError, PasswordKdf, PasswordVerifier};
+pub use storage_key::{StorageKey, StorageKeyError, StorageKeyRef, StorageKeySource};

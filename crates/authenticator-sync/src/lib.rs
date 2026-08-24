@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-pub mod api;
-pub mod crypto;
-pub mod operations;
-pub mod remote_keys;
-pub mod session;
+mod api;
+mod crypto;
+mod operations;
+mod remote_keys;
+mod session;
 
 pub use api::{
     AuthenticatorApiClient, AuthenticatorApiError, RemoteAuthenticatorEntry,

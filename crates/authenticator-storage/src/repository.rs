@@ -3,7 +3,7 @@
 use crate::migrations::{MigrationError, run_migrations};
 use authenticator_domain::AuthenticatorItem;
 use authenticator_security::{
-    CipherTag, StorageKey, StorageKeyRef, StorageKeySource, decrypt, encrypt,
+    CipherTag, CryptoError, StorageKey, StorageKeyRef, StorageKeySource, decrypt, encrypt,
 };
 use libsql::{Builder, Connection, params};
 use std::path::Path;
@@ -20,7 +20,7 @@ pub enum StorageError {
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
     #[error("crypto error: {0}")]
-    Crypto(#[from] authenticator_security::crypto::CryptoError),
+    Crypto(#[from] CryptoError),
     #[error("invalid storage key source: {0}")]
     InvalidStorageKeySource(i64),
     #[error("item not found: {0}")]

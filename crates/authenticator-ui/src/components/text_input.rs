@@ -368,16 +368,6 @@ impl TextInput {
             .unwrap_or(self.content.len())
     }
 
-    pub fn reset(&mut self) {
-        self.content = "".into();
-        self.selected_range = 0..0;
-        self.selection_reversed = false;
-        self.marked_range = None;
-        self.last_layout = None;
-        self.last_bounds = None;
-        self.is_selecting = false;
-    }
-
     fn display_text(&self) -> SharedString {
         if self.secure && !self.secure_visible {
             secure_display_text(&self.content).into()

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use authenticator_security::{SecretStore, keyring_store::SecretStoreError};
+use authenticator_security::{SecretStore, SecretStoreError};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use proton_auth_native::{
     AppVersionConfiguration, PasswordMode, SessionId, UserId,
