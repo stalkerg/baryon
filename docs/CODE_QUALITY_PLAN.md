@@ -113,12 +113,12 @@ remote deletion, and ordering.
 
 ## Phase 3 — YAGNI and dependency cleanup
 
-- [ ] Remove unused APIs and `#[allow(dead_code)]` annotations.
-- [ ] Remove the one-implementation repository trait unless a real substitution point exists.
-- [ ] Remove unused direct dependencies and move test-only dependencies to `dev-dependencies`.
-- [ ] Use workspace package metadata and the Cargo package version instead of repeated or hardcoded
+- [x] Remove unused APIs and `#[allow(dead_code)]` annotations.
+- [x] Remove the one-implementation repository trait unless a real substitution point exists.
+- [x] Remove unused direct dependencies and move test-only dependencies to `dev-dependencies`.
+- [x] Use workspace package metadata and the Cargo package version instead of repeated or hardcoded
       versions.
-- [ ] Split the Linux camera implementation mechanically into focused files and document unsafe
+- [x] Split the Linux camera implementation mechanically into focused files and document unsafe
       invariants; do not introduce a camera framework.
 
 The custom secure `TextInput` remains justified until the upstream component prevents copying real
@@ -131,6 +131,17 @@ Exit criteria:
 - every public abstraction has a current concrete use;
 - no known unused direct dependencies remain;
 - unsafe camera blocks state their safety invariants and cleanup is panic-safe where practical.
+
+Phase 3 was completed on 2026-08-24. Owned crate modules now expose only their intentional root
+API, the last unused `TextInput` method was deleted, and owned code has no `#[allow(dead_code)]`
+annotations. The unused repository trait was replaced by direct `LibsqlItemRepository` methods.
+Direct dependencies were checked with Rust's `unused_crate_dependencies` lint; unused entries were
+removed and storage's test-only Tokio dependency moved to `dev-dependencies`. Package version,
+edition, and GPL license metadata now come from `[workspace.package]` (the derived Proton auth crate
+keeps its MIT license). Linux camera code is split into orchestration, portal/PipeWire, V4L2, and
+frame-conversion modules without a new framework. The fd-backed PipeWire mapping now owns its
+mapping through an RAII guard, documents each unsafe invariant, and unmaps even if frame processing
+unwinds.
 
 ## Validation required for every phase
 
