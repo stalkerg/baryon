@@ -38,7 +38,10 @@ use authenticator_app::{
     AppError, ImportError, ImportProvider, LocalAuthenticatorService, PendingOrderReplay,
     SyncSummary,
 };
-use authenticator_domain::{AuthenticatorItem, EntryType, ItemUpdate, NewItem, OtpAlgorithm};
+use authenticator_domain::{
+    AuthenticatorItem, AuthenticatorUriKind, EntryType, ItemUpdate, NewItem, OtpAlgorithm,
+    authenticator_uri_kind,
+};
 #[cfg(not(test))]
 use authenticator_security::KeyringSecretStore;
 #[cfg(test)]

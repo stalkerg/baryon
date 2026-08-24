@@ -87,7 +87,7 @@ in the existing application services.
 - [ ] Preserve typed Proton/import/camera errors until the localization boundary.
 - [ ] Remove UI decisions based on matching English error strings or serialized JSON fragments.
 - [ ] Centralize Proton HTTP error-body reading, redaction, truncation, and classification.
-- [ ] Centralize authenticator URI recognition.
+- [x] Centralize authenticator URI recognition.
 - [ ] Consolidate duplicate add/update/form payload knowledge into one simple item draft type where
       that makes call sites clearer.
 - [ ] Split sync planning from remote execution and local application so the plan is directly
@@ -99,6 +99,10 @@ Exit criteria:
 - security-sensitive redaction logic has one implementation;
 - duplicated domain-field mappings and URI rules have one source of truth;
 - sync decision logic is testable without a network session.
+
+Phase 2 is in progress. Import password failures now remain typed through the application layer,
+and authenticator URI scheme recognition is shared by domain conversion, imports, add-token flows,
+image scanning, and live camera scanning.
 
 ## Phase 3 — YAGNI and dependency cleanup
 

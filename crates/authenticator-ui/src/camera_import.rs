@@ -1,22 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use authenticator_domain::authenticator_uri_kind;
 use proton_authenticator::qr::parse_qr_code;
 
 pub(crate) fn scan_authenticator_qr_image(bytes: &[u8]) -> Result<String, String> {
     parse_qr_code(bytes)
-        .filter(|text| is_authenticator_qr_text(text))
+        .filter(|text| authenticator_uri_kind(text).is_some())
         .ok_or_else(|| "No authenticator QR code was found in the image.".to_string())
-}
-
-fn is_authenticator_qr_text(text: &str) -> bool {
-    text.starts_with("otpauth-migration://")
-        || text.starts_with("otpauth://")
-        || text.starts_with("steam://")
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
     use ashpd::desktop::camera::Camera;
+    use authenticator_domain::authenticator_uri_kind;
     use image::{ColorType, GrayImage, ImageEncoder, codecs::png::PngEncoder};
     use pipewire as pw;
     use proton_authenticator::qr::parse_qr_code;
@@ -462,7 +458,7 @@ mod linux {
                         user_data.reported_unmapped_data = false;
                         maybe_send_preview(&user_data.events, &mut user_data.preview, &decoded);
                         match decoded.scan_png().ok().and_then(|png| parse_qr_code(&png)) {
-                            Some(text) if is_authenticator_qr_text(&text) => {
+                            Some(text) if authenticator_uri_kind(&text).is_some() => {
                                 tracing::info!(
                                     "Google Authenticator QR code found in camera frame"
                                 );
@@ -1182,7 +1178,7 @@ mod linux {
                     let decoded = format.decode(&frame, resolution)?;
                     maybe_send_preview(events, &mut preview, &decoded);
                     if let Some(text) = decoded.scan_png().ok().and_then(|png| parse_qr_code(&png))
-                        && is_authenticator_qr_text(&text)
+                        && authenticator_uri_kind(&text).is_some()
                     {
                         return Ok(text);
                     }
@@ -1219,12 +1215,6 @@ mod linux {
             .collect::<Vec<_>>();
         devices.sort();
         devices
-    }
-
-    fn is_authenticator_qr_text(text: &str) -> bool {
-        text.starts_with("otpauth-migration://")
-            || text.starts_with("otpauth://")
-            || text.starts_with("steam://")
     }
 
     fn maybe_send_preview(
@@ -1526,21 +1516,9 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::{
-            bgr3_frame_to_luma, is_authenticator_qr_text, packed_rgb_to_luma, rgb3_frame_to_luma,
-            uyvy_frame_to_luma, yuyv_frame_to_luma,
+            bgr3_frame_to_luma, packed_rgb_to_luma, rgb3_frame_to_luma, uyvy_frame_to_luma,
+            yuyv_frame_to_luma,
         };
-
-        #[test]
-        fn authenticator_qr_text_accepts_google_and_otpauth_schemes() {
-            assert!(is_authenticator_qr_text(
-                "otpauth-migration://offline?data=abc"
-            ));
-            assert!(is_authenticator_qr_text(
-                "otpauth://totp/Example?secret=abc"
-            ));
-            assert!(is_authenticator_qr_text("steam://J5GEIX2TIVBVERKU"));
-            assert!(!is_authenticator_qr_text("https://example.com"));
-        }
 
         #[test]
         fn yuyv_frame_conversion_uses_luma_bytes() {

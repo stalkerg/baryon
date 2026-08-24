@@ -138,8 +138,10 @@ pub(super) fn entry_form_payload_from_values(
 }
 
 pub(super) fn looks_like_supported_authenticator_uri(value: &str) -> bool {
-    let lower = value.trim().to_ascii_lowercase();
-    lower.starts_with("otpauth://") || lower.starts_with("steam://")
+    matches!(
+        authenticator_uri_kind(value),
+        Some(AuthenticatorUriKind::Otp | AuthenticatorUriKind::Steam)
+    )
 }
 
 pub(super) fn add_form_item_from_authenticator_uri(
@@ -148,12 +150,12 @@ pub(super) fn add_form_item_from_authenticator_uri(
     i18n: &I18n,
 ) -> Result<NewItem, String> {
     let trimmed = uri.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("otpauth-migration://") {
-        return Err(i18n.text("add-google-export-qr-use-import"));
-    }
-    if !looks_like_supported_authenticator_uri(trimmed) {
-        return Err(i18n.text("add-uri-expected"));
+    match authenticator_uri_kind(trimmed) {
+        Some(AuthenticatorUriKind::GoogleMigration) => {
+            return Err(i18n.text("add-google-export-qr-use-import"));
+        }
+        Some(AuthenticatorUriKind::Otp | AuthenticatorUriKind::Steam) => {}
+        None => return Err(i18n.text("add-uri-expected")),
     }
 
     NewItem::from_uri(trimmed, note).map_err(|error| error.to_string())

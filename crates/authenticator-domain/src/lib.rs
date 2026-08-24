@@ -294,6 +294,27 @@ pub struct GeneratedCode {
     pub period: u16,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuthenticatorUriKind {
+    Otp,
+    Steam,
+    GoogleMigration,
+}
+
+pub fn authenticator_uri_kind(value: &str) -> Option<AuthenticatorUriKind> {
+    let (scheme, _) = value.trim().split_once("://")?;
+    if scheme.eq_ignore_ascii_case("otpauth") {
+        return Some(AuthenticatorUriKind::Otp);
+    }
+    if scheme.eq_ignore_ascii_case("steam") {
+        return Some(AuthenticatorUriKind::Steam);
+    }
+    if scheme.eq_ignore_ascii_case("otpauth-migration") {
+        return Some(AuthenticatorUriKind::GoogleMigration);
+    }
+    None
+}
+
 pub fn generate_codes(items: &[AuthenticatorItem], unix_time: u64) -> Result<Vec<GeneratedCode>> {
     let entries = items
         .iter()
@@ -318,8 +339,10 @@ pub fn generate_codes(items: &[AuthenticatorItem], unix_time: u64) -> Result<Vec
 
 fn item_from_uri(uri: &str, note: String) -> Result<AuthenticatorItem> {
     let trimmed = uri.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if !(lower.starts_with("otpauth://") || lower.starts_with("steam://")) {
+    if !matches!(
+        authenticator_uri_kind(trimmed),
+        Some(AuthenticatorUriKind::Otp | AuthenticatorUriKind::Steam)
+    ) {
         return Err(DomainError::UnsupportedUri(trimmed.to_string()));
     }
     let entry = AuthenticatorEntry::from_uri(trimmed, empty_to_none(note))
@@ -402,6 +425,24 @@ mod tests {
         let error = NewItem::from_uri("JBSWY3DPEHPK3PXP", String::new()).unwrap_err();
 
         assert!(matches!(error, DomainError::UnsupportedUri(_)));
+    }
+
+    #[test]
+    fn authenticator_uri_kind_recognizes_supported_schemes() {
+        assert_eq!(
+            authenticator_uri_kind(" otpauth://totp/Test?secret=ABC "),
+            Some(AuthenticatorUriKind::Otp)
+        );
+        assert_eq!(
+            authenticator_uri_kind("STEAM://J5GEIX2TIVBVERKU"),
+            Some(AuthenticatorUriKind::Steam)
+        );
+        assert_eq!(
+            authenticator_uri_kind("otpauth-migration://offline?data=abc"),
+            Some(AuthenticatorUriKind::GoogleMigration)
+        );
+        assert_eq!(authenticator_uri_kind("https://example.com"), None);
+        assert_eq!(authenticator_uri_kind("JBSWY3DPEHPK3PXP"), None);
     }
 
     #[test]

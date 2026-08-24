@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use authenticator_domain::{AuthenticatorItem, DomainError};
+use authenticator_domain::{
+    AuthenticatorItem, AuthenticatorUriKind, DomainError, authenticator_uri_kind,
+};
 use proton_authenticator::{
     AuthenticatorClient, AuthenticatorEntry, ImportResult as ProtonImportResult,
     ThirdPartyImportError, parse_2fas_file, parse_aegis_json, parse_aegis_txt, parse_bitwarden_csv,
@@ -96,9 +98,11 @@ where
 
 fn import_authenticator_uri(input: &str) -> Result<ImportSummary, ImportError> {
     let trimmed = input.trim();
-    let lower = trimmed.to_ascii_lowercase();
 
-    if lower.starts_with("otpauth://") {
+    if matches!(
+        authenticator_uri_kind(trimmed),
+        Some(AuthenticatorUriKind::Otp | AuthenticatorUriKind::Steam)
+    ) {
         let entry = AuthenticatorEntry::from_uri(trimmed, None)
             .map_err(|e| ImportError::Parser(format!("{e:?}")))?;
         let item = AuthenticatorItem::from_entry(entry, 0.0, None)?;
@@ -418,6 +422,22 @@ mod tests {
         assert_eq!(imported.imported[0].issuer, "Example");
         assert_eq!(imported.imported[0].name, "alice");
         assert_eq!(imported.imported[0].secret, "JBSWY3DPEHPK3PXP");
+    }
+
+    #[test]
+    fn authenticator_uri_imports_steam_uri() {
+        let uri = b"steam://J5GEIX2TIVBVERKU";
+
+        let imported = import_items(ImportProvider::GoogleAuthenticatorUri, uri, None)
+            .expect("Steam URI should import");
+
+        assert_eq!(imported.imported.len(), 1);
+        assert_eq!(
+            imported.imported[0].entry_type,
+            authenticator_domain::EntryType::Steam
+        );
+        assert_eq!(imported.imported[0].issuer, "Steam");
+        assert_eq!(imported.imported[0].secret, "J5GEIX2TIVBVERKU");
     }
 
     #[test]
