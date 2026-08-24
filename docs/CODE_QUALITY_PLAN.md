@@ -88,7 +88,7 @@ in the existing application services.
 - [x] Remove UI decisions based on matching English error strings or serialized JSON fragments.
 - [x] Centralize Proton HTTP error-body reading, redaction, truncation, and classification.
 - [x] Centralize authenticator URI recognition.
-- [ ] Consolidate duplicate add/update/form payload knowledge into one simple item draft type where
+- [x] Consolidate duplicate add/update/form payload knowledge into one simple item draft type where
       that makes call sites clearer.
 - [ ] Split sync planning from remote execution and local application so the plan is directly
       testable.
@@ -105,7 +105,8 @@ and Proton key-unlock categories now remain typed through the localization bound
 error bodies have one redaction, truncation, and response-code classification path; the UI no
 longer classifies failures from English text or serialized JSON fragments. Authenticator URI scheme
 recognition is shared by domain conversion, imports, add-token flows, image scanning, and live
-camera scanning.
+camera scanning. Add, edit, URI review, and service mutation paths now share the domain
+`ItemDraft`; its debug output redacts the secret.
 
 ## Phase 3 — YAGNI and dependency cleanup
 

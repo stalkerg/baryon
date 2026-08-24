@@ -40,7 +40,7 @@ use authenticator_app::{
     SyncSummary,
 };
 use authenticator_domain::{
-    AuthenticatorItem, AuthenticatorUriKind, EntryType, ItemUpdate, NewItem, OtpAlgorithm,
+    AuthenticatorItem, AuthenticatorUriKind, EntryType, ItemDraft, OtpAlgorithm,
     authenticator_uri_kind,
 };
 #[cfg(not(test))]
@@ -94,8 +94,8 @@ mod security;
 
 #[cfg(test)]
 use add_token::{
-    AddFormValues, add_form_item_from_authenticator_uri, entry_form_payload_from_values,
-    looks_like_supported_authenticator_uri,
+    add_form_item_from_authenticator_uri, looks_like_supported_authenticator_uri,
+    normalize_item_draft,
 };
 use backups::BackupUiState;
 use exports::ExportUiState;

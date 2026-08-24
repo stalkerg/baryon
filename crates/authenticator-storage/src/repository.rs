@@ -490,10 +490,10 @@ fn escape_like(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use authenticator_domain::{EntryType, NewItem, OtpAlgorithm};
+    use authenticator_domain::{EntryType, ItemDraft, OtpAlgorithm};
 
     fn new_test_item(order: f64) -> AuthenticatorItem {
-        NewItem {
+        ItemDraft {
             entry_type: EntryType::Totp,
             issuer: "Example".to_string(),
             name: "alice".to_string(),

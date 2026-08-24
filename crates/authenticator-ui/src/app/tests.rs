@@ -1,17 +1,16 @@
 use super::{
-    ActiveModalKind, AddFormValues, AppSecretStore, AutoProtonSyncAction, BARYON_APP_ICON_PNG,
-    BARYON_ISSUES_URL, BARYON_PROJECT_URL, CameraScanError, CameraScanStatus,
-    ComponentDialogRequest, DEFAULT_WINDOW_WIDTH, DigitStyle, IMPORT_SOURCE_ORDER,
-    ISSUER_FALLBACK_GRADIENT_SLICES, ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportFailureReason,
-    ImportRunReport, ImportSource, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime,
-    PROTON_SIGNUP_URL, ProtonAuthStatus, ProtonKeyFailureKind, READY_SIDEBAR_WIDTH, ReadyTab,
-    RootView, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP,
-    TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
-    about_baryon_unofficial_note, about_baryon_version_label, add_form_item_from_authenticator_uri,
-    app_lock_detail, auto_proton_sync_action, backup_settings_detail, bool_from_setting,
-    bool_setting_value, compact_notification_error, countdown_label,
-    entry_form_payload_from_values, import_failure_message, import_result_notification,
-    import_run_detail, import_source_allows_multiple_files, import_source_can_retry_with_password,
+    ActiveModalKind, AppSecretStore, AutoProtonSyncAction, BARYON_APP_ICON_PNG, BARYON_ISSUES_URL,
+    BARYON_PROJECT_URL, CameraScanError, CameraScanStatus, ComponentDialogRequest,
+    DEFAULT_WINDOW_WIDTH, DigitStyle, IMPORT_SOURCE_ORDER, ISSUER_FALLBACK_GRADIENT_SLICES,
+    ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportFailureReason, ImportRunReport, ImportSource,
+    NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, PROTON_SIGNUP_URL, ProtonAuthStatus,
+    ProtonKeyFailureKind, READY_SIDEBAR_WIDTH, ReadyTab, RootView, TOKEN_CARD_BASIS,
+    TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING,
+    TOKEN_GRID_SCROLLBAR_WIDTH, about_baryon_unofficial_note, about_baryon_version_label,
+    add_form_item_from_authenticator_uri, app_lock_detail, auto_proton_sync_action,
+    backup_settings_detail, bool_from_setting, bool_setting_value, compact_notification_error,
+    countdown_label, import_failure_message, import_result_notification, import_run_detail,
+    import_source_allows_multiple_files, import_source_can_retry_with_password,
     import_source_extension_error, import_source_file_hint, import_source_has_valid_extension,
     import_source_instruction, import_source_label, import_source_provider_for_path,
     import_source_supported, inferred_user_legacy_keyring_service_name, interpolate_rgba,
@@ -19,8 +18,8 @@ use super::{
     issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
     item_sync_indicator_enabled, language_label, language_preference_label,
     last_backup_relative_label, localize_camera_error, localize_camera_status,
-    looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
-    ordered_ids_after_move, parse_keyring_fallback_service_names,
+    looks_like_supported_authenticator_uri, next_focus_index, normalize_item_draft,
+    ordered_ids_after_drag_drop, ordered_ids_after_move, parse_keyring_fallback_service_names,
     preferred_ui_font_family_for_language, privacy_overlay_visible,
     proton_key_unlock_failure_notification, proton_sync_intro_visible, proton_sync_now_visible,
     proton_sync_toggle_checked, proton_sync_toggle_loading, selected_token_index,
@@ -32,7 +31,7 @@ use crate::state::{AppStatus, AuthenticatorItemViewModel};
 use authenticator_app::{
     AppError, ImportError, ImportProvider, LocalAuthenticatorService, SyncSummary,
 };
-use authenticator_domain::{EntryType, NewItem, OtpAlgorithm};
+use authenticator_domain::{EntryType, ItemDraft, OtpAlgorithm};
 use authenticator_security::{MemorySecretStore, StorageKeySource};
 use authenticator_storage::LibsqlItemRepository;
 use gpui::{
@@ -188,7 +187,7 @@ fn delete_confirmation_dispatches_confirm_and_removes_item(cx: &mut TestAppConte
     let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
     let service = ready_test_service(&runtime);
     let item = runtime
-        .block_on(service.add_item(NewItem {
+        .block_on(service.add_item(ItemDraft {
             entry_type: EntryType::Totp,
             issuer: "Example".to_string(),
             name: "alice@example.com".to_string(),
@@ -240,7 +239,7 @@ fn local_reset_runs_asynchronously_and_replaces_the_service_state(cx: &mut TestA
     let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
     let service = ready_test_service(&runtime);
     runtime
-        .block_on(service.add_item(NewItem {
+        .block_on(service.add_item(ItemDraft {
             entry_type: EntryType::Totp,
             issuer: "Example".to_string(),
             name: "alice@example.com".to_string(),
@@ -1044,10 +1043,10 @@ fn settings_rows_separate_only_between_rows() {
 }
 
 #[test]
-fn entry_form_payload_preserves_totp_advanced_options() {
+fn normalized_item_draft_preserves_totp_advanced_options() {
     let i18n = I18n::new(LanguagePreference::English);
-    let payload = entry_form_payload_from_values(
-        AddFormValues {
+    let draft = normalize_item_draft(
+        ItemDraft {
             entry_type: EntryType::Totp,
             issuer: " GitHub ".to_string(),
             name: " alice@example.test ".to_string(),
@@ -1061,21 +1060,21 @@ fn entry_form_payload_preserves_totp_advanced_options() {
     )
     .unwrap();
 
-    assert_eq!(payload.entry_type, EntryType::Totp);
-    assert_eq!(payload.issuer, "GitHub");
-    assert_eq!(payload.name, "alice@example.test");
-    assert_eq!(payload.secret, "JBSWY3DPEHPK3PXP");
-    assert_eq!(payload.note, "work account");
-    assert_eq!(payload.period, 60);
-    assert_eq!(payload.digits, 8);
-    assert_eq!(payload.algorithm, OtpAlgorithm::Sha512);
+    assert_eq!(draft.entry_type, EntryType::Totp);
+    assert_eq!(draft.issuer, "GitHub");
+    assert_eq!(draft.name, "alice@example.test");
+    assert_eq!(draft.secret, "JBSWY3DPEHPK3PXP");
+    assert_eq!(draft.note, "work account");
+    assert_eq!(draft.period, 60);
+    assert_eq!(draft.digits, 8);
+    assert_eq!(draft.algorithm, OtpAlgorithm::Sha512);
 }
 
 #[test]
-fn entry_form_payload_normalizes_steam_options() {
+fn normalized_item_draft_uses_steam_options() {
     let i18n = I18n::new(LanguagePreference::English);
-    let payload = entry_form_payload_from_values(
-        AddFormValues {
+    let draft = normalize_item_draft(
+        ItemDraft {
             entry_type: EntryType::Steam,
             issuer: "Ignored".to_string(),
             name: "Steam account".to_string(),
@@ -1089,17 +1088,17 @@ fn entry_form_payload_normalizes_steam_options() {
     )
     .unwrap();
 
-    assert_eq!(payload.entry_type, EntryType::Steam);
-    assert_eq!(payload.issuer, "Steam");
-    assert_eq!(payload.period, 30);
-    assert_eq!(payload.digits, 5);
-    assert_eq!(payload.algorithm, OtpAlgorithm::Sha1);
+    assert_eq!(draft.entry_type, EntryType::Steam);
+    assert_eq!(draft.issuer, "Steam");
+    assert_eq!(draft.period, 30);
+    assert_eq!(draft.digits, 5);
+    assert_eq!(draft.algorithm, OtpAlgorithm::Sha1);
 }
 
 #[test]
-fn entry_form_payload_rejects_authenticator_uri_in_manual_secret() {
+fn normalized_item_draft_rejects_authenticator_uri_in_manual_secret() {
     let i18n = I18n::new(LanguagePreference::English);
-    let error = entry_form_payload_from_values(AddFormValues {
+    let error = normalize_item_draft(ItemDraft {
             entry_type: EntryType::Totp,
             issuer: String::new(),
             name: String::new(),

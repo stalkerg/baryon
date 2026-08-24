@@ -204,7 +204,7 @@ fn to_summary(result: ProtonImportResult) -> Result<ImportSummary, ImportError> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use authenticator_domain::{EntryType, NewItem, OtpAlgorithm};
+    use authenticator_domain::{EntryType, ItemDraft, OtpAlgorithm};
 
     struct RealImportFixture {
         name: &'static str,
@@ -214,7 +214,7 @@ mod tests {
     }
 
     fn item() -> AuthenticatorItem {
-        NewItem {
+        ItemDraft {
             entry_type: EntryType::Totp,
             issuer: "Example".to_string(),
             name: "alice".to_string(),

@@ -31,110 +31,22 @@ fn add_qr_image_error_message(error: AddQrImageTaskError, i18n: &I18n) -> String
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct AddFormValues {
-    pub(super) entry_type: EntryType,
-    pub(super) issuer: String,
-    pub(super) name: String,
-    pub(super) secret: String,
-    pub(super) note: String,
-    pub(super) period: u16,
-    pub(super) digits: u8,
-    pub(super) algorithm: OtpAlgorithm,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct EntryFormPayload {
-    pub(super) entry_type: EntryType,
-    pub(super) issuer: String,
-    pub(super) name: String,
-    pub(super) secret: String,
-    pub(super) note: String,
-    pub(super) period: u16,
-    pub(super) digits: u8,
-    pub(super) algorithm: OtpAlgorithm,
-}
-
-impl EntryFormPayload {
-    fn into_new_item(self) -> NewItem {
-        NewItem {
-            entry_type: self.entry_type,
-            issuer: self.issuer,
-            name: self.name,
-            note: self.note,
-            period: self.period,
-            digits: self.digits,
-            algorithm: self.algorithm,
-            secret: self.secret,
-        }
-    }
-
-    fn into_item_update(self) -> ItemUpdate {
-        ItemUpdate {
-            entry_type: self.entry_type,
-            issuer: self.issuer,
-            name: self.name,
-            note: self.note,
-            period: self.period,
-            digits: self.digits,
-            algorithm: self.algorithm,
-            secret: self.secret,
-        }
-    }
-}
-
-impl From<NewItem> for EntryFormPayload {
-    fn from(item: NewItem) -> Self {
-        Self {
-            entry_type: item.entry_type,
-            issuer: item.issuer,
-            name: item.name,
-            secret: item.secret,
-            note: item.note,
-            period: item.period,
-            digits: item.digits,
-            algorithm: item.algorithm,
-        }
-    }
-}
-
-pub(super) fn entry_form_payload_from_values(
-    values: AddFormValues,
-    i18n: &I18n,
-) -> Result<EntryFormPayload, String> {
-    if looks_like_supported_authenticator_uri(&values.secret) {
+pub(super) fn normalize_item_draft(mut draft: ItemDraft, i18n: &I18n) -> Result<ItemDraft, String> {
+    if looks_like_supported_authenticator_uri(&draft.secret) {
         return Err(i18n.text("add-uri-wrong-tab"));
     }
 
-    let entry_type = values.entry_type;
-    let issuer = if entry_type == EntryType::Steam {
-        "Steam".to_string()
+    draft.name = draft.name.trim().to_string();
+    draft.secret = draft.secret.trim().to_string();
+    if draft.entry_type == EntryType::Steam {
+        draft.issuer = "Steam".to_string();
+        draft.period = 30;
+        draft.digits = 5;
+        draft.algorithm = OtpAlgorithm::Sha1;
     } else {
-        values.issuer.trim().to_string()
-    };
-
-    Ok(EntryFormPayload {
-        entry_type,
-        issuer,
-        name: values.name.trim().to_string(),
-        secret: values.secret.trim().to_string(),
-        note: values.note,
-        period: if entry_type == EntryType::Steam {
-            30
-        } else {
-            values.period
-        },
-        digits: if entry_type == EntryType::Steam {
-            5
-        } else {
-            values.digits
-        },
-        algorithm: if entry_type == EntryType::Steam {
-            OtpAlgorithm::Sha1
-        } else {
-            values.algorithm
-        },
-    })
+        draft.issuer = draft.issuer.trim().to_string();
+    }
+    Ok(draft)
 }
 
 pub(super) fn looks_like_supported_authenticator_uri(value: &str) -> bool {
@@ -148,7 +60,7 @@ pub(super) fn add_form_item_from_authenticator_uri(
     uri: &str,
     note: String,
     i18n: &I18n,
-) -> Result<NewItem, String> {
+) -> Result<ItemDraft, String> {
     let trimmed = uri.trim();
     match authenticator_uri_kind(trimmed) {
         Some(AuthenticatorUriKind::GoogleMigration) => {
@@ -158,7 +70,7 @@ pub(super) fn add_form_item_from_authenticator_uri(
         None => return Err(i18n.text("add-uri-expected")),
     }
 
-    NewItem::from_uri(trimmed, note).map_err(|error| error.to_string())
+    ItemDraft::from_uri(trimmed, note).map_err(|error| error.to_string())
 }
 
 fn cancel_add_form_qr_scan(form: &mut AddForm) {
@@ -170,21 +82,21 @@ fn cancel_add_form_qr_scan(form: &mut AddForm) {
     form.qr_scan_id = form.qr_scan_id.wrapping_add(1);
 }
 
-fn populate_add_form_from_new_item(form: &mut AddForm, item: NewItem, cx: &mut Context<RootView>) {
-    form.entry_type = item.entry_type;
-    form.period = item.period;
-    form.digits = item.digits;
-    form.algorithm = item.algorithm;
+fn populate_add_form_from_draft(form: &mut AddForm, draft: ItemDraft, cx: &mut Context<RootView>) {
+    form.entry_type = draft.entry_type;
+    form.period = draft.period;
+    form.digits = draft.digits;
+    form.algorithm = draft.algorithm;
     form.show_advanced = true;
     form.error = None;
     form.issuer
-        .update(cx, |input, cx| input.set_text(item.issuer.clone(), cx));
+        .update(cx, |input, cx| input.set_text(draft.issuer.clone(), cx));
     form.name
-        .update(cx, |input, cx| input.set_text(item.name.clone(), cx));
+        .update(cx, |input, cx| input.set_text(draft.name.clone(), cx));
     form.secret
-        .update(cx, |input, cx| input.set_text(item.secret.clone(), cx));
+        .update(cx, |input, cx| input.set_text(draft.secret.clone(), cx));
     form.note
-        .update(cx, |input, cx| input.set_text(item.note.clone(), cx));
+        .update(cx, |input, cx| input.set_text(draft.note.clone(), cx));
 }
 
 impl RootView {
@@ -710,8 +622,8 @@ impl RootView {
         };
         let note = form.note.read(cx).text();
         match add_form_item_from_authenticator_uri(&text, note, &self.i18n) {
-            Ok(item) => {
-                populate_add_form_from_new_item(form, item, cx);
+            Ok(draft) => {
+                populate_add_form_from_draft(form, draft, cx);
                 form.mode = AddFormMode::ReviewQr;
                 form.scroll_handle
                     .set_offset(point(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
@@ -740,12 +652,12 @@ impl RootView {
         if self.security.storage_task_in_progress {
             return;
         }
-        let (editing_id, payload) = {
+        let (editing_id, draft) = {
             let Some(form) = self.modals.add_form() else {
                 return;
             };
             let editing_id = form.editing_id.clone();
-            let values = AddFormValues {
+            let draft = ItemDraft {
                 entry_type: form.entry_type,
                 issuer: form.issuer.read(cx).text(),
                 name: form.name.read(cx).text(),
@@ -755,8 +667,8 @@ impl RootView {
                 digits: form.digits,
                 algorithm: form.algorithm,
             };
-            let payload = match entry_form_payload_from_values(values, &self.i18n) {
-                Ok(payload) => payload,
+            let draft = match normalize_item_draft(draft, &self.i18n) {
+                Ok(draft) => draft,
                 Err(error) => {
                     if let Some(form) = self.modals.add_form_mut() {
                         form.error = Some(error);
@@ -765,17 +677,15 @@ impl RootView {
                     return;
                 }
             };
-            (editing_id, payload)
+            (editing_id, draft)
         };
 
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
                 let result = if let Some(id) = editing_id {
-                    self.runtime
-                        .block_on(service.update_item(&id, payload.into_item_update()))
+                    self.runtime.block_on(service.update_item(&id, draft))
                 } else {
-                    self.runtime
-                        .block_on(service.add_item(payload.into_new_item()))
+                    self.runtime.block_on(service.add_item(draft))
                 };
 
                 match result {

@@ -114,10 +114,10 @@ fn map_state(state: LocalEntryState) -> AuthenticatorEntryState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use authenticator_domain::{EntryType, NewItem, OtpAlgorithm};
+    use authenticator_domain::{EntryType, ItemDraft, OtpAlgorithm};
 
     fn item(name: &str) -> AuthenticatorItem {
-        NewItem {
+        ItemDraft {
             entry_type: EntryType::Totp,
             issuer: "Example".to_string(),
             name: name.to_string(),

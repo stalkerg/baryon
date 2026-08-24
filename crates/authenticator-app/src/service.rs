@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use authenticator_domain::{
-    AuthenticatorItem, GeneratedCode, ItemUpdate, LocalEntryState, NewItem, generate_codes,
+    AuthenticatorItem, GeneratedCode, ItemDraft, LocalEntryState, generate_codes,
 };
 use authenticator_import::{
     ImportProvider, ImportSummary, automatic_backup_file_name, export_items,
@@ -480,7 +480,7 @@ where
         Ok(())
     }
 
-    pub async fn add_item(&self, item: NewItem) -> Result<AuthenticatorItem, AppError> {
+    pub async fn add_item(&self, item: ItemDraft) -> Result<AuthenticatorItem, AppError> {
         let key = self.storage_key()?;
         let order = self
             .repository
@@ -498,7 +498,7 @@ where
     pub async fn update_item(
         &self,
         id: &str,
-        update: ItemUpdate,
+        update: ItemDraft,
     ) -> Result<AuthenticatorItem, AppError> {
         let key = self.storage_key()?;
         let mut item = self.repository.get_item(id, key).await?;
@@ -1427,8 +1427,8 @@ mod tests {
         }
     }
 
-    fn new_item(name: &str) -> NewItem {
-        NewItem {
+    fn new_item(name: &str) -> ItemDraft {
+        ItemDraft {
             entry_type: EntryType::Totp,
             issuer: "Example".to_string(),
             name: name.to_string(),

@@ -175,8 +175,8 @@ impl AuthenticatorItem {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NewItem {
+#[derive(Clone, Eq, PartialEq)]
+pub struct ItemDraft {
     pub entry_type: EntryType,
     pub issuer: String,
     pub name: String,
@@ -187,7 +187,23 @@ pub struct NewItem {
     pub secret: String,
 }
 
-impl NewItem {
+impl fmt::Debug for ItemDraft {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ItemDraft")
+            .field("entry_type", &self.entry_type)
+            .field("issuer", &self.issuer)
+            .field("name", &self.name)
+            .field("note", &self.note)
+            .field("period", &self.period)
+            .field("digits", &self.digits)
+            .field("algorithm", &self.algorithm)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
+}
+
+impl ItemDraft {
     pub fn from_uri(uri: &str, note: String) -> Result<Self> {
         let item = item_from_uri(uri, note)?;
         Ok(Self {
@@ -232,35 +248,6 @@ impl NewItem {
         }
         Ok(item)
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ItemUpdate {
-    pub entry_type: EntryType,
-    pub issuer: String,
-    pub name: String,
-    pub note: String,
-    pub period: u16,
-    pub digits: u8,
-    pub algorithm: OtpAlgorithm,
-    pub secret: String,
-}
-
-impl ItemUpdate {
-    pub fn from_uri(uri: &str, note: String) -> Result<Self> {
-        let item = item_from_uri(uri, note)?;
-        Ok(Self {
-            entry_type: item.entry_type,
-            issuer: item.issuer,
-            name: item.name,
-            note: item.note,
-            period: item.period,
-            digits: item.digits,
-            algorithm: item.algorithm,
-            secret: item.secret,
-        })
-    }
-
     pub fn apply_to(self, item: &mut AuthenticatorItem) -> Result<()> {
         let mut entry = item.to_entry()?;
         entry
@@ -362,8 +349,8 @@ fn empty_to_none(value: String) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn test_totp_item() -> AuthenticatorItem {
-        NewItem {
+    fn test_totp_draft() -> ItemDraft {
+        ItemDraft {
             entry_type: EntryType::Totp,
             issuer: "Example".to_string(),
             name: "alice@example.test".to_string(),
@@ -373,8 +360,10 @@ mod tests {
             algorithm: OtpAlgorithm::Sha1,
             secret: "JBSWY3DPEHPK3PXP".to_string(),
         }
-        .into_item(1.0)
-        .unwrap()
+    }
+
+    fn test_totp_item() -> AuthenticatorItem {
+        test_totp_draft().into_item(1.0).unwrap()
     }
 
     #[test]
@@ -392,8 +381,8 @@ mod tests {
     }
 
     #[test]
-    fn new_item_parses_otpauth_uri() {
-        let item = NewItem::from_uri(
+    fn item_draft_parses_otpauth_uri() {
+        let item = ItemDraft::from_uri(
             "otpauth://totp/GitHub%3Aalice%40example.test?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&algorithm=SHA256&digits=8&period=60",
             "imported note".to_string(),
         )
@@ -410,19 +399,19 @@ mod tests {
     }
 
     #[test]
-    fn item_update_parses_steam_uri() {
-        let update = ItemUpdate::from_uri("steam://J5GEIX2TIVBVERKU", String::new()).unwrap();
+    fn item_draft_parses_steam_uri() {
+        let draft = ItemDraft::from_uri("steam://J5GEIX2TIVBVERKU", String::new()).unwrap();
 
-        assert_eq!(update.entry_type, EntryType::Steam);
-        assert_eq!(update.issuer, "Steam");
-        assert_eq!(update.period, 30);
-        assert_eq!(update.digits, 5);
-        assert_eq!(update.algorithm, OtpAlgorithm::Sha1);
+        assert_eq!(draft.entry_type, EntryType::Steam);
+        assert_eq!(draft.issuer, "Steam");
+        assert_eq!(draft.period, 30);
+        assert_eq!(draft.digits, 5);
+        assert_eq!(draft.algorithm, OtpAlgorithm::Sha1);
     }
 
     #[test]
     fn uri_parser_rejects_plain_secret() {
-        let error = NewItem::from_uri("JBSWY3DPEHPK3PXP", String::new()).unwrap_err();
+        let error = ItemDraft::from_uri("JBSWY3DPEHPK3PXP", String::new()).unwrap_err();
 
         assert!(matches!(error, DomainError::UnsupportedUri(_)));
     }
@@ -447,7 +436,7 @@ mod tests {
 
     #[test]
     fn steam_item_round_trips_through_core_entry() {
-        let item = NewItem {
+        let item = ItemDraft {
             entry_type: EntryType::Steam,
             issuer: "Steam".to_string(),
             name: "steam-account".to_string(),
@@ -486,6 +475,11 @@ mod tests {
 
     #[test]
     fn debug_redacts_secret_and_uri() {
+        let draft = test_totp_draft();
+        let formatted = format!("{draft:?}");
+        assert!(!formatted.contains("JBSWY3DPEHPK3PXP"));
+        assert!(formatted.contains("<redacted>"));
+
         let item = test_totp_item();
         let formatted = format!("{item:?}");
         assert!(!formatted.contains("JBSWY3DPEHPK3PXP"));

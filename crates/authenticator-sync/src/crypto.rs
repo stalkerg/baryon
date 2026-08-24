@@ -211,7 +211,7 @@ fn deduplicate_remote_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use authenticator_domain::{EntryType, NewItem, OtpAlgorithm};
+    use authenticator_domain::{EntryType, ItemDraft, OtpAlgorithm};
     use proton_rpgp::{KeyGenerationType, KeyGenerator};
 
     fn pgp_key() -> PrivateKey {
@@ -223,7 +223,7 @@ mod tests {
     }
 
     fn item() -> AuthenticatorItem {
-        NewItem {
+        ItemDraft {
             entry_type: EntryType::Totp,
             issuer: "Example".to_string(),
             name: "alice@example.test".to_string(),
