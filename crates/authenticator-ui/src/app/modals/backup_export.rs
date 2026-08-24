@@ -37,6 +37,7 @@ pub(crate) fn export_modal(
     export_password: Entity<TextInput>,
     export_password_confirmation: Entity<TextInput>,
     export_passwords_visible: bool,
+    export_in_progress: bool,
     i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -53,6 +54,7 @@ pub(crate) fn export_modal(
                 export_password,
                 export_password_confirmation,
                 export_passwords_visible,
+                export_in_progress,
                 i18n,
                 cx,
             )
@@ -67,6 +69,7 @@ fn export_panel(
     export_password: Entity<TextInput>,
     export_password_confirmation: Entity<TextInput>,
     export_passwords_visible: bool,
+    export_in_progress: bool,
     i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -107,14 +110,24 @@ fn export_panel(
                 .flex_col()
                 .items_center()
                 .gap_2()
-                .child(primary_button(
-                    i18n.text("export-use-password"),
-                    cx.listener(RootView::choose_export_path),
-                ))
-                .child(danger_button(
-                    i18n.text("export-without-password"),
-                    cx.listener(RootView::choose_export_without_password),
-                )),
+                .child(if export_in_progress {
+                    disabled_button(theme, i18n.text("export-use-password")).into_any_element()
+                } else {
+                    primary_button(
+                        i18n.text("export-use-password"),
+                        cx.listener(RootView::choose_export_path),
+                    )
+                    .into_any_element()
+                })
+                .child(if export_in_progress {
+                    disabled_button(theme, i18n.text("export-without-password")).into_any_element()
+                } else {
+                    danger_button(
+                        i18n.text("export-without-password"),
+                        cx.listener(RootView::choose_export_without_password),
+                    )
+                    .into_any_element()
+                }),
         )
 }
 

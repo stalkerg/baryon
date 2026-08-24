@@ -1373,6 +1373,7 @@ impl RootView {
                 password: export_password,
                 password_confirmation: export_password_confirmation,
                 passwords_visible: false,
+                in_progress: false,
             },
             backup: BackupUiState {
                 password: backup_password,
@@ -2718,6 +2719,7 @@ impl Render for RootView {
                 self.export.password.clone(),
                 self.export.password_confirmation.clone(),
                 self.export.passwords_visible,
+                self.export.in_progress,
                 &self.i18n,
                 cx,
             )
