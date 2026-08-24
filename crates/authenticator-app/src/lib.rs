@@ -4,5 +4,6 @@ pub mod service;
 
 pub use authenticator_import::{ImportProvider, ImportSummary};
 pub use service::{
-    AppError, LocalAuthenticatorService, PendingOrderReplay, StartupStatus, SyncSummary,
+    AppError, BackupWriteSummary, LocalAuthenticatorService, PendingOrderReplay, StartupStatus,
+    SyncSummary,
 };

@@ -163,6 +163,24 @@ fn opening_import_replaces_the_active_add_token_modal(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn automatic_backup_keeps_the_latest_request_while_busy(cx: &mut TestAppContext) {
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let service = ready_test_service(&runtime);
+    let (root, cx) = open_test_root(cx, runtime, service);
+
+    root.update(cx, |root, cx| {
+        root.backup.in_progress = true;
+        root.start_configured_backup(Some("first change".to_string()), cx);
+        root.start_configured_backup(Some("latest change".to_string()), cx);
+
+        assert_eq!(
+            root.backup.pending_auto_notification.as_deref(),
+            Some("latest change")
+        );
+    });
+}
+
+#[gpui::test]
 fn delete_confirmation_dispatches_confirm_and_removes_item(cx: &mut TestAppContext) {
     let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
     let service = ready_test_service(&runtime);

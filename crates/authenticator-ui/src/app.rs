@@ -1381,6 +1381,8 @@ impl RootView {
                 password_confirmation: backup_password_confirmation,
                 directory: backup_directory,
                 last_backup_epoch,
+                in_progress: false,
+                pending_auto_notification: None,
             },
             autofocused_password_prompt: None,
             modals: ModalState::default(),
@@ -1915,13 +1917,13 @@ impl RootView {
         }
     }
 
-    fn reload_after_local_change(&mut self, notification: String) {
-        let notification = self.backup_notification(notification);
-        self.reload_current_items(notification);
+    fn reload_after_local_change(&mut self, notification: String, cx: &mut Context<Self>) {
+        self.reload_current_items(notification.clone());
+        self.start_configured_backup(Some(notification), cx);
     }
 
     fn reload_after_syncable_local_change(&mut self, notification: String, cx: &mut Context<Self>) {
-        self.reload_after_local_change(notification);
+        self.reload_after_local_change(notification, cx);
         self.request_automatic_proton_sync(None, cx);
     }
 
@@ -2629,6 +2631,7 @@ impl RootView {
                     Ok(()) => {
                         self.reload_after_local_change(
                             self.i18n.text("notification-entries-reordered"),
+                            cx,
                         );
                         self.sync_proton_reorder_after_local_move(moved_item_id, window, cx);
                     }
@@ -2740,6 +2743,7 @@ impl Render for RootView {
                 self.backup.password.clone(),
                 self.backup.password_confirmation.clone(),
                 self.backup.directory.clone(),
+                self.backup.in_progress,
                 &self.i18n,
                 cx,
             )
@@ -2832,6 +2836,7 @@ impl Render for RootView {
                             },
                             backup_directory: self.backup.directory.clone(),
                             last_backup_epoch: self.backup.last_backup_epoch,
+                            backup_in_progress: self.backup.in_progress,
                             storage_key_source: self.security.storage_key_source,
                             biometric_unlock_enabled: self.security.biometric_unlock_enabled,
                             biometric_unlock_busy: self.security.biometric_unlock_busy,
@@ -2920,6 +2925,7 @@ struct SettingsPageProps<'a> {
     proton: ProtonSyncPanelProps<'a>,
     backup_directory: Option<PathBuf>,
     last_backup_epoch: Option<i64>,
+    backup_in_progress: bool,
     storage_key_source: Option<StorageKeySource>,
     biometric_unlock_enabled: bool,
     biometric_unlock_busy: bool,
@@ -3265,7 +3271,7 @@ fn settings_page(
             settings_switch(
                 "automatic-backup-toggle",
                 props.backup_directory.is_some(),
-                false,
+                props.backup_in_progress,
                 cx.listener(RootView::toggle_automatic_backup),
             )
             .into_any_element(),

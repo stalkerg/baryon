@@ -7,6 +7,17 @@ pub(super) struct BackupUiState {
     pub(super) password_confirmation: Entity<TextInput>,
     pub(super) directory: Option<PathBuf>,
     pub(super) last_backup_epoch: Option<i64>,
+    pub(super) in_progress: bool,
+    pub(super) pending_auto_notification: Option<String>,
+}
+
+fn should_publish_backup_result(
+    notification: Option<&str>,
+    current_notification: Option<&str>,
+    has_queued_backup: bool,
+) -> bool {
+    !has_queued_backup
+        && notification.is_none_or(|notification| current_notification == Some(notification))
 }
 
 impl RootView {
@@ -25,41 +36,149 @@ impl RootView {
         self.backup.last_backup_epoch = load_last_backup_epoch(&self.runtime, &self.service);
     }
 
-    pub(super) fn backup_notification(&mut self, notification: String) -> String {
-        match self.service.as_ref() {
-            Ok(service) if service.is_ready() => {
-                match self.runtime.block_on(service.run_configured_backup()) {
-                    Ok(Some(summary)) => {
-                        if summary.pruned.is_empty() {
-                            self.i18n.text_with_str(
-                                "notification-backup-updated",
-                                "message",
-                                &notification,
-                            )
-                        } else {
-                            self.i18n.text_with_two_str(
-                                "notification-backup-updated-pruned",
-                                "message",
-                                &notification,
-                                "count",
-                                &summary.pruned.len().to_string(),
-                            )
-                        }
-                    }
-                    Ok(None) => notification,
-                    Err(err) => self.i18n.text_with_two_str(
+    pub(super) fn start_configured_backup(
+        &mut self,
+        notification: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.backup.in_progress {
+            if let Some(notification) = notification {
+                self.backup.pending_auto_notification = Some(notification);
+            }
+            return;
+        }
+
+        let service = match self.service.as_ref() {
+            Ok(service) if service.is_ready() => service.clone(),
+            Ok(_) => {
+                if notification.is_none() {
+                    self.state.notification =
+                        Some(self.i18n.text("notification-storage-not-ready"));
+                }
+                return;
+            }
+            Err(error) => {
+                if notification.is_none() {
+                    self.state = AuthenticatorAppState::new(AppStatus::Error(error.clone()));
+                }
+                return;
+            }
+        };
+
+        self.backup.in_progress = true;
+        let task = self
+            .runtime
+            .spawn(async move { service.run_configured_backup().await });
+        cx.spawn(async move |view: WeakEntity<RootView>, cx: &mut AsyncApp| {
+            let result = task.await.map_err(|error| error.to_string());
+            let _ = view.update(cx, |view, cx| {
+                view.finish_configured_backup(notification, result, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_configured_backup(
+        &mut self,
+        notification: Option<String>,
+        result: Result<Result<Option<authenticator_app::BackupWriteSummary>, AppError>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.backup.in_progress = false;
+        let queued_notification = self.backup.pending_auto_notification.take();
+        let publish_result = should_publish_backup_result(
+            notification.as_deref(),
+            self.state.notification.as_deref(),
+            queued_notification.is_some(),
+        );
+
+        match (notification, result) {
+            (Some(notification), Ok(Ok(Some(summary)))) => {
+                self.backup.last_backup_epoch = Some(unix_now() as i64);
+                if publish_result {
+                    self.state.notification = Some(if summary.pruned.is_empty() {
+                        self.i18n.text_with_str(
+                            "notification-backup-updated",
+                            "message",
+                            &notification,
+                        )
+                    } else {
+                        self.i18n.text_with_two_str(
+                            "notification-backup-updated-pruned",
+                            "message",
+                            &notification,
+                            "count",
+                            &summary.pruned.len().to_string(),
+                        )
+                    });
+                }
+            }
+            (Some(notification), Ok(Ok(None))) => {
+                if publish_result {
+                    self.state.notification = Some(notification);
+                }
+            }
+            (Some(notification), Ok(Err(error))) => {
+                if publish_result {
+                    self.state.notification = Some(self.i18n.text_with_two_str(
                         "notification-backup-failed",
                         "message",
                         &notification,
                         "error",
-                        &err.to_string(),
-                    ),
+                        &error.to_string(),
+                    ));
                 }
             }
-            _ => notification,
+            (Some(notification), Err(error)) => {
+                if publish_result {
+                    self.state.notification = Some(self.i18n.text_with_two_str(
+                        "notification-backup-failed",
+                        "message",
+                        &notification,
+                        "error",
+                        &error,
+                    ));
+                }
+            }
+            (None, Ok(Ok(Some(summary)))) => {
+                self.backup.last_backup_epoch = Some(unix_now() as i64);
+                if publish_result {
+                    self.state.notification = Some(self.i18n.text_with_two_str(
+                        "backup-written",
+                        "file",
+                        &display_file_name(&summary.path),
+                        "count",
+                        &summary.pruned.len().to_string(),
+                    ));
+                }
+            }
+            (None, Ok(Ok(None))) => {
+                if publish_result {
+                    self.state.notification =
+                        Some(self.i18n.text("backup-not-configured-notification"));
+                }
+            }
+            (None, Ok(Err(error))) => {
+                if publish_result {
+                    self.state = AuthenticatorAppState::new(AppStatus::Error(error.to_string()));
+                }
+            }
+            (None, Err(error)) => {
+                if publish_result {
+                    self.state = AuthenticatorAppState::new(AppStatus::Error(error));
+                }
+            }
         }
-    }
 
+        if publish_result {
+            self.notification_lifetime = NotificationLifetime::default();
+        }
+        if let Some(notification) = queued_notification {
+            self.start_configured_backup(Some(notification), cx);
+        }
+        cx.notify();
+    }
     pub(super) fn open_backup_modal(
         &mut self,
         _event: &gpui::ClickEvent,
@@ -76,6 +195,9 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.backup.in_progress {
+            return;
+        }
         if self.backup.directory.is_some() {
             self.disable_automatic_backup(event, window, cx);
         } else {
@@ -105,6 +227,9 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.backup.in_progress {
+            return;
+        }
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -149,6 +274,9 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.backup.in_progress {
+            return;
+        }
         let Some(directory) = self.backup.directory.clone() else {
             self.state.notification = Some(self.i18n.text("backup-choose-folder-first"));
             cx.notify();
@@ -168,40 +296,68 @@ impl RootView {
         }
         let home_dir = match user_home_dir() {
             Ok(path) => path,
-            Err(err) => {
-                self.state = AuthenticatorAppState::new(AppStatus::Error(err));
+            Err(error) => {
+                self.state = AuthenticatorAppState::new(AppStatus::Error(error));
+                cx.notify();
+                return;
+            }
+        };
+        let service = match self.service.as_ref() {
+            Ok(service) if service.is_ready() => service.clone(),
+            Ok(_) => {
+                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"));
+                cx.notify();
+                return;
+            }
+            Err(error) => {
+                self.state = AuthenticatorAppState::new(AppStatus::Error(error.clone()));
                 cx.notify();
                 return;
             }
         };
 
-        match self.service.as_ref() {
-            Ok(service) if service.is_ready() => {
-                match self
-                    .runtime
-                    .block_on(service.configure_automatic_backup(&directory, &password, &home_dir))
-                {
-                    Ok(()) => {
-                        self.dismiss_modal(ActiveModalKind::Backup);
-                        self.refresh_backup_state();
-                        self.backup
-                            .password
-                            .update(cx, |input, cx| input.set_text("", cx));
-                        self.backup
-                            .password_confirmation
-                            .update(cx, |input, cx| input.set_text("", cx));
-                        self.state.notification =
-                            Some(self.backup_notification(self.i18n.text("backup-configured")));
-                    }
-                    Err(err) => {
-                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
-                    }
-                }
+        self.backup.in_progress = true;
+        let result_directory = directory.clone();
+        let task = self.runtime.spawn(async move {
+            service
+                .configure_automatic_backup(&directory, &password, &home_dir)
+                .await
+        });
+        cx.spawn(async move |view: WeakEntity<RootView>, cx: &mut AsyncApp| {
+            let result = task.await.map_err(|error| error.to_string());
+            let _ = view.update(cx, |view, cx| {
+                view.finish_configure_automatic_backup(result_directory, result, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_configure_automatic_backup(
+        &mut self,
+        directory: PathBuf,
+        result: Result<Result<(), AppError>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.backup.in_progress = false;
+        match result {
+            Ok(Ok(())) => {
+                self.backup.directory = Some(directory);
+                self.dismiss_modal(ActiveModalKind::Backup);
+                self.backup
+                    .password
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.backup
+                    .password_confirmation
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.start_configured_backup(Some(self.i18n.text("backup-configured")), cx);
             }
-            Ok(_) => {
-                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
+            Ok(Err(error)) => {
+                self.state = AuthenticatorAppState::new(AppStatus::Error(error.to_string()));
             }
-            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+            Err(error) => {
+                self.state = AuthenticatorAppState::new(AppStatus::Error(error));
+            }
         }
         cx.notify();
     }
@@ -212,30 +368,63 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.service.as_ref() {
-            Ok(service) if service.is_ready() => {
-                match self.runtime.block_on(service.disable_automatic_backup()) {
-                    Ok(()) => {
-                        self.refresh_backup_state();
-                        self.dismiss_modal(ActiveModalKind::Backup);
-                        self.backup
-                            .password
-                            .update(cx, |input, cx| input.set_text("", cx));
-                        self.backup
-                            .password_confirmation
-                            .update(cx, |input, cx| input.set_text("", cx));
-                        self.state.notification =
-                            Some(self.i18n.text("backup-disabled-notification"));
-                    }
-                    Err(err) => {
-                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
-                    }
-                }
-            }
+        if self.backup.in_progress {
+            return;
+        }
+        let service = match self.service.as_ref() {
+            Ok(service) if service.is_ready() => service.clone(),
             Ok(_) => {
-                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
+                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"));
+                cx.notify();
+                return;
             }
-            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
+            Err(error) => {
+                self.state = AuthenticatorAppState::new(AppStatus::Error(error.clone()));
+                cx.notify();
+                return;
+            }
+        };
+
+        self.backup.in_progress = true;
+        let task = self
+            .runtime
+            .spawn(async move { service.disable_automatic_backup().await });
+        cx.spawn(async move |view: WeakEntity<RootView>, cx: &mut AsyncApp| {
+            let result = task.await.map_err(|error| error.to_string());
+            let _ = view.update(cx, |view, cx| {
+                view.finish_disable_automatic_backup(result, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_disable_automatic_backup(
+        &mut self,
+        result: Result<Result<(), AppError>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.backup.in_progress = false;
+        match result {
+            Ok(Ok(())) => {
+                self.backup.directory = None;
+                self.backup.last_backup_epoch = None;
+                self.backup.pending_auto_notification = None;
+                self.dismiss_modal(ActiveModalKind::Backup);
+                self.backup
+                    .password
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.backup
+                    .password_confirmation
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.state.notification = Some(self.i18n.text("backup-disabled-notification"));
+            }
+            Ok(Err(error)) => {
+                self.state = AuthenticatorAppState::new(AppStatus::Error(error.to_string()));
+            }
+            Err(error) => {
+                self.state = AuthenticatorAppState::new(AppStatus::Error(error));
+            }
         }
         cx.notify();
     }
@@ -246,33 +435,31 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.service.as_ref() {
-            Ok(service) if service.is_ready() => {
-                match self.runtime.block_on(service.run_configured_backup()) {
-                    Ok(Some(summary)) => {
-                        self.refresh_backup_state();
-                        self.state.notification = Some(self.i18n.text_with_two_str(
-                            "backup-written",
-                            "file",
-                            &display_file_name(&summary.path),
-                            "count",
-                            &summary.pruned.len().to_string(),
-                        ));
-                    }
-                    Ok(None) => {
-                        self.state.notification =
-                            Some(self.i18n.text("backup-not-configured-notification"))
-                    }
-                    Err(err) => {
-                        self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()))
-                    }
-                }
-            }
-            Ok(_) => {
-                self.state.notification = Some(self.i18n.text("notification-storage-not-ready"))
-            }
-            Err(err) => self.state = AuthenticatorAppState::new(AppStatus::Error(err.clone())),
-        }
-        cx.notify();
+        self.start_configured_backup(None, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_publish_backup_result;
+
+    #[test]
+    fn stale_or_superseded_backup_results_do_not_replace_notifications() {
+        assert!(should_publish_backup_result(
+            Some("saved"),
+            Some("saved"),
+            false
+        ));
+        assert!(!should_publish_backup_result(
+            Some("saved"),
+            Some("syncing"),
+            false
+        ));
+        assert!(!should_publish_backup_result(
+            Some("saved"),
+            Some("saved"),
+            true
+        ));
+        assert!(should_publish_backup_result(None, Some("anything"), false));
     }
 }

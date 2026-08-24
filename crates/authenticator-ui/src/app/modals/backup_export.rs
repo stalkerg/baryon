@@ -7,6 +7,7 @@ pub(crate) fn backup_modal(
     backup_password: Entity<TextInput>,
     backup_password_confirmation: Entity<TextInput>,
     backup_directory: Option<PathBuf>,
+    backup_in_progress: bool,
     i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -23,6 +24,7 @@ pub(crate) fn backup_modal(
                 backup_password,
                 backup_password_confirmation,
                 backup_directory,
+                backup_in_progress,
                 i18n,
                 cx,
             )
@@ -136,6 +138,7 @@ fn backup_panel(
     backup_password: Entity<TextInput>,
     backup_password_confirmation: Entity<TextInput>,
     backup_directory: Option<PathBuf>,
+    backup_in_progress: bool,
     i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -158,11 +161,15 @@ fn backup_panel(
             theme,
             i18n.text("backup-folder-label"),
             directory_label,
-            secondary_button(
-                i18n.text("backup-choose-folder"),
-                cx.listener(RootView::choose_backup_directory),
-            )
-            .into_any_element(),
+            if backup_in_progress {
+                disabled_button(theme, i18n.text("backup-choose-folder")).into_any_element()
+            } else {
+                secondary_button(
+                    i18n.text("backup-choose-folder"),
+                    cx.listener(RootView::choose_backup_directory),
+                )
+                .into_any_element()
+            },
         ))
         .child(labeled_input(
             "backup-password",
@@ -182,20 +189,35 @@ fn backup_panel(
                 .justify_end()
                 .gap_2()
                 .children(backup_directory.is_some().then(|| {
-                    secondary_button(
-                        i18n.text("backup-run-now"),
-                        cx.listener(RootView::run_backup_now),
-                    )
+                    if backup_in_progress {
+                        disabled_button(theme, i18n.text("backup-run-now")).into_any_element()
+                    } else {
+                        secondary_button(
+                            i18n.text("backup-run-now"),
+                            cx.listener(RootView::run_backup_now),
+                        )
+                        .into_any_element()
+                    }
                 }))
                 .children(backup_directory.is_some().then(|| {
-                    danger_button(
-                        i18n.text("backup-disable"),
-                        cx.listener(RootView::disable_automatic_backup),
-                    )
+                    if backup_in_progress {
+                        disabled_button(theme, i18n.text("backup-disable")).into_any_element()
+                    } else {
+                        danger_button(
+                            i18n.text("backup-disable"),
+                            cx.listener(RootView::disable_automatic_backup),
+                        )
+                        .into_any_element()
+                    }
                 }))
-                .child(primary_button(
-                    primary_label,
-                    cx.listener(RootView::configure_automatic_backup),
-                )),
+                .child(if backup_in_progress {
+                    disabled_button(theme, primary_label).into_any_element()
+                } else {
+                    primary_button(
+                        primary_label,
+                        cx.listener(RootView::configure_automatic_backup),
+                    )
+                    .into_any_element()
+                }),
         )
 }
