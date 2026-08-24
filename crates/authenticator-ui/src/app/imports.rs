@@ -1,0 +1,461 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::*;
+
+impl RootView {
+    pub(super) fn open_import_modal(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate_modal(ActiveModal::Import);
+        self.import_modal_step = ImportModalStep::SourcePicker;
+        self.import_feedback = None;
+        self.import_pending_paths.clear();
+        self.import_password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.set_import_password_visible(false, cx);
+        cx.notify();
+    }
+
+    pub(super) fn select_import_source(&mut self, source: ImportSource, cx: &mut Context<Self>) {
+        self.import_source = source;
+        self.import_modal_step = ImportModalStep::Instructions;
+        self.import_feedback = None;
+        self.import_pending_paths.clear();
+        self.import_password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.set_import_password_visible(false, cx);
+        self.cancel_import_camera_scan();
+        cx.notify();
+    }
+
+    pub(super) fn close_import_modal(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::debug!(
+            camera_scanning = self.import_camera_scanning,
+            "closing import modal"
+        );
+        self.dismiss_modal(ActiveModalKind::Import);
+        self.import_modal_step = ImportModalStep::SourcePicker;
+        self.import_feedback = None;
+        self.import_pending_paths.clear();
+        self.import_password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.set_import_password_visible(false, cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_import_camera_scan_from_ui(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.import_camera_scanning {
+            tracing::debug!("cancelling camera QR scan from import modal");
+            self.cancel_import_camera_scan();
+            self.import_feedback = Some(self.i18n.text("notification-camera-scan-cancelled"));
+            self.state.notification = Some(self.i18n.text("notification-camera-scan-cancelled"));
+            self.notification_lifetime = NotificationLifetime::default();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_import_password_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.import_password_visible = visible;
+        self.import_password
+            .update(cx, |input, cx| input.set_secure_visible(visible, cx));
+    }
+
+    pub(super) fn cancel_import_camera_scan(&mut self) {
+        if let Some(cancelled) = self.import_camera_cancel.take() {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+        self.import_camera_scanning = false;
+        self.import_camera_preview = None;
+        self.import_camera_scan_id = self.import_camera_scan_id.wrapping_add(1);
+    }
+
+    pub(super) fn toggle_import_password_visibility(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_import_password_visible(!self.import_password_visible, cx);
+        cx.notify();
+    }
+
+    pub(super) fn choose_import_file(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_import_dialog(window, cx);
+    }
+
+    pub(super) fn choose_import_camera(
+        &mut self,
+        _event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.import_source != ImportSource::Google {
+            self.import_feedback = Some(self.i18n.text("import-camera-google-only"));
+            cx.notify();
+            return;
+        }
+        match self.service.as_ref() {
+            Ok(service) if service.is_ready() => {
+                let service = service.clone();
+                self.cancel_import_camera_scan();
+                let scan_id = self.import_camera_scan_id;
+                let cancelled = Arc::new(AtomicBool::new(false));
+                self.import_camera_cancel = Some(cancelled.clone());
+                self.import_camera_scanning = true;
+                self.import_camera_preview = None;
+                self.import_feedback = Some(self.i18n.text("import-camera-point-google"));
+                self.state.notification = Some(self.i18n.text("notification-scanning-camera"));
+                self.notification_lifetime = NotificationLifetime::default();
+                tracing::info!(
+                    scan_id,
+                    "starting Google Authenticator camera QR scan with preview"
+                );
+
+                let runtime = self.runtime.clone();
+                let (result_sender, result_receiver) = futures::channel::oneshot::channel();
+                let (event_sender, mut event_receiver) = tokio::sync::mpsc::unbounded_channel();
+                runtime.spawn(async move {
+                    let result = scan_google_authenticator_qr_from_camera(
+                        CAMERA_SCAN_TIMEOUT,
+                        event_sender,
+                        cancelled,
+                    )
+                    .await;
+                    let _ = result_sender.send(result);
+                });
+
+                let view = cx.entity();
+                window
+                    .spawn(cx, async move |cx| {
+                        while let Some(event) = event_receiver.recv().await {
+                            let _ = cx.update(|_, cx| {
+                                view.update(cx, |view, cx| {
+                                    view.apply_camera_scan_event(scan_id, event, cx);
+                                });
+                            });
+                        }
+                    })
+                    .detach();
+
+                let camera_channel_closed = self.i18n.text("notification-camera-channel-closed");
+                let view = cx.entity();
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = result_receiver.await.unwrap_or(Err(camera_channel_closed));
+                        let _ = cx.update(|_, cx| {
+                            view.update(cx, |view, cx| {
+                                view.finish_google_camera_scan(scan_id, service, result, cx);
+                            });
+                        });
+                    })
+                    .detach();
+                cx.notify();
+            }
+            Ok(_) => {
+                self.import_feedback = Some(self.i18n.text("notification-storage-not-ready"));
+                cx.notify();
+            }
+            Err(err) => {
+                self.import_feedback = Some(err.clone());
+                cx.notify();
+            }
+        }
+    }
+
+    fn apply_camera_scan_event(
+        &mut self,
+        scan_id: u64,
+        event: CameraScanEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if scan_id != self.import_camera_scan_id
+            || !self.modal_open(ActiveModalKind::Import)
+            || self.import_source != ImportSource::Google
+        {
+            return;
+        }
+
+        match event {
+            CameraScanEvent::Status(status) => {
+                let status = localize_camera_message(&status, &self.i18n);
+                tracing::info!(scan_id, status = %status, "camera QR scan status");
+                self.import_feedback = Some(status);
+            }
+            CameraScanEvent::Preview(preview) => {
+                tracing::debug!(
+                    scan_id,
+                    width = preview.width,
+                    height = preview.height,
+                    "camera QR scan preview received"
+                );
+                self.import_camera_preview =
+                    Some(Arc::new(Image::from_bytes(ImageFormat::Png, preview.png)));
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_import_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.import_feedback = None;
+        if !import_source_supported(self.import_source) {
+            self.import_feedback = Some(self.i18n.text_with_str(
+                "import-unsupported-source-file",
+                "source",
+                import_source_label(self.import_source),
+            ));
+            cx.notify();
+            return;
+        }
+        let multiple = import_source_allows_multiple_files(self.import_source);
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple,
+            prompt: Some(self.i18n.text("import-action-label").into()),
+        });
+        let view = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = receiver.await;
+                let _ = cx.update(|_, cx| {
+                    view.update(cx, |view, cx| match result {
+                        Ok(Ok(Some(paths))) => {
+                            view.import_from_paths(paths, None, cx);
+                        }
+                        Ok(Ok(None)) => {
+                            cx.notify();
+                        }
+                        Ok(Err(err)) => {
+                            view.import_feedback = Some(view.i18n.text_with_str(
+                                "import-file-picker-failed",
+                                "error",
+                                &err.to_string(),
+                            ));
+                            cx.notify();
+                        }
+                        Err(_) => {
+                            view.import_feedback = Some(view.i18n.text("import-dialog-closed"));
+                            cx.notify();
+                        }
+                    });
+                });
+            })
+            .detach();
+    }
+
+    fn finish_google_camera_scan(
+        &mut self,
+        scan_id: u64,
+        service: LocalAuthenticatorService<AppSecretStore>,
+        result: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if scan_id != self.import_camera_scan_id {
+            tracing::debug!(scan_id, "discarding stale camera QR scan result");
+            return;
+        }
+        if !self.modal_open(ActiveModalKind::Import) || self.import_source != ImportSource::Google {
+            self.cancel_import_camera_scan();
+            cx.notify();
+            return;
+        }
+        self.import_camera_scanning = false;
+        self.import_camera_cancel = None;
+
+        let text = match result {
+            Ok(text) => text,
+            Err(error) => {
+                let error = localize_camera_message(&error, &self.i18n);
+                self.import_feedback = Some(error.clone());
+                self.state.notification = Some(error);
+                self.notification_lifetime = NotificationLifetime::default();
+                cx.notify();
+                return;
+            }
+        };
+
+        let import_result = self.runtime.block_on(service.import_from_bytes(
+            ImportProvider::GoogleAuthenticatorUri,
+            text.as_bytes(),
+            None,
+        ));
+        let mut report = ImportRunReport {
+            files: 1,
+            ..ImportRunReport::default()
+        };
+        match import_result {
+            Ok(summary) => apply_import_summary_to_report(&mut report, summary),
+            Err(err) => report.failed_files.push(import_failure_message(
+                ImportSource::Google,
+                &self.i18n.text("import-camera-scan-source"),
+                &err.to_string(),
+                &self.i18n,
+            )),
+        }
+
+        let detail = import_run_detail(&report, &self.i18n);
+        self.import_feedback = Some(detail.clone());
+        let notification = import_result_notification(&report, &self.i18n);
+        if report.imported > 0 {
+            self.dismiss_modal(ActiveModalKind::Import);
+            self.import_modal_step = ImportModalStep::SourcePicker;
+            self.import_feedback = None;
+            self.import_pending_paths.clear();
+            self.import_camera_preview = None;
+            self.import_password
+                .update(cx, |input, cx| input.set_text("", cx));
+            self.set_import_password_visible(false, cx);
+            self.reload_after_syncable_local_change(notification, cx);
+            self.notification_lifetime = NotificationLifetime::default();
+        } else {
+            self.state.notification = Some(notification);
+            self.notification_lifetime = NotificationLifetime::default();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn submit_import_password(&mut self, cx: &mut Context<Self>) {
+        let password = self.import_password.read(cx).text();
+        if password.is_empty() {
+            self.import_feedback = Some(self.i18n.text("import-password-required-feedback"));
+            cx.notify();
+            return;
+        }
+        let paths = self.import_pending_paths.clone();
+        if paths.is_empty() {
+            self.import_feedback = Some(self.i18n.text("import-choose-file-again"));
+            self.import_modal_step = ImportModalStep::Instructions;
+            cx.notify();
+            return;
+        }
+        self.import_from_paths(paths, Some(password), cx);
+    }
+
+    fn import_from_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        password: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            cx.notify();
+            return;
+        }
+        let source = self.import_source;
+        let has_password = password
+            .as_deref()
+            .is_some_and(|password| !password.is_empty());
+        let mut report = ImportRunReport {
+            files: paths.len(),
+            ..ImportRunReport::default()
+        };
+
+        match self.service.as_ref() {
+            Ok(service) if service.is_ready() => {
+                for path in paths {
+                    let file_name = display_file_name(&path);
+                    if let Some(error) = import_source_extension_error(source, &path, &self.i18n) {
+                        report.failed_files.push(error);
+                        continue;
+                    }
+                    let Some(provider) =
+                        import_source_provider_for_path(source, &path, has_password)
+                    else {
+                        report.failed_files.push(self.i18n.text_with_two_str(
+                            "import-provider-unsupported",
+                            "file",
+                            &file_name,
+                            "source",
+                            import_source_label(source),
+                        ));
+                        continue;
+                    };
+                    match fs::read(&path) {
+                        Ok(bytes) => match self.runtime.block_on(service.import_from_bytes(
+                            provider,
+                            &bytes,
+                            password.as_deref(),
+                        )) {
+                            Ok(summary) => {
+                                apply_import_summary_to_report(&mut report, summary);
+                            }
+                            Err(err) => {
+                                let error = err.to_string();
+                                if has_password && import_error_bad_password(&error) {
+                                    let message = self.i18n.text("import-wrong-password-feedback");
+                                    self.import_feedback = Some(message.clone());
+                                    self.state.notification = Some(message);
+                                    self.notification_lifetime = NotificationLifetime::default();
+                                    cx.notify();
+                                    return;
+                                }
+                                if !has_password
+                                    && import_error_needs_password(&error)
+                                    && import_source_can_retry_with_password(source)
+                                {
+                                    self.import_modal_step = ImportModalStep::Password;
+                                    self.import_pending_paths = vec![path];
+                                    self.import_feedback = None;
+                                    self.import_password
+                                        .update(cx, |input, cx| input.set_text("", cx));
+                                    self.set_import_password_visible(false, cx);
+                                    cx.notify();
+                                    return;
+                                }
+                                report.failed_files.push(import_failure_message(
+                                    source, &file_name, &error, &self.i18n,
+                                ));
+                            }
+                        },
+                        Err(err) => report.failed_files.push(self.i18n.text_with_two_str(
+                            "import-read-file-failed",
+                            "file",
+                            &file_name,
+                            "error",
+                            &err.to_string(),
+                        )),
+                    }
+                }
+
+                let detail = import_run_detail(&report, &self.i18n);
+                self.import_feedback = Some(detail.clone());
+                let notification = import_result_notification(&report, &self.i18n);
+                if report.imported > 0 {
+                    self.dismiss_modal(ActiveModalKind::Import);
+                    self.import_modal_step = ImportModalStep::SourcePicker;
+                    self.import_feedback = None;
+                    self.import_pending_paths.clear();
+                    self.import_password
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    self.set_import_password_visible(false, cx);
+                    self.reload_after_syncable_local_change(notification, cx);
+                    self.notification_lifetime = NotificationLifetime::default();
+                } else {
+                    self.state.notification = Some(notification);
+                    self.notification_lifetime = NotificationLifetime::default();
+                }
+            }
+            Ok(_) => self.import_feedback = Some(self.i18n.text("notification-storage-not-ready")),
+            Err(err) => self.import_feedback = Some(err.clone()),
+        }
+        cx.notify();
+    }
+}

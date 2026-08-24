@@ -72,9 +72,9 @@ Exit criteria:
 - long-running work does not block the GPUI event thread;
 - current user-visible behavior is protected by regression tests.
 
-Phase 1 progress on 2026-08-24: the add-token flow was extracted from `RootView`, and all custom
-modal windows now share one explicit `ModalState`. Further feature extraction and state grouping
-remain intentionally incremental.
+Phase 1 progress on 2026-08-24: the add-token and import flows were extracted from `RootView`, and
+all custom modal windows now share one explicit `ModalState`. Further feature extraction and state
+grouping remain intentionally incremental.
 
 ## Phase 2 — typed boundaries and DRY cleanup
 
