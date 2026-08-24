@@ -2,10 +2,21 @@
 
 use super::*;
 
+pub(super) struct SecurityUiState {
+    pub(super) unlock_password: Entity<TextInput>,
+    pub(super) unlock_password_visible: bool,
+    pub(super) lock_password: Entity<TextInput>,
+    pub(super) lock_password_confirmation: Entity<TextInput>,
+    pub(super) storage_key_source: Option<StorageKeySource>,
+    pub(super) biometric_unlock_enabled: bool,
+    pub(super) biometric_unlock_busy: bool,
+}
+
 impl RootView {
     pub(super) fn refresh_security_state(&mut self) {
-        self.storage_key_source = load_storage_key_source(&self.runtime, &self.service);
-        self.biometric_unlock_enabled = load_biometric_unlock_enabled(&self.runtime, &self.service);
+        self.security.storage_key_source = load_storage_key_source(&self.runtime, &self.service);
+        self.security.biometric_unlock_enabled =
+            load_biometric_unlock_enabled(&self.runtime, &self.service);
     }
 
     pub(super) fn accept_fallback(
@@ -33,8 +44,9 @@ impl RootView {
     }
 
     pub(super) fn set_unlock_password_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        self.unlock_password_visible = visible;
-        self.unlock_password
+        self.security.unlock_password_visible = visible;
+        self.security
+            .unlock_password
             .update(cx, |input, cx| input.set_secure_visible(visible, cx));
     }
 
@@ -44,7 +56,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_unlock_password_visible(!self.unlock_password_visible, cx);
+        self.set_unlock_password_visible(!self.security.unlock_password_visible, cx);
         cx.notify();
     }
 
@@ -65,9 +77,11 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.dismiss_modal(ActiveModalKind::Lock);
-        self.lock_password
+        self.security
+            .lock_password
             .update(cx, |input, cx| input.set_text("", cx));
-        self.lock_password_confirmation
+        self.security
+            .lock_password_confirmation
             .update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
     }
@@ -93,12 +107,15 @@ impl RootView {
                     self.state.search_query.clear();
                     self.search_input
                         .update(cx, |input, cx| input.set_text("", cx));
-                    self.unlock_password
+                    self.security
+                        .unlock_password
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.set_unlock_password_visible(false, cx);
-                    self.lock_password
+                    self.security
+                        .lock_password
                         .update(cx, |input, cx| input.set_text("", cx));
-                    self.lock_password_confirmation
+                    self.security
+                        .lock_password_confirmation
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.import
                         .password
@@ -119,7 +136,7 @@ impl RootView {
                     if reset_from_locked_storage {
                         notification = self.drop_proton_session_after_local_wipe(notification, cx);
                     }
-                    self.biometric_unlock_busy = false;
+                    self.security.biometric_unlock_busy = false;
                     self.refresh_security_state();
                     self.refresh_backup_state();
                     self.reload_current_items(notification);
@@ -203,7 +220,7 @@ impl RootView {
     }
 
     pub(super) fn submit_local_storage_unlock(&mut self, cx: &mut Context<Self>) {
-        let password = self.unlock_password.read(cx).text();
+        let password = self.security.unlock_password.read(cx).text();
         if password.is_empty() {
             self.state.notification = Some(self.i18n.text("notification-enter-app-lock-password"));
             self.autofocused_password_prompt = None;
@@ -228,7 +245,8 @@ impl RootView {
 
         match result {
             Ok((Ok(()), _, _, _)) => {
-                self.unlock_password
+                self.security
+                    .unlock_password
                     .update(cx, |input, cx| input.set_text("", cx));
                 self.set_unlock_password_visible(false, cx);
                 self.refresh_security_state();
@@ -240,7 +258,8 @@ impl RootView {
                 );
             }
             Ok((Err(authenticator_app::AppError::TooManyFailedUnlockAttempts), _, _, _)) => {
-                self.unlock_password
+                self.security
+                    .unlock_password
                     .update(cx, |input, cx| input.set_text("", cx));
                 self.set_unlock_password_visible(false, cx);
                 self.loaded_items.clear();
@@ -249,7 +268,7 @@ impl RootView {
                     self.i18n.text("notification-max-unlock-attempts-reset"),
                     cx,
                 );
-                self.biometric_unlock_busy = false;
+                self.security.biometric_unlock_busy = false;
                 self.refresh_security_state();
                 self.refresh_backup_state();
                 self.reload_current_items(notification);
@@ -278,10 +297,10 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.biometric_unlock_busy {
+        if self.security.biometric_unlock_busy {
             return;
         }
-        if self.storage_key_source != Some(StorageKeySource::Password) {
+        if self.security.storage_key_source != Some(StorageKeySource::Password) {
             self.state.notification = Some(
                 self.i18n
                     .text("notification-biometric-requires-password-lock"),
@@ -303,7 +322,7 @@ impl RootView {
             }
         }
 
-        self.biometric_unlock_busy = true;
+        self.security.biometric_unlock_busy = true;
         self.state.notification = Some(self.i18n.text("notification-biometric-touch-reader"));
         self.notification_lifetime = NotificationLifetime::default();
         let task = self
@@ -331,7 +350,7 @@ impl RootView {
         verification_result: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        self.biometric_unlock_busy = false;
+        self.security.biometric_unlock_busy = false;
         match verification_result {
             Ok(()) => match self.service.as_mut() {
                 Ok(service) if service.is_ready() => {
@@ -372,7 +391,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.biometric_unlock_busy {
+        if self.security.biometric_unlock_busy {
             return;
         }
         match self.service.as_mut() {
@@ -406,15 +425,15 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.biometric_unlock_busy {
+        if self.security.biometric_unlock_busy {
             return;
         }
-        if !self.biometric_unlock_enabled {
+        if !self.security.biometric_unlock_enabled {
             self.state.notification = Some(self.i18n.text("notification-biometric-not-enabled"));
             cx.notify();
             return;
         }
-        self.biometric_unlock_busy = true;
+        self.security.biometric_unlock_busy = true;
         self.state.notification = Some(self.i18n.text("notification-biometric-touch-reader"));
         self.notification_lifetime = NotificationLifetime::default();
         let task = self
@@ -442,7 +461,7 @@ impl RootView {
         verification_result: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        self.biometric_unlock_busy = false;
+        self.security.biometric_unlock_busy = false;
         match verification_result {
             Ok(()) => match self.service.as_mut() {
                 Ok(service) => match self
@@ -450,7 +469,8 @@ impl RootView {
                     .block_on(service.unlock_with_biometric_secret())
                 {
                     Ok(()) => {
-                        self.unlock_password
+                        self.security
+                            .unlock_password
                             .update(cx, |input, cx| input.set_text("", cx));
                         self.set_unlock_password_visible(false, cx);
                         self.refresh_security_state();
@@ -491,8 +511,8 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let password = self.lock_password.read(cx).text();
-        let confirmation = self.lock_password_confirmation.read(cx).text();
+        let password = self.security.lock_password.read(cx).text();
+        let confirmation = self.security.lock_password_confirmation.read(cx).text();
 
         if password.is_empty() {
             self.state.notification = Some(self.i18n.text("notification-enter-lock-password"));
@@ -522,9 +542,11 @@ impl RootView {
 
         match result {
             Ok(()) => {
-                self.lock_password
+                self.security
+                    .lock_password
                     .update(cx, |input, cx| input.set_text("", cx));
-                self.lock_password_confirmation
+                self.security
+                    .lock_password_confirmation
                     .update(cx, |input, cx| input.set_text("", cx));
                 self.dismiss_modal(ActiveModalKind::Lock);
                 self.refresh_security_state();
@@ -542,7 +564,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.storage_key_source != Some(StorageKeySource::Password) {
+        if self.security.storage_key_source != Some(StorageKeySource::Password) {
             cx.notify();
             return;
         }

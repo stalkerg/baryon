@@ -96,6 +96,7 @@ use backups::BackupUiState;
 use exports::ExportUiState;
 use imports::ImportUiState;
 use modal_state::{ActiveModal, ActiveModalKind, ModalState};
+use security::SecurityUiState;
 
 #[cfg(test)]
 use modals::proton_sync_intro_visible;
@@ -1200,16 +1201,10 @@ struct RootView {
     proton_password: Entity<TextInput>,
     proton_second_factor_code: Entity<TextInput>,
     proton_key_password: Entity<TextInput>,
-    unlock_password: Entity<TextInput>,
-    unlock_password_visible: bool,
-    lock_password: Entity<TextInput>,
-    lock_password_confirmation: Entity<TextInput>,
+    security: SecurityUiState,
     import: ImportUiState,
     export: ExportUiState,
     backup: BackupUiState,
-    storage_key_source: Option<StorageKeySource>,
-    biometric_unlock_enabled: bool,
-    biometric_unlock_busy: bool,
     autofocused_password_prompt: Option<PasswordPromptFocusTarget>,
     modals: ModalState,
     pending_delete: Option<String>,
@@ -1361,10 +1356,15 @@ impl RootView {
             proton_password,
             proton_second_factor_code,
             proton_key_password,
-            unlock_password,
-            unlock_password_visible: false,
-            lock_password,
-            lock_password_confirmation,
+            security: SecurityUiState {
+                unlock_password,
+                unlock_password_visible: false,
+                lock_password,
+                lock_password_confirmation,
+                storage_key_source,
+                biometric_unlock_enabled,
+                biometric_unlock_busy: false,
+            },
             import: ImportUiState {
                 source: ImportSource::ProtonAuthenticator,
                 modal_step: ImportModalStep::SourcePicker,
@@ -1388,9 +1388,6 @@ impl RootView {
                 directory: backup_directory,
                 last_backup_epoch,
             },
-            storage_key_source,
-            biometric_unlock_enabled,
-            biometric_unlock_busy: false,
             autofocused_password_prompt: None,
             modals: ModalState::default(),
             pending_delete: None,
@@ -1490,15 +1487,17 @@ impl RootView {
         self.proton_key_password.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("proton-key-password-placeholder"), cx)
         });
-        self.unlock_password.update(cx, |input, cx| {
+        self.security.unlock_password.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("password-placeholder"), cx)
         });
-        self.lock_password.update(cx, |input, cx| {
+        self.security.lock_password.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("new-password-placeholder"), cx)
         });
-        self.lock_password_confirmation.update(cx, |input, cx| {
-            input.set_placeholder(self.i18n.text("confirm-new-password-placeholder"), cx)
-        });
+        self.security
+            .lock_password_confirmation
+            .update(cx, |input, cx| {
+                input.set_placeholder(self.i18n.text("confirm-new-password-placeholder"), cx)
+            });
         self.import.password.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("import-password-placeholder"), cx)
         });
@@ -1662,9 +1661,9 @@ impl RootView {
             self.proton_password.clone(),
             self.proton_second_factor_code.clone(),
             self.proton_key_password.clone(),
-            self.unlock_password.clone(),
-            self.lock_password.clone(),
-            self.lock_password_confirmation.clone(),
+            self.security.unlock_password.clone(),
+            self.security.lock_password.clone(),
+            self.security.lock_password_confirmation.clone(),
             self.import.password.clone(),
             self.export.password.clone(),
             self.export.password_confirmation.clone(),
@@ -2148,8 +2147,8 @@ impl RootView {
         }
         if self.modal_open(ActiveModalKind::Lock) {
             return vec![
-                self.lock_password.clone(),
-                self.lock_password_confirmation.clone(),
+                self.security.lock_password.clone(),
+                self.security.lock_password_confirmation.clone(),
             ];
         }
         if self.modal_open(ActiveModalKind::Backup) {
@@ -2186,7 +2185,7 @@ impl RootView {
             };
         }
         if matches!(self.state.status, AppStatus::Locked) {
-            return vec![self.unlock_password.clone()];
+            return vec![self.security.unlock_password.clone()];
         }
         if self.ready_tab == ReadyTab::Tokens {
             return vec![self.search_input.clone()];
@@ -2209,8 +2208,8 @@ impl RootView {
         if matches!(self.state.status, AppStatus::Locked) {
             return Some((
                 PasswordPromptFocusTarget::UnlockStorage,
-                self.unlock_password.clone(),
-                vec![self.unlock_password.clone()],
+                self.security.unlock_password.clone(),
+                vec![self.security.unlock_password.clone()],
             ));
         }
 
@@ -2263,10 +2262,10 @@ impl RootView {
         if self.modal_open(ActiveModalKind::Lock) {
             return Some((
                 PasswordPromptFocusTarget::LockPassword,
-                self.lock_password.clone(),
+                self.security.lock_password.clone(),
                 vec![
-                    self.lock_password.clone(),
-                    self.lock_password_confirmation.clone(),
+                    self.security.lock_password.clone(),
+                    self.security.lock_password_confirmation.clone(),
                 ],
             ));
         }
@@ -2746,8 +2745,8 @@ impl Render for RootView {
         let lock_modal = self.modal_open(ActiveModalKind::Lock).then(|| {
             lock_modal(
                 theme,
-                self.lock_password.clone(),
-                self.lock_password_confirmation.clone(),
+                self.security.lock_password.clone(),
+                self.security.lock_password_confirmation.clone(),
                 &self.i18n,
                 cx,
             )
@@ -2781,12 +2780,12 @@ impl Render for RootView {
                 centered_screen(
                     unlock_panel(
                         theme,
-                        self.unlock_password.clone(),
-                        self.unlock_password_visible,
+                        self.security.unlock_password.clone(),
+                        self.security.unlock_password_visible,
                         failed_attempts,
                         max_attempts,
-                        self.biometric_unlock_enabled,
-                        self.biometric_unlock_busy,
+                        self.security.biometric_unlock_enabled,
+                        self.security.biometric_unlock_busy,
                         &self.i18n,
                         cx,
                     )
@@ -2830,9 +2829,9 @@ impl Render for RootView {
                             },
                             backup_directory: self.backup.directory.clone(),
                             last_backup_epoch: self.backup.last_backup_epoch,
-                            storage_key_source: self.storage_key_source,
-                            biometric_unlock_enabled: self.biometric_unlock_enabled,
-                            biometric_unlock_busy: self.biometric_unlock_busy,
+                            storage_key_source: self.security.storage_key_source,
+                            biometric_unlock_enabled: self.security.biometric_unlock_enabled,
+                            biometric_unlock_busy: self.security.biometric_unlock_busy,
                             theme_mode: self.theme_mode,
                             hide_codes: self.hide_codes,
                             privacy_hide_inactive: self.privacy_hide_inactive,
