@@ -1,16 +1,17 @@
 use super::{
-    AddFormValues, AppSecretStore, AutoProtonSyncAction, BARYON_APP_ICON_PNG, BARYON_ISSUES_URL,
-    BARYON_PROJECT_URL, ComponentDialogRequest, DEFAULT_WINDOW_WIDTH, DigitStyle,
-    IMPORT_SOURCE_ORDER, ISSUER_FALLBACK_GRADIENT_SLICES, ISSUER_FALLBACK_WARM_BOTTOM_HEX,
-    ImportRunReport, ImportSource, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime,
-    PROTON_SIGNUP_URL, ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, RootView, TOKEN_CARD_BASIS,
-    TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING,
-    TOKEN_GRID_SCROLLBAR_WIDTH, about_baryon_unofficial_note, about_baryon_version_label,
-    add_form_item_from_authenticator_uri, app_lock_detail, auto_proton_sync_action,
-    backup_settings_detail, bool_from_setting, bool_setting_value, compact_notification_error,
-    countdown_label, entry_form_payload_from_values, import_error_bad_password,
-    import_error_needs_password, import_failure_message, import_result_notification,
-    import_run_detail, import_source_allows_multiple_files, import_source_can_retry_with_password,
+    ActiveModalKind, AddFormValues, AppSecretStore, AutoProtonSyncAction, BARYON_APP_ICON_PNG,
+    BARYON_ISSUES_URL, BARYON_PROJECT_URL, ComponentDialogRequest, DEFAULT_WINDOW_WIDTH,
+    DigitStyle, IMPORT_SOURCE_ORDER, ISSUER_FALLBACK_GRADIENT_SLICES,
+    ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportRunReport, ImportSource, NOTIFICATION_VISIBLE_TICKS,
+    NotificationLifetime, PROTON_SIGNUP_URL, ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab,
+    RootView, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP,
+    TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
+    about_baryon_unofficial_note, about_baryon_version_label, add_form_item_from_authenticator_uri,
+    app_lock_detail, auto_proton_sync_action, backup_settings_detail, bool_from_setting,
+    bool_setting_value, compact_notification_error, countdown_label,
+    entry_form_payload_from_values, import_error_bad_password, import_error_needs_password,
+    import_failure_message, import_result_notification, import_run_detail,
+    import_source_allows_multiple_files, import_source_can_retry_with_password,
     import_source_extension_error, import_source_file_hint, import_source_has_valid_extension,
     import_source_instruction, import_source_label, import_source_provider_for_path,
     import_source_supported, inferred_user_legacy_keyring_service_name, interpolate_rgba,
@@ -101,7 +102,7 @@ fn add_token_modal_renders_fields_and_actions_inside_panel(cx: &mut TestAppConte
     cx.simulate_click(add_button.center(), Modifiers::default());
     draw_root(cx);
 
-    assert!(root.read_with(cx, |root, _| root.add_form.is_some()));
+    assert!(root.read_with(cx, |root, _| root.modals.add_form().is_some()));
 
     let overlay = visible_bounds(cx, "entry-form-modal-overlay");
     let panel = visible_bounds(cx, "entry-form-modal-panel");
@@ -132,8 +133,33 @@ fn add_token_modal_renders_fields_and_actions_inside_panel(cx: &mut TestAppConte
     cx.simulate_click(cancel_button.center(), Modifiers::default());
     draw_root(cx);
 
-    assert!(root.read_with(cx, |root, _| root.add_form.is_none()));
+    assert!(root.read_with(cx, |root, _| root.modals.add_form().is_none()));
     assert!(cx.debug_bounds("entry-form-modal-panel").is_none());
+}
+
+#[gpui::test]
+fn opening_import_replaces_the_active_add_token_modal(cx: &mut TestAppContext) {
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let service = ready_test_service(&runtime);
+    let (root, cx) = open_test_root(cx, runtime, service);
+    draw_root(cx);
+
+    let add_button = visible_bounds(cx, "button-empty-create-new-code");
+    cx.simulate_click(add_button.center(), Modifiers::default());
+    draw_root(cx);
+    assert!(root.read_with(cx, |root, _| root.modals.is_open(ActiveModalKind::AddToken)));
+
+    root.update_in(cx, |root, window, cx| {
+        root.open_import_modal(&gpui::ClickEvent::default(), window, cx);
+    });
+    draw_root(cx);
+
+    root.read_with(cx, |root, _| {
+        assert!(root.modals.is_open(ActiveModalKind::Import));
+        assert!(root.modals.add_form().is_none());
+    });
+    assert!(cx.debug_bounds("entry-form-modal-overlay").is_none());
+    visible_bounds(cx, "import-modal-overlay");
 }
 
 #[gpui::test]

@@ -79,6 +79,7 @@ use std::time::Duration;
 use tokio::runtime::Runtime;
 
 mod add_token;
+mod modal_state;
 mod modals;
 
 #[cfg(test)]
@@ -86,6 +87,7 @@ use add_token::{
     AddFormValues, add_form_item_from_authenticator_uri, entry_form_payload_from_values,
     looks_like_supported_authenticator_uri,
 };
+use modal_state::{ActiveModal, ActiveModalKind, ModalState};
 
 #[cfg(test)]
 use modals::proton_sync_intro_visible;
@@ -1215,17 +1217,12 @@ struct RootView {
     biometric_unlock_enabled: bool,
     biometric_unlock_busy: bool,
     autofocused_password_prompt: Option<PasswordPromptFocusTarget>,
-    add_form: Option<AddForm>,
+    modals: ModalState,
     pending_delete: Option<String>,
     pending_reset: bool,
     active_component_dialog: Option<ComponentDialogRequest>,
     ready_tab: ReadyTab,
     selected_item_id: Option<String>,
-    sync_modal_open: bool,
-    import_modal_open: bool,
-    export_modal_open: bool,
-    backup_modal_open: bool,
-    lock_modal_open: bool,
     window_active: bool,
     hide_codes: bool,
     privacy_hide_inactive: bool,
@@ -1395,17 +1392,12 @@ impl RootView {
             biometric_unlock_enabled,
             biometric_unlock_busy: false,
             autofocused_password_prompt: None,
-            add_form: None,
+            modals: ModalState::default(),
             pending_delete: None,
             pending_reset: false,
             active_component_dialog: None,
             ready_tab: ReadyTab::Tokens,
             selected_item_id: None,
-            sync_modal_open: false,
-            import_modal_open: false,
-            export_modal_open: false,
-            backup_modal_open: false,
-            lock_modal_open: false,
             window_active: true,
             hide_codes: ui_settings.hide_codes,
             privacy_hide_inactive: ui_settings.privacy_hide_inactive,
@@ -1418,6 +1410,38 @@ impl RootView {
             this.reload_current_items(startup_notification);
         }
         this
+    }
+
+    fn modal_open(&self, kind: ActiveModalKind) -> bool {
+        self.modals.is_open(kind)
+    }
+
+    fn stop_active_modal_work(&mut self) {
+        match self.modals.active_kind() {
+            Some(ActiveModalKind::AddToken) => self.cancel_add_qr_scan(),
+            Some(ActiveModalKind::Import) => self.cancel_import_camera_scan(),
+            _ => {}
+        }
+    }
+
+    fn activate_modal(&mut self, modal: ActiveModal) {
+        self.stop_active_modal_work();
+        self.modals.activate(modal);
+    }
+
+    fn dismiss_modal(&mut self, kind: ActiveModalKind) {
+        if self.modal_open(kind) {
+            self.stop_active_modal_work();
+            self.modals.dismiss(kind);
+        }
+    }
+
+    fn set_add_form(&mut self, form: AddForm) {
+        self.activate_modal(ActiveModal::AddToken(Box::new(form)));
+    }
+
+    fn close_add_form(&mut self) {
+        self.dismiss_modal(ActiveModalKind::AddToken);
     }
 
     fn observe_window_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1490,7 +1514,7 @@ impl RootView {
         self.backup_password_confirmation.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("confirm-backup-password-placeholder"), cx)
         });
-        if let Some(form) = self.add_form.as_ref() {
+        if let Some(form) = self.modals.add_form() {
             form.issuer.update(cx, |input, cx| {
                 input.set_placeholder(self.i18n.text("issuer-placeholder"), cx)
             });
@@ -1667,7 +1691,7 @@ impl RootView {
             self.backup_password.clone(),
             self.backup_password_confirmation.clone(),
         ];
-        if let Some(form) = self.add_form.as_ref() {
+        if let Some(form) = self.modals.add_form() {
             fields.extend([
                 form.name.clone(),
                 form.secret.clone(),
@@ -2058,7 +2082,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sync_modal_open = true;
+        self.activate_modal(ActiveModal::Sync);
         cx.notify();
     }
 
@@ -2068,7 +2092,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sync_modal_open = false;
+        self.dismiss_modal(ActiveModalKind::Sync);
         cx.notify();
     }
 
@@ -2139,14 +2163,13 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.import_modal_open = true;
+        self.activate_modal(ActiveModal::Import);
         self.import_modal_step = ImportModalStep::SourcePicker;
         self.import_feedback = None;
         self.import_pending_paths.clear();
         self.import_password
             .update(cx, |input, cx| input.set_text("", cx));
         self.set_import_password_visible(false, cx);
-        self.cancel_import_camera_scan();
         cx.notify();
     }
 
@@ -2172,14 +2195,13 @@ impl RootView {
             camera_scanning = self.import_camera_scanning,
             "closing import modal"
         );
-        self.import_modal_open = false;
+        self.dismiss_modal(ActiveModalKind::Import);
         self.import_modal_step = ImportModalStep::SourcePicker;
         self.import_feedback = None;
         self.import_pending_paths.clear();
         self.import_password
             .update(cx, |input, cx| input.set_text("", cx));
         self.set_import_password_visible(false, cx);
-        self.cancel_import_camera_scan();
         cx.notify();
     }
 
@@ -2205,7 +2227,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.export_modal_open = true;
+        self.activate_modal(ActiveModal::Export);
         self.set_export_passwords_visible(false, cx);
         cx.notify();
     }
@@ -2216,7 +2238,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.export_modal_open = false;
+        self.dismiss_modal(ActiveModalKind::Export);
         self.export_password
             .update(cx, |input, cx| input.set_text("", cx));
         self.export_password_confirmation
@@ -2292,7 +2314,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.backup_modal_open = true;
+        self.activate_modal(ActiveModal::Backup);
         cx.notify();
     }
 
@@ -2315,7 +2337,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.backup_modal_open = false;
+        self.dismiss_modal(ActiveModalKind::Backup);
         self.backup_password
             .update(cx, |input, cx| input.set_text("", cx));
         self.backup_password_confirmation
@@ -2329,7 +2351,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.lock_modal_open = true;
+        self.activate_modal(ActiveModal::Lock);
         cx.notify();
     }
 
@@ -2339,7 +2361,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.lock_modal_open = false;
+        self.dismiss_modal(ActiveModalKind::Lock);
         self.lock_password
             .update(cx, |input, cx| input.set_text("", cx));
         self.lock_password_confirmation
@@ -2396,7 +2418,7 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sync_modal_open {
+        if self.modal_open(ActiveModalKind::Sync) {
             match self.proton_auth_status {
                 ProtonAuthStatus::SignedOut | ProtonAuthStatus::Error { .. } => {
                     self.submit_proton_sign_in(window, cx);
@@ -2412,7 +2434,9 @@ impl RootView {
             return;
         }
 
-        if self.import_modal_open && self.import_modal_step == ImportModalStep::Password {
+        if self.modal_open(ActiveModalKind::Import)
+            && self.import_modal_step == ImportModalStep::Password
+        {
             self.submit_import_password(cx);
             return;
         }
@@ -2440,7 +2464,7 @@ impl RootView {
             return Vec::new();
         }
 
-        if let Some(form) = self.add_form.as_ref() {
+        if let Some(form) = self.modals.add_form() {
             if form.mode == AddFormMode::ScanQr {
                 return vec![form.qr_uri.clone()];
             }
@@ -2451,28 +2475,30 @@ impl RootView {
                 form.note.clone(),
             ];
         }
-        if self.lock_modal_open {
+        if self.modal_open(ActiveModalKind::Lock) {
             return vec![
                 self.lock_password.clone(),
                 self.lock_password_confirmation.clone(),
             ];
         }
-        if self.backup_modal_open {
+        if self.modal_open(ActiveModalKind::Backup) {
             return vec![
                 self.backup_password.clone(),
                 self.backup_password_confirmation.clone(),
             ];
         }
-        if self.export_modal_open {
+        if self.modal_open(ActiveModalKind::Export) {
             return vec![
                 self.export_password.clone(),
                 self.export_password_confirmation.clone(),
             ];
         }
-        if self.import_modal_open && self.import_modal_step == ImportModalStep::Password {
+        if self.modal_open(ActiveModalKind::Import)
+            && self.import_modal_step == ImportModalStep::Password
+        {
             return vec![self.import_password.clone()];
         }
-        if self.sync_modal_open {
+        if self.modal_open(ActiveModalKind::Sync) {
             return match self.proton_auth_status {
                 ProtonAuthStatus::SignedOut | ProtonAuthStatus::Error { .. } => {
                     vec![self.proton_username.clone(), self.proton_password.clone()]
@@ -2517,7 +2543,7 @@ impl RootView {
             ));
         }
 
-        if self.sync_modal_open
+        if self.modal_open(ActiveModalKind::Sync)
             && self.proton_key_unlock_required
             && matches!(
                 self.proton_auth_status,
@@ -2531,7 +2557,9 @@ impl RootView {
             ));
         }
 
-        if self.import_modal_open && self.import_modal_step == ImportModalStep::Password {
+        if self.modal_open(ActiveModalKind::Import)
+            && self.import_modal_step == ImportModalStep::Password
+        {
             return Some((
                 PasswordPromptFocusTarget::ImportPassword,
                 self.import_password.clone(),
@@ -2539,7 +2567,7 @@ impl RootView {
             ));
         }
 
-        if self.export_modal_open {
+        if self.modal_open(ActiveModalKind::Export) {
             return Some((
                 PasswordPromptFocusTarget::ExportPassword,
                 self.export_password.clone(),
@@ -2550,7 +2578,7 @@ impl RootView {
             ));
         }
 
-        if self.backup_modal_open {
+        if self.modal_open(ActiveModalKind::Backup) {
             return Some((
                 PasswordPromptFocusTarget::BackupPassword,
                 self.backup_password.clone(),
@@ -2561,7 +2589,7 @@ impl RootView {
             ));
         }
 
-        if self.lock_modal_open {
+        if self.modal_open(ActiveModalKind::Lock) {
             return Some((
                 PasswordPromptFocusTarget::LockPassword,
                 self.lock_password.clone(),
@@ -2615,12 +2643,12 @@ impl RootView {
             && self.ready_tab == ReadyTab::Tokens
             && self.pending_delete.is_none()
             && !self.pending_reset
-            && !self.sync_modal_open
-            && !self.import_modal_open
-            && !self.export_modal_open
-            && !self.backup_modal_open
-            && !self.lock_modal_open
-            && self.add_form.is_none()
+            && !self.modal_open(ActiveModalKind::Sync)
+            && !self.modal_open(ActiveModalKind::Import)
+            && !self.modal_open(ActiveModalKind::Export)
+            && !self.modal_open(ActiveModalKind::Backup)
+            && !self.modal_open(ActiveModalKind::Lock)
+            && self.modals.add_form().is_none()
             && !self.any_text_field_focused(window, cx)
     }
 
@@ -2631,7 +2659,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         if matches!(self.state.status, AppStatus::Ready) {
-            self.import_modal_open = true;
+            self.activate_modal(ActiveModal::Import);
             self.import_modal_step = ImportModalStep::SourcePicker;
             self.import_feedback = None;
             self.import_pending_paths.clear();
@@ -2639,7 +2667,6 @@ impl RootView {
             self.import_password
                 .update(cx, |input, cx| input.set_text("", cx));
             self.set_import_password_visible(false, cx);
-            self.cancel_import_camera_scan();
             cx.notify();
         }
     }
@@ -2663,7 +2690,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         if matches!(self.state.status, AppStatus::Ready) {
-            self.export_modal_open = true;
+            self.activate_modal(ActiveModal::Export);
             self.set_export_passwords_visible(false, cx);
             cx.notify();
         }
@@ -2707,25 +2734,24 @@ impl RootView {
     }
 
     fn shortcut_cancel(&mut self, _event: &CancelUi, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.sync_modal_open {
-            self.sync_modal_open = false;
+        if self.modal_open(ActiveModalKind::Sync) {
+            self.dismiss_modal(ActiveModalKind::Sync);
             cx.notify();
             return;
         }
-        if self.import_modal_open {
-            self.import_modal_open = false;
+        if self.modal_open(ActiveModalKind::Import) {
+            self.dismiss_modal(ActiveModalKind::Import);
             self.import_modal_step = ImportModalStep::SourcePicker;
             self.import_feedback = None;
             self.import_pending_paths.clear();
             self.import_password
                 .update(cx, |input, cx| input.set_text("", cx));
             self.set_import_password_visible(false, cx);
-            self.cancel_import_camera_scan();
             cx.notify();
             return;
         }
-        if self.export_modal_open {
-            self.export_modal_open = false;
+        if self.modal_open(ActiveModalKind::Export) {
+            self.dismiss_modal(ActiveModalKind::Export);
             self.export_password
                 .update(cx, |input, cx| input.set_text("", cx));
             self.export_password_confirmation
@@ -2734,19 +2760,18 @@ impl RootView {
             cx.notify();
             return;
         }
-        if self.backup_modal_open {
-            self.backup_modal_open = false;
+        if self.modal_open(ActiveModalKind::Backup) {
+            self.dismiss_modal(ActiveModalKind::Backup);
             cx.notify();
             return;
         }
-        if self.lock_modal_open {
-            self.lock_modal_open = false;
+        if self.modal_open(ActiveModalKind::Lock) {
+            self.dismiss_modal(ActiveModalKind::Lock);
             cx.notify();
             return;
         }
-        if self.add_form.is_some() {
-            self.cancel_add_qr_scan();
-            self.add_form = None;
+        if self.modals.add_form().is_some() {
+            self.close_add_form();
             cx.notify();
             return;
         }
@@ -3492,7 +3517,7 @@ impl RootView {
                     .update(cx, |input, cx| input.set_text("", cx));
                 self.lock_password_confirmation
                     .update(cx, |input, cx| input.set_text("", cx));
-                self.lock_modal_open = false;
+                self.dismiss_modal(ActiveModalKind::Lock);
                 self.refresh_security_state();
                 self.state.notification =
                     Some(self.i18n.text("notification-password-lock-updated"));
@@ -3659,7 +3684,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         if scan_id != self.import_camera_scan_id
-            || !self.import_modal_open
+            || !self.modal_open(ActiveModalKind::Import)
             || self.import_source != ImportSource::Google
         {
             return;
@@ -3744,7 +3769,7 @@ impl RootView {
             tracing::debug!(scan_id, "discarding stale camera QR scan result");
             return;
         }
-        if !self.import_modal_open || self.import_source != ImportSource::Google {
+        if !self.modal_open(ActiveModalKind::Import) || self.import_source != ImportSource::Google {
             self.cancel_import_camera_scan();
             cx.notify();
             return;
@@ -3787,7 +3812,7 @@ impl RootView {
         self.import_feedback = Some(detail.clone());
         let notification = import_result_notification(&report, &self.i18n);
         if report.imported > 0 {
-            self.import_modal_open = false;
+            self.dismiss_modal(ActiveModalKind::Import);
             self.import_modal_step = ImportModalStep::SourcePicker;
             self.import_feedback = None;
             self.import_pending_paths.clear();
@@ -3911,14 +3936,13 @@ impl RootView {
                 self.import_feedback = Some(detail.clone());
                 let notification = import_result_notification(&report, &self.i18n);
                 if report.imported > 0 {
-                    self.import_modal_open = false;
+                    self.dismiss_modal(ActiveModalKind::Import);
                     self.import_modal_step = ImportModalStep::SourcePicker;
                     self.import_feedback = None;
                     self.import_pending_paths.clear();
                     self.import_password
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.set_import_password_visible(false, cx);
-                    self.cancel_import_camera_scan();
                     self.reload_after_syncable_local_change(notification, cx);
                     self.notification_lifetime = NotificationLifetime::default();
                 } else {
@@ -4009,7 +4033,7 @@ impl RootView {
                 {
                     Ok(json) => match fs::write(&path, json.as_bytes()) {
                         Ok(()) => {
-                            self.export_modal_open = false;
+                            self.dismiss_modal(ActiveModalKind::Export);
                             self.export_password
                                 .update(cx, |input, cx| input.set_text("", cx));
                             self.export_password_confirmation
@@ -4127,7 +4151,7 @@ impl RootView {
                     .block_on(service.configure_automatic_backup(&directory, &password, &home_dir))
                 {
                     Ok(()) => {
-                        self.backup_modal_open = false;
+                        self.dismiss_modal(ActiveModalKind::Backup);
                         self.refresh_backup_state();
                         self.backup_password
                             .update(cx, |input, cx| input.set_text("", cx));
@@ -4160,7 +4184,7 @@ impl RootView {
                 match self.runtime.block_on(service.disable_automatic_backup()) {
                     Ok(()) => {
                         self.refresh_backup_state();
-                        self.backup_modal_open = false;
+                        self.dismiss_modal(ActiveModalKind::Backup);
                         self.backup_password
                             .update(cx, |input, cx| input.set_text("", cx));
                         self.backup_password_confirmation
@@ -4287,7 +4311,7 @@ impl RootView {
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
                 self.proton_auth_feedback = None;
-                self.sync_modal_open = false;
+                self.dismiss_modal(ActiveModalKind::Sync);
                 self.ready_tab = ReadyTab::Tokens;
                 self.proton_second_factor_code
                     .update(cx, |input, cx| input.set_text("", cx));
@@ -4404,7 +4428,7 @@ impl RootView {
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::Authenticated { username };
                 self.proton_auth_feedback = None;
-                self.sync_modal_open = false;
+                self.dismiss_modal(ActiveModalKind::Sync);
                 self.ready_tab = ReadyTab::Tokens;
                 self.proton_second_factor_code
                     .update(cx, |input, cx| input.set_text("", cx));
@@ -4713,7 +4737,7 @@ impl RootView {
                 }
                 self.proton_auth_feedback = None;
                 self.proton_key_unlock_required = false;
-                self.sync_modal_open = false;
+                self.dismiss_modal(ActiveModalKind::Sync);
                 self.ready_tab = ReadyTab::Tokens;
                 self.reload_current_items(sync_summary_message(&summary, &self.i18n));
                 true
@@ -4753,7 +4777,7 @@ impl RootView {
                         message: feedback.clone(),
                     };
                     self.proton_auth_feedback = None;
-                    self.sync_modal_open = true;
+                    self.activate_modal(ActiveModal::Sync);
                     self.ready_tab = ReadyTab::Settings;
                     self.proton_password
                         .update(cx, |input, cx| input.set_text("", cx));
@@ -4764,7 +4788,7 @@ impl RootView {
                     self.refresh_codes(Some(feedback));
                 } else if requires_proton_key_unlock(&message) {
                     self.proton_key_unlock_required = true;
-                    self.sync_modal_open = true;
+                    self.activate_modal(ActiveModal::Sync);
                     self.ready_tab = ReadyTab::Settings;
                     self.proton_key_password
                         .update(cx, |input, cx| input.set_text("", cx));
@@ -4898,7 +4922,7 @@ impl RootView {
                 self.proton_key_unlock_required = false;
                 self.proton_auth_status = ProtonAuthStatus::SignedOut;
                 self.proton_auth_feedback = None;
-                self.sync_modal_open = false;
+                self.dismiss_modal(ActiveModalKind::Sync);
                 let mut parts = vec![self.i18n.text("notification-sync-disabled")];
                 if report.final_sync_attempted && !report.final_sync_completed {
                     parts.push(self.i18n.text("notification-final-sync-did-not-complete"));
@@ -4944,7 +4968,7 @@ impl Render for RootView {
         let ui_font_family =
             preferred_ui_font_family_for_language(self.language, &self.available_font_names);
         self.focus_password_prompt_if_needed(window, cx);
-        let sync_modal = self.sync_modal_open.then(|| {
+        let sync_modal = self.modal_open(ActiveModalKind::Sync).then(|| {
             sync_auth_modal(
                 theme,
                 ProtonSyncPanelProps {
@@ -4963,7 +4987,7 @@ impl Render for RootView {
             )
             .into_any_element()
         });
-        let import_modal = self.import_modal_open.then(|| {
+        let import_modal = self.modal_open(ActiveModalKind::Import).then(|| {
             import_modal(
                 theme,
                 self.import_source,
@@ -4978,7 +5002,7 @@ impl Render for RootView {
             )
             .into_any_element()
         });
-        let export_modal = self.export_modal_open.then(|| {
+        let export_modal = self.modal_open(ActiveModalKind::Export).then(|| {
             export_modal(
                 theme,
                 self.export_password.clone(),
@@ -4989,7 +5013,7 @@ impl Render for RootView {
             )
             .into_any_element()
         });
-        let backup_modal = self.backup_modal_open.then(|| {
+        let backup_modal = self.modal_open(ActiveModalKind::Backup).then(|| {
             backup_modal(
                 theme,
                 self.backup_password.clone(),
@@ -5000,7 +5024,7 @@ impl Render for RootView {
             )
             .into_any_element()
         });
-        let lock_modal = self.lock_modal_open.then(|| {
+        let lock_modal = self.modal_open(ActiveModalKind::Lock).then(|| {
             lock_modal(
                 theme,
                 self.lock_password.clone(),
@@ -5011,8 +5035,8 @@ impl Render for RootView {
             .into_any_element()
         });
         let add_modal = self
-            .add_form
-            .as_ref()
+            .modals
+            .add_form()
             .map(|form| add_form_modal(theme, form, &self.i18n, cx).into_any_element());
 
         let content: AnyElement = match &self.state.status {

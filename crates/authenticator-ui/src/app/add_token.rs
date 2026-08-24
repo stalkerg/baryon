@@ -167,20 +167,19 @@ impl RootView {
     }
 
     pub(super) fn cancel_add_qr_scan(&mut self) {
-        if let Some(form) = self.add_form.as_mut() {
+        if let Some(form) = self.modals.add_form_mut() {
             cancel_add_form_qr_scan(form);
         }
     }
 
     pub(super) fn show_add_form(&mut self, cx: &mut Context<Self>) {
         self.ready_tab = ReadyTab::Tokens;
-        self.cancel_add_qr_scan();
         let issuer_placeholder = self.i18n.text("issuer-placeholder");
         let name_placeholder = self.i18n.text("title-account-placeholder");
         let secret_placeholder = self.i18n.text("secret-key-placeholder");
         let uri_placeholder = self.i18n.text("authenticator-uri-placeholder");
         let note_placeholder = self.i18n.text("note-placeholder");
-        self.add_form = Some(AddForm {
+        self.set_add_form(AddForm {
             editing_id: None,
             mode: AddFormMode::Manual,
             entry_type: EntryType::Totp,
@@ -206,7 +205,6 @@ impl RootView {
     }
 
     pub(super) fn open_edit_form(&mut self, id: String, cx: &mut Context<Self>) {
-        self.cancel_add_qr_scan();
         let Some(item) = self.loaded_items.iter().find(|item| item.id == id).cloned() else {
             self.state.notification = Some(self.i18n.text("notification-entry-not-found"));
             cx.notify();
@@ -233,7 +231,7 @@ impl RootView {
         let note = cx.new(move |cx| TextInput::new(note_placeholder, cx));
         note.update(cx, |input, cx| input.set_text(item.note.clone(), cx));
 
-        self.add_form = Some(AddForm {
+        self.set_add_form(AddForm {
             editing_id: Some(item.id),
             mode: AddFormMode::Manual,
             entry_type: item.entry_type,
@@ -264,8 +262,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cancel_add_qr_scan();
-        self.add_form = None;
+        self.close_add_form();
         cx.notify();
     }
 
@@ -275,7 +272,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(form) = self.add_form.as_mut() {
+        if let Some(form) = self.modals.add_form_mut() {
             form.show_advanced = true;
             form.error = None;
         }
@@ -287,7 +284,7 @@ impl RootView {
         entry_type: EntryType,
         cx: &mut Context<Self>,
     ) {
-        if let Some(form) = self.add_form.as_mut() {
+        if let Some(form) = self.modals.add_form_mut() {
             form.entry_type = entry_type;
             if entry_type == EntryType::Steam {
                 form.issuer
@@ -304,7 +301,7 @@ impl RootView {
     }
 
     pub(super) fn set_add_form_digits(&mut self, digits: u8, cx: &mut Context<Self>) {
-        if let Some(form) = self.add_form.as_mut() {
+        if let Some(form) = self.modals.add_form_mut() {
             form.digits = digits;
             form.error = None;
         }
@@ -312,7 +309,7 @@ impl RootView {
     }
 
     pub(super) fn set_add_form_period(&mut self, period: u16, cx: &mut Context<Self>) {
-        if let Some(form) = self.add_form.as_mut() {
+        if let Some(form) = self.modals.add_form_mut() {
             form.period = period;
             form.error = None;
         }
@@ -324,7 +321,7 @@ impl RootView {
         algorithm: OtpAlgorithm,
         cx: &mut Context<Self>,
     ) {
-        if let Some(form) = self.add_form.as_mut() {
+        if let Some(form) = self.modals.add_form_mut() {
             form.algorithm = algorithm;
             form.error = None;
         }
@@ -337,7 +334,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(form) = self.add_form.as_mut() else {
+        let Some(form) = self.modals.add_form_mut() else {
             return;
         };
 
@@ -358,7 +355,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(form) = self.add_form.as_mut() {
+        if let Some(form) = self.modals.add_form_mut() {
             cancel_add_form_qr_scan(form);
             form.mode = AddFormMode::Manual;
             form.error = None;
@@ -375,7 +372,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(form) = self.add_form.as_mut() {
+        if let Some(form) = self.modals.add_form_mut() {
             if form.editing_id.is_some() {
                 return;
             }
@@ -389,7 +386,7 @@ impl RootView {
     }
 
     pub(super) fn start_add_qr_camera_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = self.add_form.as_mut() else {
+        let Some(form) = self.modals.add_form_mut() else {
             return;
         };
         if form.editing_id.is_some() {
@@ -458,7 +455,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(form) = self.add_form.as_mut()
+        if let Some(form) = self.modals.add_form_mut()
             && form.qr_scanning
         {
             tracing::debug!("cancelling add-code camera QR scan");
@@ -477,7 +474,7 @@ impl RootView {
         event: CameraScanEvent,
         cx: &mut Context<Self>,
     ) {
-        let Some(form) = self.add_form.as_mut() else {
+        let Some(form) = self.modals.add_form_mut() else {
             return;
         };
         if scan_id != form.qr_scan_id || form.mode != AddFormMode::ScanQr {
@@ -509,7 +506,7 @@ impl RootView {
         result: Result<String, String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(form) = self.add_form.as_mut() else {
+        let Some(form) = self.modals.add_form_mut() else {
             return;
         };
         if scan_id != form.qr_scan_id || form.mode != AddFormMode::ScanQr {
@@ -542,7 +539,7 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(form) = self.add_form.as_mut() else {
+        let Some(form) = self.modals.add_form_mut() else {
             return;
         };
         if form.editing_id.is_some() {
@@ -576,7 +573,7 @@ impl RootView {
                             cx.notify();
                         }
                         Ok(Err(err)) => {
-                            if let Some(form) = view.add_form.as_mut() {
+                            if let Some(form) = view.modals.add_form_mut() {
                                 form.error = Some(view.i18n.text_with_str(
                                     "notification-file-picker-failed",
                                     "error",
@@ -586,7 +583,7 @@ impl RootView {
                             cx.notify();
                         }
                         Err(_) => {
-                            if let Some(form) = view.add_form.as_mut() {
+                            if let Some(form) = view.modals.add_form_mut() {
                                 form.error = Some(view.i18n.text("notification-qr-dialog-closed"));
                             }
                             cx.notify();
@@ -600,7 +597,7 @@ impl RootView {
 
     fn apply_add_qr_image(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if !import_source_has_valid_extension(ImportSource::Google, &path) {
-            if let Some(form) = self.add_form.as_mut() {
+            if let Some(form) = self.modals.add_form_mut() {
                 form.error = Some(self.i18n.text_with_str(
                     "notification-qr-image-wrong-extension",
                     "file",
@@ -629,7 +626,7 @@ impl RootView {
             }
             Err(error) => {
                 let error = localize_camera_message(&error, &self.i18n);
-                if let Some(form) = self.add_form.as_mut() {
+                if let Some(form) = self.modals.add_form_mut() {
                     form.error = Some(self.i18n.text_with_str(
                         "notification-read-qr-image-failed",
                         "error",
@@ -643,7 +640,7 @@ impl RootView {
     }
 
     fn apply_add_qr_text(&mut self, text: String, cx: &mut Context<Self>) {
-        let Some(form) = self.add_form.as_mut() else {
+        let Some(form) = self.modals.add_form_mut() else {
             return;
         };
         let note = form.note.read(cx).text();
@@ -676,7 +673,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         let (editing_id, payload) = {
-            let Some(form) = self.add_form.as_ref() else {
+            let Some(form) = self.modals.add_form() else {
                 return;
             };
             let editing_id = form.editing_id.clone();
@@ -693,7 +690,7 @@ impl RootView {
             let payload = match entry_form_payload_from_values(values, &self.i18n) {
                 Ok(payload) => payload,
                 Err(error) => {
-                    if let Some(form) = self.add_form.as_mut() {
+                    if let Some(form) = self.modals.add_form_mut() {
                         form.error = Some(error);
                     }
                     cx.notify();
@@ -715,15 +712,14 @@ impl RootView {
 
                 match result {
                     Ok(_) => {
-                        self.cancel_add_qr_scan();
-                        self.add_form = None;
+                        self.close_add_form();
                         self.reload_after_syncable_local_change(
                             self.i18n.text("notification-saved-local-entry"),
                             cx,
                         );
                     }
                     Err(err) => {
-                        if let Some(form) = self.add_form.as_mut() {
+                        if let Some(form) = self.modals.add_form_mut() {
                             form.error = Some(err.to_string());
                         }
                     }

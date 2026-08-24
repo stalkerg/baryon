@@ -58,7 +58,7 @@ the broader public-API and dependency audit remains in Phase 3.
 - [ ] Split `RootView` behavior into focused feature modules without changing visual behavior.
 - [ ] Group related state into small explicit structures such as `ProtonUiState`, `ImportUiState`,
       `SecurityUiState`, and `BackupUiState`.
-- [ ] Replace independent modal booleans with one explicit active-modal state if only one modal may
+- [x] Replace independent modal booleans with one explicit active-modal state if only one modal may
       be visible.
 - [ ] Remove duplicate sources of truth such as `AppStatus::Syncing` versus
       `proton_sync_in_progress`.
@@ -71,6 +71,10 @@ Exit criteria:
 - feature flows can be read without navigating one monolithic implementation;
 - long-running work does not block the GPUI event thread;
 - current user-visible behavior is protected by regression tests.
+
+Phase 1 progress on 2026-08-24: the add-token flow was extracted from `RootView`, and all custom
+modal windows now share one explicit `ModalState`. Further feature extraction and state grouping
+remain intentionally incremental.
 
 ## Phase 2 — typed boundaries and DRY cleanup
 
