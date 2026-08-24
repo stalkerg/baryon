@@ -1368,6 +1368,7 @@ impl RootView {
                 camera_scan_id: 0,
                 camera_cancel: None,
                 camera_preview: None,
+                in_progress: false,
             },
             export: ExportUiState {
                 password: export_password,
@@ -2322,6 +2323,11 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         if matches!(self.state.status, AppStatus::Ready) {
+            if self.import.in_progress {
+                self.activate_modal(ActiveModal::Import);
+                cx.notify();
+                return;
+            }
             self.activate_modal(ActiveModal::Import);
             self.import.modal_step = ImportModalStep::SourcePicker;
             self.import.feedback = None;
@@ -2404,6 +2410,9 @@ impl RootView {
             return;
         }
         if self.modal_open(ActiveModalKind::Import) {
+            if self.import.in_progress {
+                return;
+            }
             self.dismiss_modal(ActiveModalKind::Import);
             self.import.modal_step = ImportModalStep::SourcePicker;
             self.import.feedback = None;

@@ -13,6 +13,81 @@ pub(super) struct ImportUiState {
     pub(super) camera_scan_id: u64,
     pub(super) camera_cancel: Option<Arc<AtomicBool>>,
     pub(super) camera_preview: Option<Arc<Image>>,
+    pub(super) in_progress: bool,
+}
+
+enum ImportFileFailure {
+    InvalidExtension(PathBuf),
+    UnsupportedProvider(PathBuf),
+    Read { path: PathBuf, error: String },
+    Import { path: PathBuf, error: String },
+}
+
+enum ImportTaskOutcome {
+    Complete {
+        report: ImportRunReport,
+        failures: Vec<ImportFileFailure>,
+    },
+    NeedsPassword(PathBuf),
+    WrongPassword,
+}
+
+async fn run_import_task(
+    service: LocalAuthenticatorService<AppSecretStore>,
+    source: ImportSource,
+    paths: Vec<PathBuf>,
+    password: Option<String>,
+) -> ImportTaskOutcome {
+    let has_password = password
+        .as_deref()
+        .is_some_and(|password| !password.is_empty());
+    let mut report = ImportRunReport {
+        files: paths.len(),
+        ..ImportRunReport::default()
+    };
+    let mut failures = Vec::new();
+
+    for path in paths {
+        if !import_source_has_valid_extension(source, &path) {
+            failures.push(ImportFileFailure::InvalidExtension(path));
+            continue;
+        }
+        let Some(provider) = import_source_provider_for_path(source, &path, has_password) else {
+            failures.push(ImportFileFailure::UnsupportedProvider(path));
+            continue;
+        };
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                failures.push(ImportFileFailure::Read {
+                    path,
+                    error: error.to_string(),
+                });
+                continue;
+            }
+        };
+        match service
+            .import_from_bytes(provider, &bytes, password.as_deref())
+            .await
+        {
+            Ok(summary) => apply_import_summary_to_report(&mut report, summary),
+            Err(error) => {
+                let error = error.to_string();
+                if has_password && import_error_bad_password(&error) {
+                    return ImportTaskOutcome::WrongPassword;
+                }
+                if !has_password
+                    && import_error_needs_password(&error)
+                    && import_source_can_retry_with_password(source)
+                {
+                    return ImportTaskOutcome::NeedsPassword(path);
+                }
+                failures.push(ImportFileFailure::Import { path, error });
+            }
+        }
+    }
+
+    ImportTaskOutcome::Complete { report, failures }
 }
 
 impl RootView {
@@ -22,6 +97,11 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.import.in_progress {
+            self.activate_modal(ActiveModal::Import);
+            cx.notify();
+            return;
+        }
         self.activate_modal(ActiveModal::Import);
         self.import.modal_step = ImportModalStep::SourcePicker;
         self.import.feedback = None;
@@ -34,6 +114,9 @@ impl RootView {
     }
 
     pub(super) fn select_import_source(&mut self, source: ImportSource, cx: &mut Context<Self>) {
+        if self.import.in_progress {
+            return;
+        }
         self.import.source = source;
         self.import.modal_step = ImportModalStep::Instructions;
         self.import.feedback = None;
@@ -52,6 +135,9 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.import.in_progress {
+            return;
+        }
         tracing::debug!(
             camera_scanning = self.import.camera_scanning,
             "closing import modal"
@@ -115,6 +201,9 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.import.in_progress || self.import.camera_scanning {
+            return;
+        }
         self.open_import_dialog(window, cx);
     }
 
@@ -124,6 +213,9 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.import.in_progress {
+            return;
+        }
         if self.import.source != ImportSource::Google {
             self.import.feedback = Some(self.i18n.text("import-camera-google-only"));
             cx.notify();
@@ -309,48 +401,59 @@ impl RootView {
             }
         };
 
-        let import_result = self.runtime.block_on(service.import_from_bytes(
-            ImportProvider::GoogleAuthenticatorUri,
-            text.as_bytes(),
-            None,
-        ));
+        self.import.in_progress = true;
+        self.import.feedback = Some(self.i18n.text("status-working"));
+        let task = self.runtime.spawn(async move {
+            service
+                .import_from_bytes(
+                    ImportProvider::GoogleAuthenticatorUri,
+                    text.as_bytes(),
+                    None,
+                )
+                .await
+        });
+        cx.spawn(async move |view: WeakEntity<RootView>, cx: &mut AsyncApp| {
+            let result = task.await.map_err(|error| error.to_string());
+            let _ = view.update(cx, |view, cx| {
+                view.finish_google_camera_import(result, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_google_camera_import(
+        &mut self,
+        result: Result<Result<authenticator_app::ImportSummary, AppError>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.import.in_progress = false;
         let mut report = ImportRunReport {
             files: 1,
             ..ImportRunReport::default()
         };
-        match import_result {
-            Ok(summary) => apply_import_summary_to_report(&mut report, summary),
-            Err(err) => report.failed_files.push(import_failure_message(
+        match result {
+            Ok(Ok(summary)) => apply_import_summary_to_report(&mut report, summary),
+            Ok(Err(error)) => report.failed_files.push(import_failure_message(
                 ImportSource::Google,
                 &self.i18n.text("import-camera-scan-source"),
-                &err.to_string(),
+                &error.to_string(),
+                &self.i18n,
+            )),
+            Err(error) => report.failed_files.push(import_failure_message(
+                ImportSource::Google,
+                &self.i18n.text("import-camera-scan-source"),
+                &error,
                 &self.i18n,
             )),
         }
-
-        let detail = import_run_detail(&report, &self.i18n);
-        self.import.feedback = Some(detail.clone());
-        let notification = import_result_notification(&report, &self.i18n);
-        if report.imported > 0 {
-            self.dismiss_modal(ActiveModalKind::Import);
-            self.import.modal_step = ImportModalStep::SourcePicker;
-            self.import.feedback = None;
-            self.import.pending_paths.clear();
-            self.import.camera_preview = None;
-            self.import
-                .password
-                .update(cx, |input, cx| input.set_text("", cx));
-            self.set_import_password_visible(false, cx);
-            self.reload_after_syncable_local_change(notification, cx);
-            self.notification_lifetime = NotificationLifetime::default();
-        } else {
-            self.state.notification = Some(notification);
-            self.notification_lifetime = NotificationLifetime::default();
-        }
-        cx.notify();
+        self.apply_import_report(report, cx);
     }
 
     pub(super) fn submit_import_password(&mut self, cx: &mut Context<Self>) {
+        if self.import.in_progress {
+            return;
+        }
         let password = self.import.password.read(cx).text();
         if password.is_empty() {
             self.import.feedback = Some(self.i18n.text("import-password-required-feedback"));
@@ -377,105 +480,177 @@ impl RootView {
             cx.notify();
             return;
         }
-        let source = self.import.source;
-        let has_password = password
-            .as_deref()
-            .is_some_and(|password| !password.is_empty());
-        let mut report = ImportRunReport {
-            files: paths.len(),
-            ..ImportRunReport::default()
-        };
+        if self.import.in_progress {
+            return;
+        }
 
+        let source = self.import.source;
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
-                for path in paths {
-                    let file_name = display_file_name(&path);
-                    if let Some(error) = import_source_extension_error(source, &path, &self.i18n) {
-                        report.failed_files.push(error);
-                        continue;
-                    }
-                    let Some(provider) =
-                        import_source_provider_for_path(source, &path, has_password)
-                    else {
-                        report.failed_files.push(self.i18n.text_with_two_str(
-                            "import-provider-unsupported",
-                            "file",
-                            &file_name,
-                            "source",
-                            import_source_label(source),
-                        ));
-                        continue;
-                    };
-                    match fs::read(&path) {
-                        Ok(bytes) => match self.runtime.block_on(service.import_from_bytes(
-                            provider,
-                            &bytes,
-                            password.as_deref(),
-                        )) {
-                            Ok(summary) => {
-                                apply_import_summary_to_report(&mut report, summary);
-                            }
-                            Err(err) => {
-                                let error = err.to_string();
-                                if has_password && import_error_bad_password(&error) {
-                                    let message = self.i18n.text("import-wrong-password-feedback");
-                                    self.import.feedback = Some(message.clone());
-                                    self.state.notification = Some(message);
-                                    self.notification_lifetime = NotificationLifetime::default();
-                                    cx.notify();
-                                    return;
-                                }
-                                if !has_password
-                                    && import_error_needs_password(&error)
-                                    && import_source_can_retry_with_password(source)
-                                {
-                                    self.import.modal_step = ImportModalStep::Password;
-                                    self.import.pending_paths = vec![path];
-                                    self.import.feedback = None;
-                                    self.import
-                                        .password
-                                        .update(cx, |input, cx| input.set_text("", cx));
-                                    self.set_import_password_visible(false, cx);
-                                    cx.notify();
-                                    return;
-                                }
-                                report.failed_files.push(import_failure_message(
-                                    source, &file_name, &error, &self.i18n,
-                                ));
-                            }
-                        },
-                        Err(err) => report.failed_files.push(self.i18n.text_with_two_str(
-                            "import-read-file-failed",
-                            "file",
-                            &file_name,
-                            "error",
-                            &err.to_string(),
-                        )),
-                    }
-                }
-
-                let detail = import_run_detail(&report, &self.i18n);
-                self.import.feedback = Some(detail.clone());
-                let notification = import_result_notification(&report, &self.i18n);
-                if report.imported > 0 {
-                    self.dismiss_modal(ActiveModalKind::Import);
-                    self.import.modal_step = ImportModalStep::SourcePicker;
-                    self.import.feedback = None;
-                    self.import.pending_paths.clear();
-                    self.import
-                        .password
-                        .update(cx, |input, cx| input.set_text("", cx));
-                    self.set_import_password_visible(false, cx);
-                    self.reload_after_syncable_local_change(notification, cx);
-                    self.notification_lifetime = NotificationLifetime::default();
-                } else {
-                    self.state.notification = Some(notification);
-                    self.notification_lifetime = NotificationLifetime::default();
-                }
+                let service = service.clone();
+                self.import.in_progress = true;
+                self.import.feedback = Some(self.i18n.text("status-working"));
+                let task = self
+                    .runtime
+                    .spawn(run_import_task(service, source, paths, password));
+                cx.spawn(async move |view: WeakEntity<RootView>, cx: &mut AsyncApp| {
+                    let result = task.await.map_err(|error| error.to_string());
+                    let _ = view.update(cx, |view, cx| {
+                        view.finish_import_task(source, result, cx);
+                    });
+                })
+                .detach();
             }
             Ok(_) => self.import.feedback = Some(self.i18n.text("notification-storage-not-ready")),
             Err(err) => self.import.feedback = Some(err.clone()),
         }
         cx.notify();
+    }
+
+    fn finish_import_task(
+        &mut self,
+        source: ImportSource,
+        result: Result<ImportTaskOutcome, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.import.in_progress = false;
+        match result {
+            Ok(ImportTaskOutcome::Complete {
+                mut report,
+                failures,
+            }) => {
+                report.failed_files.extend(
+                    failures
+                        .into_iter()
+                        .map(|failure| self.import_file_failure_message(source, failure)),
+                );
+                self.apply_import_report(report, cx);
+            }
+            Ok(ImportTaskOutcome::NeedsPassword(path)) => {
+                self.import.modal_step = ImportModalStep::Password;
+                self.import.pending_paths = vec![path];
+                self.import.feedback = None;
+                self.import
+                    .password
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.set_import_password_visible(false, cx);
+            }
+            Ok(ImportTaskOutcome::WrongPassword) => {
+                let message = self.i18n.text("import-wrong-password-feedback");
+                self.import.feedback = Some(message.clone());
+                self.state.notification = Some(message);
+                self.notification_lifetime = NotificationLifetime::default();
+            }
+            Err(error) => {
+                let message = self.i18n.text_with_two_str(
+                    "import-failure-generic",
+                    "file",
+                    import_source_label(source),
+                    "error",
+                    &error,
+                );
+                self.import.feedback = Some(message.clone());
+                self.state.notification = Some(message);
+                self.notification_lifetime = NotificationLifetime::default();
+            }
+        }
+        cx.notify();
+    }
+
+    fn import_file_failure_message(
+        &self,
+        source: ImportSource,
+        failure: ImportFileFailure,
+    ) -> String {
+        match failure {
+            ImportFileFailure::InvalidExtension(path) => {
+                import_source_extension_error(source, &path, &self.i18n).unwrap_or_else(|| {
+                    self.i18n.text_with_two_str(
+                        "import-provider-unsupported",
+                        "file",
+                        &display_file_name(&path),
+                        "source",
+                        import_source_label(source),
+                    )
+                })
+            }
+            ImportFileFailure::UnsupportedProvider(path) => self.i18n.text_with_two_str(
+                "import-provider-unsupported",
+                "file",
+                &display_file_name(&path),
+                "source",
+                import_source_label(source),
+            ),
+            ImportFileFailure::Read { path, error } => self.i18n.text_with_two_str(
+                "import-read-file-failed",
+                "file",
+                &display_file_name(&path),
+                "error",
+                &error,
+            ),
+            ImportFileFailure::Import { path, error } => {
+                import_failure_message(source, &display_file_name(&path), &error, &self.i18n)
+            }
+        }
+    }
+
+    fn apply_import_report(&mut self, report: ImportRunReport, cx: &mut Context<Self>) {
+        let detail = import_run_detail(&report, &self.i18n);
+        self.import.feedback = Some(detail);
+        let notification = import_result_notification(&report, &self.i18n);
+        if report.imported > 0 {
+            self.dismiss_modal(ActiveModalKind::Import);
+            self.import.modal_step = ImportModalStep::SourcePicker;
+            self.import.feedback = None;
+            self.import.pending_paths.clear();
+            self.import.camera_preview = None;
+            self.import
+                .password
+                .update(cx, |input, cx| input.set_text("", cx));
+            self.set_import_password_visible(false, cx);
+            self.reload_after_syncable_local_change(notification, cx);
+        } else {
+            self.state.notification = Some(notification);
+        }
+        self.notification_lifetime = NotificationLifetime::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_task_reports_invalid_extensions_without_reading_the_file() {
+        let runtime = Runtime::new().expect("test runtime should open");
+        let repository = runtime
+            .block_on(LibsqlItemRepository::open_in_memory())
+            .expect("in-memory repository should open");
+        let service = runtime
+            .block_on(LocalAuthenticatorService::open(
+                repository,
+                MemorySecretStore::default(),
+                false,
+            ))
+            .expect("test service should open");
+
+        let outcome = runtime.block_on(run_import_task(
+            service,
+            ImportSource::Aegis,
+            vec![PathBuf::from("not-an-aegis-export.bin")],
+            None,
+        ));
+
+        let ImportTaskOutcome::Complete { report, failures } = outcome else {
+            panic!("invalid extension should produce a completed report");
+        };
+        assert_eq!(report.files, 1);
+        assert_eq!(report.imported, 0);
+        assert_eq!(failures.len(), 1);
+        assert!(matches!(
+            &failures[0],
+            ImportFileFailure::InvalidExtension(path)
+                if path == &PathBuf::from("not-an-aegis-export.bin")
+        ));
     }
 }
