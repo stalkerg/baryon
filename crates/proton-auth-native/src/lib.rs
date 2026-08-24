@@ -13,6 +13,7 @@ pub mod account;
 pub mod api;
 pub mod auth;
 pub mod client;
+pub mod http;
 pub mod keys;
 pub mod secret;
 pub mod ser;

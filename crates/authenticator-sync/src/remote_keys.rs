@@ -7,7 +7,9 @@ use crate::crypto::{
 };
 use proton_auth_native::account::ProtonAccountClient;
 use proton_auth_native::auth::TokenRefreshError;
-use proton_auth_native::session::ProtonAPISession;
+use proton_auth_native::session::{
+    ProtonAPISession, ProtonKeyFailureKind, proton_key_failure_kind,
+};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -33,6 +35,20 @@ impl RemoteKeySyncError {
                 .is_some_and(TokenRefreshError::requires_reauthentication),
             Self::Crypto(error) => error.requires_proton_reauthentication(),
             Self::MissingUserKeys | Self::NoUsableRemoteKeys => false,
+        }
+    }
+
+    pub fn requires_proton_key_unlock(&self) -> bool {
+        match self {
+            Self::MissingUserKeys => true,
+            Self::Proton(error) => matches!(
+                proton_key_failure_kind(error),
+                Some(
+                    ProtonKeyFailureKind::PasswordRejected
+                        | ProtonKeyFailureKind::KeyPassphraseUnavailable
+                )
+            ),
+            Self::Api(_) | Self::Crypto(_) | Self::NoUsableRemoteKeys => false,
         }
     }
 }
@@ -87,6 +103,7 @@ pub async fn load_or_create_remote_encryption_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proton_auth_native::account::AccountKeyUnlockError;
 
     #[test]
     fn nested_native_refresh_errors_keep_their_terminal_category() {
@@ -101,5 +118,15 @@ mod tests {
             details: "connection timed out".to_string(),
         }));
         assert!(!network.requires_proton_reauthentication());
+    }
+
+    #[test]
+    fn typed_account_key_errors_require_an_unlock_prompt() {
+        let error = RemoteKeySyncError::Proton(anyhow::Error::new(
+            AccountKeyUnlockError::NoUnlockedUserKey,
+        ));
+
+        assert!(error.requires_proton_key_unlock());
+        assert!(!error.requires_proton_reauthentication());
     }
 }

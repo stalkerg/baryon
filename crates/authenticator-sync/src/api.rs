@@ -2,6 +2,7 @@
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use proton_auth_native::auth::TokenRefreshError;
+use proton_auth_native::http::{ProtonHttpError, ensure_successful_response};
 use proton_auth_native::session::ProtonAPISession;
 use reqwest::{Method, StatusCode, Url};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -17,6 +18,8 @@ pub enum AuthenticatorApiError {
     InvalidApiUrl(String),
     #[error("HTTP error: {0}")]
     Http(#[from] reqwest::Error),
+    #[error("Proton HTTP error: {0}")]
+    ProtonHttp(#[from] ProtonHttpError),
     #[error("Proton token refresh error: {0}")]
     TokenRefresh(#[from] TokenRefreshError),
     #[error("base64 error: {0}")]
@@ -40,7 +43,7 @@ impl AuthenticatorApiError {
         matches!(
             self,
             Self::TokenRefresh(error) if error.requires_reauthentication()
-        )
+        ) || matches!(self, Self::ProtonHttp(error) if error.requires_reauthentication())
     }
 }
 
@@ -246,10 +249,10 @@ impl AuthenticatorApiClient {
             self.build_request(session, method, path, &refreshed, body, query.as_ref())?
                 .send()
                 .await?
-                .error_for_status()?
         } else {
-            first.error_for_status()?
+            first
         };
+        let response = ensure_successful_response(response).await?;
 
         Ok(response.json::<T>().await?)
     }

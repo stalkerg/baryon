@@ -123,6 +123,10 @@ impl AppError {
             _ => false,
         }
     }
+
+    pub fn requires_proton_key_unlock(&self) -> bool {
+        matches!(self, Self::RemoteKeySync(error) if error.requires_proton_key_unlock())
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2366,6 +2370,14 @@ mod tests {
             },
         ));
         assert!(nested_api.requires_proton_reauthentication());
+    }
+
+    #[test]
+    fn missing_remote_sync_user_keys_require_an_unlock_prompt() {
+        let error = AppError::RemoteKeySync(RemoteKeySyncError::MissingUserKeys);
+
+        assert!(error.requires_proton_key_unlock());
+        assert!(!error.requires_proton_reauthentication());
     }
 
     #[derive(Clone, Copy, Debug)]

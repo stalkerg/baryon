@@ -7,7 +7,7 @@ use proton_auth_native::{
     client::ProtonClientOptions,
     secret::{InMemorySessionSecretCache, SessionSecretCache},
     ser::StoredCredentials,
-    session::ProtonAPISession,
+    session::{ProtonAPISession, ProtonKeyFailureKind, proton_key_failure_kind},
 };
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
@@ -171,6 +171,15 @@ pub enum ProtonSessionError {
     UnexpectedUserId { expected: String, actual: String },
     #[error("proton session error: {0}")]
     Proton(#[from] anyhow::Error),
+}
+
+impl ProtonSessionError {
+    pub fn proton_key_failure_kind(&self) -> Option<ProtonKeyFailureKind> {
+        match self {
+            Self::Proton(error) => proton_key_failure_kind(error),
+            _ => None,
+        }
+    }
 }
 
 fn ensure_expected_user_id(

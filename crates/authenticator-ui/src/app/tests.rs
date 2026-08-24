@@ -4,27 +4,28 @@ use super::{
     ComponentDialogRequest, DEFAULT_WINDOW_WIDTH, DigitStyle, IMPORT_SOURCE_ORDER,
     ISSUER_FALLBACK_GRADIENT_SLICES, ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportFailureReason,
     ImportRunReport, ImportSource, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime,
-    PROTON_SIGNUP_URL, ProtonAuthStatus, READY_SIDEBAR_WIDTH, ReadyTab, RootView, TOKEN_CARD_BASIS,
-    TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING,
-    TOKEN_GRID_SCROLLBAR_WIDTH, about_baryon_unofficial_note, about_baryon_version_label,
-    add_form_item_from_authenticator_uri, app_lock_detail, auto_proton_sync_action,
-    backup_settings_detail, bool_from_setting, bool_setting_value, compact_notification_error,
-    countdown_label, entry_form_payload_from_values, import_failure_message,
-    import_result_notification, import_run_detail, import_source_allows_multiple_files,
-    import_source_can_retry_with_password, import_source_extension_error, import_source_file_hint,
-    import_source_has_valid_extension, import_source_instruction, import_source_label,
-    import_source_provider_for_path, import_source_supported,
-    inferred_user_legacy_keyring_service_name, interpolate_rgba, issuer_fallback_background,
-    issuer_fallback_border, issuer_fallback_gradient_color, issuer_fallback_warm_bottom,
-    issuer_icon_url, issuer_initials, item_display_name, item_sync_indicator_enabled,
-    language_label, language_preference_label, last_backup_relative_label, localize_camera_error,
-    localize_camera_status, looks_like_supported_authenticator_uri, next_focus_index,
-    ordered_ids_after_drag_drop, ordered_ids_after_move, parse_keyring_fallback_service_names,
+    PROTON_SIGNUP_URL, ProtonAuthStatus, ProtonKeyFailureKind, READY_SIDEBAR_WIDTH, ReadyTab,
+    RootView, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP,
+    TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
+    about_baryon_unofficial_note, about_baryon_version_label, add_form_item_from_authenticator_uri,
+    app_lock_detail, auto_proton_sync_action, backup_settings_detail, bool_from_setting,
+    bool_setting_value, compact_notification_error, countdown_label,
+    entry_form_payload_from_values, import_failure_message, import_result_notification,
+    import_run_detail, import_source_allows_multiple_files, import_source_can_retry_with_password,
+    import_source_extension_error, import_source_file_hint, import_source_has_valid_extension,
+    import_source_instruction, import_source_label, import_source_provider_for_path,
+    import_source_supported, inferred_user_legacy_keyring_service_name, interpolate_rgba,
+    issuer_fallback_background, issuer_fallback_border, issuer_fallback_gradient_color,
+    issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
+    item_sync_indicator_enabled, language_label, language_preference_label,
+    last_backup_relative_label, localize_camera_error, localize_camera_status,
+    looks_like_supported_authenticator_uri, next_focus_index, ordered_ids_after_drag_drop,
+    ordered_ids_after_move, parse_keyring_fallback_service_names,
     preferred_ui_font_family_for_language, privacy_overlay_visible,
     proton_key_unlock_failure_notification, proton_sync_intro_visible, proton_sync_now_visible,
-    proton_sync_toggle_checked, proton_sync_toggle_loading, requires_proton_key_unlock,
-    selected_token_index, settings_row_has_separator, sync_summary_message, text_input_theme,
-    theme_is_light, token_drag_autoscroll_delta,
+    proton_sync_toggle_checked, proton_sync_toggle_loading, selected_token_index,
+    settings_row_has_separator, sync_summary_message, text_input_theme, theme_is_light,
+    token_drag_autoscroll_delta,
 };
 use crate::i18n::{I18n, LanguagePreference};
 use crate::state::{AppStatus, AuthenticatorItemViewModel};
@@ -1303,29 +1304,10 @@ fn sync_summary_message_reports_counts() {
 }
 
 #[test]
-fn key_unlock_detection_matches_proton_key_errors() {
-    assert!(requires_proton_key_unlock(
-        "Proton account has no unlocked user keys for Authenticator sync"
-    ));
-    assert!(requires_proton_key_unlock(
-        "At least one active user key exists, but none could be unlocked"
-    ));
-    assert!(requires_proton_key_unlock(
-        "unable to locate passphrase for user key EXconz8a"
-    ));
-    assert!(requires_proton_key_unlock(
-        "No passphrase found for address key EXconz8a"
-    ));
-    assert!(requires_proton_key_unlock(
-        "unable to unlock an active Proton user key with provided password"
-    ));
-    assert!(!requires_proton_key_unlock("network timeout"));
-}
-
-#[test]
 fn key_unlock_failure_notification_hides_technical_key_ids() {
     let i18n = I18n::new(LanguagePreference::English);
     let message = proton_key_unlock_failure_notification(
+        Some(ProtonKeyFailureKind::KeyPassphraseUnavailable),
         "unable to locate passphrase for user key EXconz8aLRZhGm2wIInMhWSRjxuG8nddol3rW-WYltPOdKnKZLd8jKQ5saS5YVskokX0i0g-KOfFjNcrVrD1DQ==",
         &i18n,
     );
@@ -1340,7 +1322,7 @@ fn key_unlock_failure_notification_hides_technical_key_ids() {
 fn key_unlock_failure_notification_preserves_http_errors_compactly() {
     let i18n = I18n::new(LanguagePreference::English);
     let raw = "HTTP status client error (422 Unprocessable Entity) for url (https://drive-api.proton.me/core/v4/keys/salts): {\"Code\":1234,\"Error\":\"Example\"}";
-    let message = proton_key_unlock_failure_notification(raw, &i18n);
+    let message = proton_key_unlock_failure_notification(None, raw, &i18n);
 
     assert!(message.contains("422"));
     assert!(message.contains("core/v4/keys/salts"));
@@ -1351,8 +1333,11 @@ fn key_unlock_failure_notification_preserves_http_errors_compactly() {
 #[test]
 fn key_unlock_failure_notification_names_wrong_proton_password() {
     let i18n = I18n::new(LanguagePreference::English);
-    let raw = "HTTP status client error (422 Unprocessable Entity) for url (https://drive-api.proton.me/core/v4/users/unlock): {\"Code\":8002,\"Error\":\"Incorrect login credentials\"}";
-    let message = proton_key_unlock_failure_notification(raw, &i18n);
+    let message = proton_key_unlock_failure_notification(
+        Some(ProtonKeyFailureKind::PasswordRejected),
+        "server wording is allowed to change",
+        &i18n,
+    );
 
     assert_eq!(message, "Proton password was not accepted. Try again.");
 }

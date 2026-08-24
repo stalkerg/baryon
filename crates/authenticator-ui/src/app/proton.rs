@@ -143,14 +143,16 @@ impl RootView {
             service
                 .replay_pending_order_with_proton(&mut session)
                 .await
-                .map_err(|err| err.to_string())
+                .map_err(ProtonSyncTaskError::Sync)
         });
         let view = cx.entity();
         window
             .spawn(cx, async move |cx| {
                 let result = match task.await {
                     Ok(result) => result,
-                    Err(err) => Err(format!("Proton reorder task failed: {err}")),
+                    Err(err) => Err(ProtonSyncTaskError::Task(format!(
+                        "Proton reorder task failed: {err}"
+                    ))),
                 };
                 let _ = cx.update(|_, cx| {
                     view.update(cx, |view, cx| {
@@ -163,7 +165,7 @@ impl RootView {
 
     fn finish_proton_reorder(
         &mut self,
-        result: Result<PendingOrderReplay, String>,
+        result: Result<PendingOrderReplay, ProtonSyncTaskError>,
         cx: &mut Context<Self>,
     ) {
         self.proton.sync_in_progress = false;
@@ -187,7 +189,8 @@ impl RootView {
                 );
             }
             Ok(_) => {}
-            Err(message) => {
+            Err(error) => {
+                let message = error.to_string();
                 self.state.notification = Some(self.i18n.text_with_str(
                     "notification-reorder-proton-failed",
                     "message",
@@ -250,8 +253,10 @@ impl RootView {
         window
             .spawn(cx, async move |cx| {
                 let result = match task.await {
-                    Ok(result) => result.map_err(|err| err.to_string()),
-                    Err(err) => Err(format!("Proton sign-in task failed: {err}")),
+                    Ok(result) => result.map_err(ProtonSessionTaskError::Session),
+                    Err(err) => Err(ProtonSessionTaskError::Task(format!(
+                        "Proton sign-in task failed: {err}"
+                    ))),
                 };
                 let _ = cx.update(|_, cx| {
                     view.update(cx, |view, cx| {
@@ -266,7 +271,7 @@ impl RootView {
     fn finish_proton_login(
         &mut self,
         username: String,
-        result: Result<ProtonLoginOutcome, String>,
+        result: Result<ProtonLoginOutcome, ProtonSessionTaskError>,
         cx: &mut Context<Self>,
     ) {
         match result {
@@ -293,7 +298,8 @@ impl RootView {
                 self.state.notification =
                     Some(self.i18n.text("notification-enter-proton-2fa-full"));
             }
-            Err(message) => {
+            Err(error) => {
+                let message = error.to_string();
                 self.proton.clear_session();
                 self.proton.key_unlock_required = false;
                 self.proton.auth_status = ProtonAuthStatus::Error {
@@ -367,16 +373,16 @@ impl RootView {
                 Err(err) => ProtonSecondFactorTaskResult::Failed {
                     pending,
                     username,
-                    message: err.to_string(),
+                    error: err,
                 },
             }
         });
         let view = cx.entity();
         window
             .spawn(cx, async move |cx| {
-                let result = task
-                    .await
-                    .map_err(|err| format!("Proton 2FA task failed: {err}"));
+                let result = task.await.map_err(|err| {
+                    ProtonSessionTaskError::Task(format!("Proton 2FA task failed: {err}"))
+                });
                 let _ = cx.update(|_, cx| {
                     view.update(cx, |view, cx| {
                         view.finish_proton_second_factor(result, cx);
@@ -389,7 +395,7 @@ impl RootView {
 
     fn finish_proton_second_factor(
         &mut self,
-        result: Result<ProtonSecondFactorTaskResult, String>,
+        result: Result<ProtonSecondFactorTaskResult, ProtonSessionTaskError>,
         cx: &mut Context<Self>,
     ) {
         match result {
@@ -410,8 +416,10 @@ impl RootView {
             Ok(ProtonSecondFactorTaskResult::Failed {
                 pending,
                 username,
-                message,
+                error,
             }) => {
+                let key_failure_kind = error.proton_key_failure_kind();
+                let message = error.to_string();
                 let compact_error = compact_notification_error(&message, &self.i18n);
                 tracing::warn!(
                     second_factor_accepted = pending.second_factor_was_accepted(),
@@ -423,10 +431,22 @@ impl RootView {
                     let session = pending.into_session();
                     let username = session.username.clone();
                     self.proton.set_session(session);
-                    self.proton.key_unlock_required = requires_proton_key_unlock(&message);
+                    self.proton.key_unlock_required = matches!(
+                        key_failure_kind,
+                        Some(
+                            ProtonKeyFailureKind::PasswordRejected
+                                | ProtonKeyFailureKind::KeyPassphraseUnavailable
+                        )
+                    );
                     self.proton.auth_status = ProtonAuthStatus::Authenticated { username };
-                    let feedback = if self.proton.key_unlock_required {
-                        proton_key_unlock_failure_notification(&message, &self.i18n)
+                    let feedback = if self.proton.key_unlock_required
+                        || key_failure_kind == Some(ProtonKeyFailureKind::ReauthenticationRequired)
+                    {
+                        proton_key_unlock_failure_notification(
+                            key_failure_kind,
+                            &message,
+                            &self.i18n,
+                        )
                     } else {
                         self.i18n.text_with_str(
                             "notification-proton-2fa-accepted-setup-failed",
@@ -449,7 +469,8 @@ impl RootView {
                     self.state.notification = Some(feedback);
                 }
             }
-            Err(message) => {
+            Err(error) => {
+                let message = error.to_string();
                 self.proton.clear_session();
                 self.proton.key_unlock_required = false;
                 self.proton.auth_status = ProtonAuthStatus::Error {
@@ -552,25 +573,38 @@ impl RootView {
             let mut report = ProtonSyncDisableReport::default();
             if let Some(mut session) = session {
                 report.final_sync_attempted = true;
-                report.final_sync_completed = service.sync_with_proton(&mut session).await.is_ok();
-                report.remote_sign_out_completed =
-                    session.end_from_session().await.unwrap_or(false);
+                report.final_sync_completed = match service.sync_with_proton(&mut session).await {
+                    Ok(_) => true,
+                    Err(error) => {
+                        tracing::warn!(%error, "final Proton sync before sign-out failed");
+                        false
+                    }
+                };
+                report.remote_sign_out_completed = match session.end_from_session().await {
+                    Ok(completed) => completed,
+                    Err(error) => {
+                        tracing::warn!(%error, "remote Proton sign-out failed");
+                        false
+                    }
+                };
             }
             service
                 .disconnect_proton_sync_state()
                 .await
-                .map_err(|err| format!("failed to clear local Proton sync state: {err}"))?;
+                .map_err(ProtonSyncDisableTaskError::Disconnect)?;
             session_service
                 .sign_out()
-                .map_err(|err| format!("failed to remove Proton session: {err}"))?;
-            Ok::<_, String>(report)
+                .map_err(ProtonSyncDisableTaskError::Session)?;
+            Ok::<_, ProtonSyncDisableTaskError>(report)
         });
         let view = cx.entity();
         window
             .spawn(cx, async move |cx| {
                 let result = match task.await {
                     Ok(result) => result,
-                    Err(err) => Err(format!("Proton sync-disable task failed: {err}")),
+                    Err(err) => Err(ProtonSyncDisableTaskError::Task(format!(
+                        "Proton sync-disable task failed: {err}"
+                    ))),
                 };
                 let _ = cx.update(|_, cx| {
                     view.update(cx, |view, cx| {
@@ -771,7 +805,7 @@ impl RootView {
                         .key_password
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.refresh_codes(Some(feedback));
-                } else if requires_proton_key_unlock(&message) {
+                } else if error.requires_proton_key_unlock() {
                     self.proton.key_unlock_required = true;
                     self.activate_modal(ActiveModal::Sync);
                     self.ready_tab = ReadyTab::Settings;
@@ -848,14 +882,16 @@ impl RootView {
                 .unlock_account_keys(&mut session, &password)
                 .await
                 .map(|_| session)
-                .map_err(|err| err.to_string())
+                .map_err(ProtonSessionTaskError::Session)
         });
         let view = cx.entity();
         window
             .spawn(cx, async move |cx| {
                 let result = match task.await {
                     Ok(result) => result,
-                    Err(err) => Err(format!("Proton key-unlock task failed: {err}")),
+                    Err(err) => Err(ProtonSessionTaskError::Task(format!(
+                        "Proton key-unlock task failed: {err}"
+                    ))),
                 };
                 let _ = cx.update(|_, cx| {
                     view.update(cx, |view, cx| {
@@ -869,7 +905,7 @@ impl RootView {
 
     fn finish_proton_key_unlock(
         &mut self,
-        result: Result<ProtonAPISession, String>,
+        result: Result<ProtonAPISession, ProtonSessionTaskError>,
         cx: &mut Context<Self>,
     ) {
         match result {
@@ -882,7 +918,9 @@ impl RootView {
                 self.state.notification = Some(self.i18n.text("notification-proton-keys-unlocked"));
                 self.start_proton_sync(cx);
             }
-            Err(message) => {
+            Err(error) => {
+                let kind = error.proton_key_failure_kind();
+                let message = error.to_string();
                 tracing::warn!("Proton key unlock failed: {message}");
                 let username = self
                     .proton
@@ -891,7 +929,7 @@ impl RootView {
                     .unwrap_or_else(|| self.i18n.text("proton-account-fallback"));
                 self.proton.key_unlock_required = true;
                 self.proton.auth_status = ProtonAuthStatus::Authenticated { username };
-                let feedback = proton_key_unlock_failure_notification(&message, &self.i18n);
+                let feedback = proton_key_unlock_failure_notification(kind, &message, &self.i18n);
                 self.proton.auth_feedback = Some(feedback.clone());
                 self.state.notification = Some(feedback);
                 self.autofocused_password_prompt = None;
@@ -902,7 +940,7 @@ impl RootView {
 
     fn finish_proton_sign_out(
         &mut self,
-        result: Result<ProtonSyncDisableReport, String>,
+        result: Result<ProtonSyncDisableReport, ProtonSyncDisableTaskError>,
         cx: &mut Context<Self>,
     ) {
         match result {
@@ -924,7 +962,8 @@ impl RootView {
                 }
                 self.reload_current_items(format!("{}.", parts.join("; ")));
             }
-            Err(message) => {
+            Err(error) => {
+                let message = error.to_string();
                 self.proton.auth_status = ProtonAuthStatus::Error {
                     message: message.clone(),
                 };

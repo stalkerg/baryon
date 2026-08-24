@@ -50,7 +50,8 @@ use authenticator_security::MemorySecretStore;
 use authenticator_security::StorageKeySource;
 use authenticator_storage::LibsqlItemRepository;
 use authenticator_sync::{
-    PendingSecondFactorSession, ProtonAPISession, ProtonLoginOutcome, ProtonSessionService,
+    PendingSecondFactorSession, ProtonAPISession, ProtonKeyFailureKind, ProtonLoginOutcome,
+    ProtonSessionError, ProtonSessionService,
 };
 use directories::{ProjectDirs, UserDirs};
 use gpui::{
@@ -588,33 +589,22 @@ fn text_input_theme(theme: Theme) -> TextInputTheme {
     }
 }
 
-fn requires_proton_key_unlock(message: &str) -> bool {
-    let message = message.to_ascii_lowercase();
-    message.contains("no unlocked user keys")
-        || message.contains("none could be unlocked")
-        || message.contains("unable to unlock")
-        || message.contains("unable to locate passphrase")
-        || message.contains("no passphrase found")
-}
-
-fn proton_key_unlock_failure_notification(message: &str, i18n: &I18n) -> String {
-    let lower = message.to_ascii_lowercase();
-    if lower.contains("none could be unlocked")
-        || lower.contains("unable to unlock")
-        || lower.contains("passphrase")
-        || lower.contains("no unlocked user keys")
-    {
-        i18n.text("proton-key-unlock-failed-password")
-    } else if lower.contains("incorrect login credentials") || lower.contains("\"code\":8002") {
-        i18n.text("proton-password-not-accepted")
-    } else if lower.contains("missingscopes") && lower.contains("locked") {
-        i18n.text("proton-reauth-required")
-    } else {
-        i18n.text_with_str(
+fn proton_key_unlock_failure_notification(
+    kind: Option<ProtonKeyFailureKind>,
+    message: &str,
+    i18n: &I18n,
+) -> String {
+    match kind {
+        Some(ProtonKeyFailureKind::KeyPassphraseUnavailable) => {
+            i18n.text("proton-key-unlock-failed-password")
+        }
+        Some(ProtonKeyFailureKind::PasswordRejected) => i18n.text("proton-password-not-accepted"),
+        Some(ProtonKeyFailureKind::ReauthenticationRequired) => i18n.text("proton-reauth-required"),
+        None => i18n.text_with_str(
             "proton-key-unlock-failed-generic",
             "error",
             &compact_notification_error(message, i18n),
-        )
+        ),
     }
 }
 
@@ -1060,8 +1050,32 @@ enum ProtonSecondFactorTaskResult {
     Failed {
         pending: PendingSecondFactorSession,
         username: String,
-        message: String,
+        error: ProtonSessionError,
     },
+}
+
+#[derive(Debug)]
+enum ProtonSessionTaskError {
+    Session(ProtonSessionError),
+    Task(String),
+}
+
+impl ProtonSessionTaskError {
+    fn proton_key_failure_kind(&self) -> Option<ProtonKeyFailureKind> {
+        match self {
+            Self::Session(error) => error.proton_key_failure_kind(),
+            Self::Task(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ProtonSessionTaskError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Session(error) => error.fmt(formatter),
+            Self::Task(message) => formatter.write_str(message),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1077,12 +1091,38 @@ impl ProtonSyncTaskError {
             Self::Sync(error) if error.requires_proton_reauthentication()
         )
     }
+
+    fn requires_proton_key_unlock(&self) -> bool {
+        matches!(self, Self::Sync(error) if error.requires_proton_key_unlock())
+    }
 }
 
 impl std::fmt::Display for ProtonSyncTaskError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Sync(error) => error.fmt(formatter),
+            Self::Task(message) => formatter.write_str(message),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum ProtonSyncDisableTaskError {
+    Disconnect(AppError),
+    Session(ProtonSessionError),
+    Task(String),
+}
+
+impl std::fmt::Display for ProtonSyncDisableTaskError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Disconnect(error) => {
+                write!(
+                    formatter,
+                    "failed to clear local Proton sync state: {error}"
+                )
+            }
+            Self::Session(error) => write!(formatter, "failed to remove Proton session: {error}"),
             Self::Task(message) => formatter.write_str(message),
         }
     }

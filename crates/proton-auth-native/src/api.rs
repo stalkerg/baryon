@@ -7,6 +7,7 @@
 pub mod response;
 
 use serde::{Deserialize, Deserializer};
+use thiserror::Error;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ApiResponse {
@@ -25,7 +26,7 @@ impl ApiResponse {
         self.code
     }
 
-    pub fn ensure_success(&self) -> anyhow::Result<()> {
+    pub fn ensure_success(&self) -> Result<(), ApiResponseError> {
         if self.is_success() {
             return Ok(());
         }
@@ -34,8 +35,25 @@ impl ApiResponse {
             .error_message
             .as_deref()
             .filter(|message| !message.trim().is_empty())
-            .unwrap_or("Proton API request failed");
-        anyhow::bail!("{message} (Proton response code {:?})", self.code)
+            .unwrap_or("Proton API request failed")
+            .to_string();
+        Err(ApiResponseError {
+            code: self.code,
+            message,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[error("{message} (Proton response code {code:?})")]
+pub struct ApiResponseError {
+    code: ResponseCode,
+    message: String,
+}
+
+impl ApiResponseError {
+    pub fn code(&self) -> ResponseCode {
+        self.code
     }
 }
 

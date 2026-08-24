@@ -19,7 +19,9 @@ pub use operations::{
     LocalSyncEntry, RemoteSyncEntry, SyncError, SyncOperation, calculate_sync_operations,
 };
 pub use proton_auth_native::auth::TokenRefreshError;
-pub use proton_auth_native::session::{ProtonAPISession, SessionAuthenticationError};
+pub use proton_auth_native::session::{
+    ProtonAPISession, ProtonKeyFailureKind, SessionAuthenticationError,
+};
 pub use remote_keys::{
     RemoteKeySyncError, RemoteKeySyncSummary, load_or_create_remote_encryption_keys,
 };

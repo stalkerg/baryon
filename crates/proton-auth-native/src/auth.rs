@@ -22,6 +22,7 @@ use crate::{
             SessionInitiationResponse, SrpUnlockResponse,
         },
     },
+    http::{ensure_successful_response, read_response_text, sanitize_error_body},
     utils::endpoint,
 };
 
@@ -252,107 +253,6 @@ impl DefaultAuthenticationApiClient {
         headers.insert("x-pm-uid", HeaderValue::from_str(session_id.raw())?);
         Ok(headers)
     }
-
-    async fn error_for_status_with_body(
-        response: reqwest::Response,
-    ) -> anyhow::Result<reqwest::Response> {
-        let status = response.status();
-        if status.is_success() {
-            return Ok(response);
-        }
-
-        let url = response.url().clone();
-        let body = response
-            .text()
-            .await
-            .unwrap_or_else(|error| format!("<failed to read response body: {error}>"));
-        let body = truncate_error_body(&redact_error_body(&body));
-
-        if status.is_client_error() {
-            anyhow::bail!("HTTP status client error ({status}) for url ({url}): {body}");
-        } else if status.is_server_error() {
-            anyhow::bail!("HTTP status server error ({status}) for url ({url}): {body}");
-        } else {
-            anyhow::bail!("HTTP status error ({status}) for url ({url}): {body}");
-        }
-    }
-}
-
-pub(crate) fn truncate_error_body(body: &str) -> String {
-    const MAX_ERROR_BODY_LEN: usize = 2048;
-    if body.len() <= MAX_ERROR_BODY_LEN {
-        return body.to_string();
-    }
-
-    let truncate_at = body
-        .char_indices()
-        .map(|(index, _)| index)
-        .take_while(|index| *index <= MAX_ERROR_BODY_LEN)
-        .last()
-        .unwrap_or(0);
-    let mut truncated = body[..truncate_at].to_string();
-    truncated.push_str("…<truncated>");
-    truncated
-}
-
-pub(crate) fn redact_error_body(body: &str) -> String {
-    match serde_json::from_str::<serde_json::Value>(body) {
-        Ok(mut value) => {
-            redact_json_value(&mut value);
-            serde_json::to_string(&value)
-                .unwrap_or_else(|_| "<redacted unparsable error body>".to_string())
-        }
-        Err(_) => {
-            if may_contain_secret(body) {
-                "<redacted potentially sensitive error body>".to_string()
-            } else {
-                body.to_string()
-            }
-        }
-    }
-}
-
-fn redact_json_value(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(map) => {
-            for (key, value) in map.iter_mut() {
-                if is_sensitive_json_key(key) {
-                    *value = serde_json::Value::String("<redacted>".to_string());
-                } else {
-                    redact_json_value(value);
-                }
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                redact_json_value(item);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn is_sensitive_json_key(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    key.contains("token")
-        || key.contains("secret")
-        || key.contains("key")
-        || key.contains("proof")
-        || key.contains("password")
-        || key.contains("passphrase")
-        || key == "authorization"
-        || key == "uid"
-}
-
-fn may_contain_secret(body: &str) -> bool {
-    let body = body.to_ascii_lowercase();
-    body.contains("token")
-        || body.contains("secret")
-        || body.contains("key")
-        || body.contains("proof")
-        || body.contains("password")
-        || body.contains("passphrase")
-        || body.contains("authorization")
 }
 
 #[derive(Serialize)]
@@ -422,7 +322,7 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
             .body(serde_json::to_vec(&SessionInitiationRequest { username })?)
             .send()
             .await?;
-        let response = Self::error_for_status_with_body(response).await?;
+        let response = ensure_successful_response(response).await?;
         crate::utils::decode_json::<SessionInitiationResponse>(response).await
     }
 
@@ -453,7 +353,7 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
             .body(serde_json::to_vec(&request)?)
             .send()
             .await?;
-        let response = Self::error_for_status_with_body(response).await?;
+        let response = ensure_successful_response(response).await?;
         crate::utils::decode_json::<AuthenticationResponse>(response).await
     }
 
@@ -475,7 +375,7 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
             "received Proton two-factor validation response status={}",
             response.status()
         );
-        let response = Self::error_for_status_with_body(response).await?;
+        let response = ensure_successful_response(response).await?;
         let response = crate::utils::decode_json::<ScopesResponse>(response).await?;
         response.response.ensure_success()?;
         Ok(response)
@@ -492,7 +392,7 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
             .headers(Self::auth_headers(&session_id, &access_token)?)
             .send()
             .await?;
-        let response = Self::error_for_status_with_body(response).await?;
+        let response = ensure_successful_response(response).await?;
         crate::utils::decode_json::<ApiResponse>(response).await
     }
 
@@ -535,9 +435,10 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
                 details: error.to_string(),
             })?;
 
-        let status = response.status();
-        let url = response.url().clone();
-        let response_body = match response.text().await {
+        let response = read_response_text(response).await;
+        let status = response.status;
+        let url = response.url;
+        let response_body = match response.body {
             Ok(body) => body,
             Err(error) if status == StatusCode::UNAUTHORIZED => {
                 return Err(TokenRefreshError::ReauthenticationRequired {
@@ -555,7 +456,7 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
 
         let api_response = serde_json::from_str::<ApiResponse>(&response_body).ok();
         let response_code = api_response.as_ref().map(ApiResponse::code);
-        let safe_body = truncate_error_body(&redact_error_body(&response_body));
+        let safe_body = sanitize_error_body(&response_body);
         let details = format!("response from {url}: {safe_body}");
 
         if !status.is_success()
@@ -596,7 +497,7 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
             .body(serde_json::to_vec(&request)?)
             .send()
             .await?;
-        let response = Self::error_for_status_with_body(response).await?;
+        let response = ensure_successful_response(response).await?;
         crate::utils::decode_json::<SessionInitiationResponse>(response).await
     }
 
@@ -621,7 +522,7 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
             .body(serde_json::to_vec(&request)?)
             .send()
             .await?;
-        let response = Self::error_for_status_with_body(response).await?;
+        let response = ensure_successful_response(response).await?;
         let response = crate::utils::decode_json::<SrpUnlockResponse>(response).await?;
 
         let Some(server_proof) = response.server_proof.as_deref() else {

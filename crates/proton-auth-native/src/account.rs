@@ -9,7 +9,18 @@ use crate::session::ProtonAPISession;
 use crate::users::{DefaultUsersApiClient, UserKeyDto, UserResponse, UsersApiClient};
 use proton_rpgp::{AccessKeyInfo, DataEncoding, LockedPrivateKey, PrivateKey};
 use std::sync::Arc;
+use thiserror::Error;
 use tokio::sync::RwLock;
+
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+pub enum AccountKeyUnlockError {
+    #[error("Proton user response did not contain a user")]
+    MissingUser,
+    #[error("no active Proton user key found")]
+    NoActiveUserKey,
+    #[error("active Proton user keys could not be unlocked")]
+    NoUnlockedUserKey,
+}
 
 pub struct ProtonAccountClient {
     users: Arc<dyn UsersApiClient>,
@@ -53,7 +64,7 @@ async fn unlock_user_keys_from_response(
 
     for key in response
         .user
-        .ok_or_else(|| anyhow::anyhow!("unable to get keys from user"))?
+        .ok_or(AccountKeyUnlockError::MissingUser)?
         .keys
     {
         if !key.is_active {
@@ -130,14 +141,12 @@ async fn unlock_user_keys_from_response(
     );
 
     if unlocked.is_empty() {
-        anyhow::bail!(
-            "{}",
-            if active_key_found {
-                "At least one active user key exists, but none could be unlocked"
-            } else {
-                "No active user key found"
-            }
-        );
+        return Err(if active_key_found {
+            AccountKeyUnlockError::NoUnlockedUserKey
+        } else {
+            AccountKeyUnlockError::NoActiveUserKey
+        }
+        .into());
     }
 
     Ok(unlocked)
@@ -287,6 +296,32 @@ mod tests {
                 .await
                 .unwrap(),
             Some(b"derived".to_vec())
+        );
+    }
+
+    #[tokio::test]
+    async fn user_key_failures_keep_a_typed_unlock_category() {
+        let response: UserResponse = serde_json::from_value(serde_json::json!({
+            "Code": 1000,
+            "User": {
+                "Keys": [
+                    {
+                        "ID": "active",
+                        "PrivateKey": locked_private_key_armored(b"expected-passphrase"),
+                        "Active": 1
+                    }
+                ]
+            }
+        }))
+        .unwrap();
+
+        let error = unlock_user_keys_from_response(response, &InMemorySessionSecretCache::new())
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error.downcast_ref::<AccountKeyUnlockError>(),
+            Some(&AccountKeyUnlockError::NoUnlockedUserKey)
         );
     }
 }

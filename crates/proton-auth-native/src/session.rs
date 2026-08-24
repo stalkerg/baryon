@@ -11,8 +11,10 @@ use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue};
 use thiserror::Error;
 
-use crate::account::ProtonAccountClient;
+use crate::account::{AccountKeyUnlockError, ProtonAccountClient};
 use crate::api::response::SessionInitiationResponse;
+use crate::api::{ApiResponseError, ResponseCode};
+use crate::http::ProtonHttpError;
 use crate::keys::{DefaultKeysApiClient, KeysApiClient};
 use crate::secret::{InMemorySessionSecretCache, SessionSecretCache};
 use crate::ser::StoredCredentials;
@@ -44,6 +46,44 @@ impl SessionAuthenticationError {
             Self::TokenRefresh(error) if error.requires_reauthentication()
         )
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProtonKeyFailureKind {
+    PasswordRejected,
+    KeyPassphraseUnavailable,
+    ReauthenticationRequired,
+}
+
+pub fn proton_key_failure_kind(error: &anyhow::Error) -> Option<ProtonKeyFailureKind> {
+    if error
+        .downcast_ref::<ProtonHttpError>()
+        .is_some_and(ProtonHttpError::is_incorrect_login_credentials)
+        || error
+            .downcast_ref::<ApiResponseError>()
+            .is_some_and(|error| error.code() == ResponseCode::IncorrectLoginCredentials)
+    {
+        return Some(ProtonKeyFailureKind::PasswordRejected);
+    }
+
+    if matches!(
+        error.downcast_ref::<AccountKeyUnlockError>(),
+        Some(AccountKeyUnlockError::NoUnlockedUserKey)
+    ) {
+        return Some(ProtonKeyFailureKind::KeyPassphraseUnavailable);
+    }
+
+    if error
+        .downcast_ref::<TokenRefreshError>()
+        .is_some_and(TokenRefreshError::requires_reauthentication)
+        || error
+            .downcast_ref::<ProtonHttpError>()
+            .is_some_and(ProtonHttpError::requires_reauthentication)
+    {
+        return Some(ProtonKeyFailureKind::ReauthenticationRequired);
+    }
+
+    None
 }
 
 /// Stored tokens and session information for Proton API calls.
@@ -576,6 +616,25 @@ impl ProtonAPISession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_failure_classification_uses_typed_error_sources() {
+        let response: crate::api::ApiResponse = serde_json::from_str(
+            r#"{"Code":8002,"Error":"server wording is not part of classification"}"#,
+        )
+        .unwrap();
+        let password_error = anyhow::Error::new(response.ensure_success().unwrap_err());
+        assert_eq!(
+            proton_key_failure_kind(&password_error),
+            Some(ProtonKeyFailureKind::PasswordRejected)
+        );
+
+        let key_error = anyhow::Error::new(AccountKeyUnlockError::NoUnlockedUserKey);
+        assert_eq!(
+            proton_key_failure_kind(&key_error),
+            Some(ProtonKeyFailureKind::KeyPassphraseUnavailable)
+        );
+    }
 
     fn credentials() -> StoredCredentials {
         StoredCredentials::new(
