@@ -9,7 +9,6 @@ pub mod response;
 use serde::{Deserialize, Deserializer};
 
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
 pub struct ApiResponse {
     #[serde(rename = "Code", alias = "code")]
     code: ResponseCode,
@@ -18,9 +17,12 @@ pub struct ApiResponse {
 }
 
 impl ApiResponse {
-    #[allow(dead_code)]
     pub fn is_success(&self) -> bool {
         self.code == ResponseCode::Success
+    }
+
+    pub fn code(&self) -> ResponseCode {
+        self.code
     }
 
     pub fn ensure_success(&self) -> anyhow::Result<()> {
@@ -37,7 +39,7 @@ impl ApiResponse {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum ResponseCode {
     Unknown(i64),
     Unauthorized,

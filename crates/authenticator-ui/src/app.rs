@@ -36,7 +36,7 @@ use crate::preferences::DigitStyle;
 use crate::state::{AppStatus, AuthenticatorAppState, AuthenticatorItemViewModel, unix_now};
 use crate::theme::{Theme, ThemeMode};
 use authenticator_app::{
-    ImportProvider, LocalAuthenticatorService, PendingOrderReplay, SyncSummary,
+    AppError, ImportProvider, LocalAuthenticatorService, PendingOrderReplay, SyncSummary,
 };
 use authenticator_domain::{AuthenticatorItem, EntryType, ItemUpdate, NewItem, OtpAlgorithm};
 use authenticator_security::{KeyringSecretStore, StorageKeySource};
@@ -556,11 +556,6 @@ fn requires_proton_key_unlock(message: &str) -> bool {
         || message.contains("unable to unlock")
         || message.contains("unable to locate passphrase")
         || message.contains("no passphrase found")
-}
-
-fn requires_proton_reauthentication(message: &str) -> bool {
-    let message = message.to_ascii_lowercase();
-    message.contains("session expired") || message.contains("invalid refresh token")
 }
 
 fn proton_key_unlock_failure_notification(message: &str, i18n: &I18n) -> String {
@@ -1181,6 +1176,30 @@ enum ProtonSecondFactorTaskResult {
         username: String,
         message: String,
     },
+}
+
+#[derive(Debug)]
+enum ProtonSyncTaskError {
+    Sync(AppError),
+    Task(String),
+}
+
+impl ProtonSyncTaskError {
+    fn requires_reauthentication(&self) -> bool {
+        matches!(
+            self,
+            Self::Sync(error) if error.requires_proton_reauthentication()
+        )
+    }
+}
+
+impl std::fmt::Display for ProtonSyncTaskError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sync(error) => error.fmt(formatter),
+            Self::Task(message) => formatter.write_str(message),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -5344,15 +5363,14 @@ impl RootView {
 
         let task = self.runtime.spawn(async move {
             let mut session = session;
-            service
-                .sync_with_proton(&mut session)
-                .await
-                .map_err(|err| err.to_string())
+            service.sync_with_proton(&mut session).await
         });
         cx.spawn(async move |view: WeakEntity<RootView>, cx: &mut AsyncApp| {
             let result = match task.await {
-                Ok(result) => result,
-                Err(err) => Err(format!("Proton sync task failed: {err}")),
+                Ok(result) => result.map_err(ProtonSyncTaskError::Sync),
+                Err(err) => Err(ProtonSyncTaskError::Task(format!(
+                    "Proton sync task failed: {err}"
+                ))),
             };
             let _ = view.update(cx, |view, cx| {
                 view.finish_proton_sync(result, cx);
@@ -5371,7 +5389,11 @@ impl RootView {
         cx.notify();
     }
 
-    fn finish_proton_sync(&mut self, result: Result<SyncSummary, String>, cx: &mut Context<Self>) {
+    fn finish_proton_sync(
+        &mut self,
+        result: Result<SyncSummary, ProtonSyncTaskError>,
+        cx: &mut Context<Self>,
+    ) {
         self.proton_sync_in_progress = false;
         let run_queued_sync = match result {
             Ok(summary) => {
@@ -5402,9 +5424,10 @@ impl RootView {
                 self.reload_current_items(sync_summary_message(&summary, &self.i18n));
                 true
             }
-            Err(message) => {
+            Err(error) => {
+                let message = error.to_string();
                 tracing::warn!(error = %message, "Proton Authenticator sync failed");
-                if requires_proton_reauthentication(&message) {
+                if error.requires_reauthentication() {
                     if let Some(session) = self.proton_session.as_ref() {
                         self.proton_username
                             .update(cx, |input, cx| input.set_text(&session.username, cx));

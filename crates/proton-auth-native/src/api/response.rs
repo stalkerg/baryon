@@ -4,7 +4,7 @@
 // Copyright © 2026 tirbofish
 // Modified for Baryon.
 
-use crate::{EventId, PasswordMode, SessionId, UserId, api::ApiResponse};
+use crate::{PasswordMode, SessionId, UserId, api::ApiResponse};
 use base64::{Engine as _, engine::general_purpose};
 use serde::{Deserialize, Deserializer, de::Error as _};
 
@@ -117,8 +117,6 @@ pub struct AuthenticationResponse {
     pub session_id: SessionId,
     #[serde(rename = "UserID", alias = "user_id")]
     pub user_id: UserId,
-    #[serde(rename = "EventID", alias = "event_id")]
-    pub event_id: Option<EventId>,
     #[serde(rename = "AccessToken", alias = "access_token", default)]
     pub access_token: Option<String>,
     #[serde(rename = "RefreshToken", alias = "refresh_token", default)]
@@ -171,14 +169,6 @@ pub struct SrpUnlockResponse {
     pub server_proof: Option<String>,
     #[serde(rename = "Scopes", alias = "scopes", default)]
     pub scopes: Vec<String>,
-    #[serde(flatten)]
-    pub response: ApiResponse,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ModulusResponse {
-    #[serde(rename = "Modulus", alias = "modulus")]
-    pub modulus: String,
     #[serde(flatten)]
     pub response: ApiResponse,
 }

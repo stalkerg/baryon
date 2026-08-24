@@ -9,6 +9,7 @@ use std::{fmt::Display, sync::Arc, time::Duration};
 use proton_srp::{RPGPVerifier, SRPAuth, SrpHashVersion};
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue};
+use thiserror::Error;
 
 use crate::account::ProtonAccountClient;
 use crate::api::response::SessionInitiationResponse;
@@ -18,9 +19,32 @@ use crate::ser::StoredCredentials;
 use crate::utils::{AppVersionConfiguration, endpoint};
 use crate::{
     PasswordMode, SessionId, UserId,
-    auth::{AuthenticationApiClient, DefaultAuthenticationApiClient, TokenCredential},
+    auth::{
+        AuthenticationApiClient, DefaultAuthenticationApiClient, TokenCredential, TokenRefreshError,
+    },
     client::{ProtonClientConfiguration, ProtonClientOptions},
 };
+
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
+pub enum SessionAuthenticationError {
+    #[error("failed to configure Proton session authentication: {details}")]
+    InvalidConfiguration { details: String },
+    #[error("Proton session authentication probe failed: {details}")]
+    ProbeFailed { details: String },
+    #[error("Proton session authentication probe returned HTTP {status}")]
+    ProbeRejected { status: StatusCode },
+    #[error(transparent)]
+    TokenRefresh(#[from] TokenRefreshError),
+}
+
+impl SessionAuthenticationError {
+    pub fn requires_reauthentication(&self) -> bool {
+        matches!(
+            self,
+            Self::TokenRefresh(error) if error.requires_reauthentication()
+        )
+    }
+}
 
 /// Stored tokens and session information for Proton API calls.
 #[derive(Clone)]
@@ -192,7 +216,7 @@ impl ProtonAPISession {
     }
 
     pub async fn to_stored_credentials(&self) -> anyhow::Result<StoredCredentials> {
-        let (access_token, refresh_token) = self.token_credential.get_tokens().await?;
+        let (access_token, refresh_token) = self.token_credential.get_tokens().await;
         Ok(StoredCredentials::new(
             self.session_id.raw().clone(),
             self.username.clone(),
@@ -277,35 +301,6 @@ impl ProtonAPISession {
         Ok(session)
     }
 
-    #[allow(dead_code)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn resume(
-        session_id: SessionId,
-        username: impl Into<String>,
-        user_id: UserId,
-        access_token: String,
-        refresh_token: String,
-        scopes: Vec<String>,
-        is_waiting_for_second_factor_code: bool,
-        password_mode: PasswordMode,
-        app_version: AppVersionConfiguration,
-        session_secret_cache: Arc<dyn SessionSecretCache>,
-    ) -> ProtonAPISession {
-        ProtonAPISession::resume_with_options(
-            session_id,
-            username,
-            user_id,
-            access_token,
-            refresh_token,
-            scopes,
-            is_waiting_for_second_factor_code,
-            password_mode,
-            app_version,
-            session_secret_cache,
-            ProtonClientOptions::default(),
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn resume_with_options(
         session_id: SessionId,
@@ -346,60 +341,6 @@ impl ProtonAPISession {
 
         log::debug!("session {} was resumed", session.session_id.raw());
         session
-    }
-
-    #[allow(dead_code)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn renew(
-        expired_session: ProtonAPISession,
-        session_id: SessionId,
-        access_token: String,
-        refresh_token: String,
-        scopes: Vec<String>,
-        is_waiting_for_second_factor_code: bool,
-        password_mode: PasswordMode,
-    ) -> ProtonAPISession {
-        let username = expired_session.username;
-        let user_id = expired_session.user_id;
-        let configuration = expired_session.client_config;
-        let session_secret_cache = expired_session.session_secret_cache;
-        let auth_api_client = Self::create_authentication_api_client(&configuration)
-            .expect("failed to create authentication API client");
-
-        let token_credential = TokenCredential::new(
-            auth_api_client,
-            session_id.clone(),
-            access_token,
-            refresh_token,
-        );
-
-        ProtonAPISession::new(
-            session_id,
-            username,
-            user_id,
-            token_credential,
-            scopes,
-            is_waiting_for_second_factor_code,
-            password_mode,
-            configuration,
-            session_secret_cache,
-        )
-    }
-
-    #[allow(dead_code)]
-    pub async fn end_from_token(
-        id: String,
-        access_token: String,
-        app_version: AppVersionConfiguration,
-        options: Option<ProtonClientOptions>,
-    ) -> anyhow::Result<()> {
-        let configuration =
-            ProtonClientConfiguration::new(app_version, options.unwrap_or_default())?;
-        let auth_api_client = Self::create_authentication_api_client(&configuration)?;
-        let _ = auth_api_client
-            .end_session_with_token(SessionId::new(id), access_token)
-            .await?;
-        Ok(())
     }
 
     pub async fn apply_second_factor_code(
@@ -448,7 +389,7 @@ impl ProtonAPISession {
 
     async fn unlock_locked_scope_with_password(&mut self, password: &str) -> anyhow::Result<()> {
         log::info!("unlocking Proton session locked scope");
-        let (access_token, _) = self.token_credential.get_tokens().await?;
+        let (access_token, _) = self.token_credential.get_tokens().await;
         let authentication_api = self.authentication_api()?;
         let srp_info = authentication_api
             .initiate_reauthentication(self.session_id.clone(), access_token.clone(), "locked")
@@ -497,32 +438,39 @@ impl ProtonAPISession {
         }
     }
 
-    #[allow(dead_code)]
-    pub async fn refresh_scopes(&mut self) -> anyhow::Result<()> {
-        let auth_api_client = Self::create_authentication_api_client(&self.client_config)?;
-        let scopes_response = auth_api_client.get_scopes().await?;
-        self.scopes = scopes_response.scopes;
-        Ok(())
-    }
-
-    pub async fn ensure_authenticated(&mut self) -> anyhow::Result<()> {
-        let (probe_access_token, _) = self.token_credential.get_tokens().await?;
+    pub async fn ensure_authenticated(&mut self) -> Result<(), SessionAuthenticationError> {
+        let (probe_access_token, _) = self.token_credential.get_tokens().await;
         let probe = Self::create_http_client(
             &self.client_config,
             Some((&self.session_id, probe_access_token.as_str())),
-        )?;
+        )
+        .map_err(|error| SessionAuthenticationError::InvalidConfiguration {
+            details: error.to_string(),
+        })?;
 
-        let probe_response = probe
-            .get(endpoint(&self.client_config.base_url, "auth/v4/scopes")?)
-            .send()
-            .await?;
+        let probe_url =
+            endpoint(&self.client_config.base_url, "auth/v4/scopes").map_err(|error| {
+                SessionAuthenticationError::InvalidConfiguration {
+                    details: error.to_string(),
+                }
+            })?;
+
+        let probe_response = probe.get(probe_url).send().await.map_err(|error| {
+            SessionAuthenticationError::ProbeFailed {
+                details: error.to_string(),
+            }
+        })?;
 
         let probe_status = probe_response.status();
         log::debug!("ensure_authenticated probe status: {}", probe_status);
         let needs_refresh = if probe_status == StatusCode::UNAUTHORIZED {
             true
         } else if probe_status.is_success() {
-            let body_text = probe_response.text().await.unwrap_or_default();
+            let body_text = probe_response.text().await.map_err(|error| {
+                SessionAuthenticationError::ProbeFailed {
+                    details: error.to_string(),
+                }
+            })?;
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body_text) {
                 json.get("Code")
                     .and_then(|code| code.as_u64())
@@ -532,32 +480,28 @@ impl ProtonAPISession {
                 false
             }
         } else {
-            return probe_response
-                .error_for_status()
-                .map(|_| ())
-                .map_err(Into::into);
+            return Err(SessionAuthenticationError::ProbeRejected {
+                status: probe_status,
+            });
         };
 
         if !needs_refresh {
             return Ok(());
         }
 
-        let (access_token, _) = self.token_credential.get_tokens().await?;
+        let (access_token, _) = self.token_credential.get_tokens().await;
         let refreshed_access_token = self
             .token_credential
-            .get_refreshed_access_token(access_token.clone())
+            .get_refreshed_access_token(access_token)
             .await?;
-
-        if refreshed_access_token == access_token {
-            anyhow::bail!(
-                "Session expired: access token could not be refreshed. Please re-authenticate."
-            );
-        }
 
         self.http_client = Self::create_http_client(
             &self.client_config,
             Some((&self.session_id, refreshed_access_token.as_str())),
-        )?;
+        )
+        .map_err(|error| SessionAuthenticationError::InvalidConfiguration {
+            details: error.to_string(),
+        })?;
         self.keys_api = None;
         self.authentication_api = None;
 
@@ -570,7 +514,7 @@ impl ProtonAPISession {
         }
 
         let auth_api_client = Self::create_authentication_api_client(&self.client_config)?;
-        let (access_token, _) = self.token_credential.get_tokens().await?;
+        let (access_token, _) = self.token_credential.get_tokens().await;
         let _ = auth_api_client
             .end_session_with_token(self.session_id.clone(), access_token)
             .await?;
@@ -595,11 +539,6 @@ impl ProtonAPISession {
     pub fn derive_secret_from_password(password: &str, salt: &[u8]) -> anyhow::Result<Vec<u8>> {
         let hash = proton_srp::mailbox_password_hash(password, salt)?;
         Ok(hash.as_bytes()[29..].to_vec())
-    }
-
-    #[allow(dead_code)]
-    fn on_refresh_token_expired(&mut self) {
-        self.is_ended = true;
     }
 
     pub fn keys_api(&mut self) -> anyhow::Result<Arc<dyn KeysApiClient>> {

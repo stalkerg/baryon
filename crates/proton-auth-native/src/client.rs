@@ -135,7 +135,7 @@ pub(crate) async fn send_get_with_token_refresh(
     token_credential: &TokenCredential,
     url: reqwest::Url,
 ) -> anyhow::Result<reqwest::Response> {
-    let (access_token, _) = token_credential.get_tokens().await?;
+    let (access_token, _) = token_credential.get_tokens().await;
     let session_id = token_credential.session_id();
 
     let first = http_client

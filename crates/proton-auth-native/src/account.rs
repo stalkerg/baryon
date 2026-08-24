@@ -41,15 +41,6 @@ impl ProtonAccountClient {
         *self.unlocked_user_keys.write().await = Some(unlocked.clone());
         Ok(unlocked)
     }
-
-    #[allow(dead_code)]
-    pub async fn get_user_storage_info(&self) -> anyhow::Result<(i64, i64)> {
-        let response = self.users.get_user().await?;
-        let user = response
-            .user
-            .ok_or_else(|| anyhow::anyhow!("unable to get user info"))?;
-        Ok((user.used_space, user.max_space))
-    }
 }
 
 async fn unlock_user_keys_from_response(

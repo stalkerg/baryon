@@ -62,9 +62,6 @@ impl std::fmt::Display for UserId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
-pub struct EventId(String);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasswordMode {
     Single = 1,

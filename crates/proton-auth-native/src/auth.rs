@@ -4,27 +4,72 @@
 // Copyright © 2026 tirbofish
 // Modified for Baryon.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, OnceLock, Weak},
-};
+use std::sync::Arc;
 
 use http::Uri;
+use reqwest::StatusCode;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use serde::Serialize;
-use tokio::sync::{OnceCell, RwLock, broadcast};
+use thiserror::Error;
+use tokio::sync::{Mutex, RwLock, broadcast};
 
 use crate::{
     SessionId,
     api::{
-        ApiResponse,
+        ApiResponse, ResponseCode,
         response::{
-            AuthenticationResponse, ModulusResponse, RefreshSessionResponse, ScopesResponse,
+            AuthenticationResponse, RefreshSessionResponse, ScopesResponse,
             SessionInitiationResponse, SrpUnlockResponse,
         },
     },
     utils::endpoint,
 };
+
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
+pub enum TokenRefreshError {
+    #[error("Proton refresh token is no longer valid: {details}")]
+    ReauthenticationRequired { details: String },
+    #[error("failed to send Proton token refresh request: {details}")]
+    Network { details: String },
+    #[error("Proton token refresh returned server error {status}: {details}")]
+    Server { status: StatusCode, details: String },
+    #[error("Proton token refresh was rejected with HTTP {status}: {details}")]
+    Rejected {
+        status: StatusCode,
+        response_code: Option<ResponseCode>,
+        details: String,
+    },
+    #[error("invalid Proton token refresh response: {details}")]
+    InvalidResponse { details: String },
+    #[error("failed to build Proton token refresh request: {details}")]
+    InvalidRequest { details: String },
+}
+
+impl TokenRefreshError {
+    pub fn requires_reauthentication(&self) -> bool {
+        matches!(self, Self::ReauthenticationRequired { .. })
+    }
+
+    fn from_http_failure(
+        status: StatusCode,
+        response_code: Option<ResponseCode>,
+        details: String,
+    ) -> Self {
+        if status == StatusCode::UNAUTHORIZED
+            || response_code == Some(ResponseCode::InvalidRefreshToken)
+        {
+            Self::ReauthenticationRequired { details }
+        } else if status.is_server_error() {
+            Self::Server { status, details }
+        } else {
+            Self::Rejected {
+                status,
+                response_code,
+                details,
+            }
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct TokenCredential {
@@ -35,12 +80,10 @@ pub struct TokenCredential {
 
 struct TokenCredentialState {
     client: Arc<dyn AuthenticationApiClient>,
-    tokens_task: RwLock<Arc<OnceCell<(String, String)>>>,
+    tokens: RwLock<(String, String)>,
+    refresh_lock: Mutex<()>,
     tokens_refreshed_tx: broadcast::Sender<(String, String)>,
-    refresh_token_expired_tx: broadcast::Sender<()>,
 }
-
-static TOKEN_STATES: OnceLock<Mutex<HashMap<String, Weak<TokenCredentialState>>>> = OnceLock::new();
 
 impl TokenCredential {
     pub fn new(
@@ -49,30 +92,13 @@ impl TokenCredential {
         access_token: String,
         refresh_token: String,
     ) -> Self {
-        let registry = TOKEN_STATES.get_or_init(|| Mutex::new(HashMap::new()));
-        let state = {
-            let mut registry = registry.lock().unwrap();
-            if let Some(state) = registry
-                .get(session_id.raw())
-                .and_then(|state| state.upgrade())
-            {
-                state
-            } else {
-                let tokens_task = OnceCell::new();
-                let _ = tokens_task.set((access_token.clone(), refresh_token.clone()));
-
-                let (tokens_refreshed_tx, _) = broadcast::channel(16);
-                let (refresh_token_expired_tx, _) = broadcast::channel(16);
-                let state = Arc::new(TokenCredentialState {
-                    client,
-                    tokens_task: RwLock::new(Arc::new(tokens_task)),
-                    tokens_refreshed_tx,
-                    refresh_token_expired_tx,
-                });
-                registry.insert(session_id.raw().clone(), Arc::downgrade(&state));
-                state
-            }
-        };
+        let (tokens_refreshed_tx, _) = broadcast::channel(16);
+        let state = Arc::new(TokenCredentialState {
+            client,
+            tokens: RwLock::new((access_token.clone(), refresh_token)),
+            refresh_lock: Mutex::new(()),
+            tokens_refreshed_tx,
+        });
 
         Self {
             session_id,
@@ -81,26 +107,12 @@ impl TokenCredential {
         }
     }
 
-    pub async fn get_tokens(&self) -> anyhow::Result<(String, String)> {
-        let task = self.state.tokens_task.read().await.clone();
-        let tokens = task
-            .get()
-            .ok_or_else(|| anyhow::anyhow!("tokens not initialized"))?;
-        Ok((tokens.0.clone(), tokens.1.clone()))
-    }
-
-    #[allow(dead_code)]
-    pub async fn get_access_token(&self) -> anyhow::Result<(String, String)> {
-        self.get_tokens().await
+    pub async fn get_tokens(&self) -> (String, String) {
+        self.state.tokens.read().await.clone()
     }
 
     pub fn subscribe_tokens_refreshed(&self) -> broadcast::Receiver<(String, String)> {
         self.state.tokens_refreshed_tx.subscribe()
-    }
-
-    #[allow(dead_code)]
-    pub fn subscribe_refresh_token_expired(&self) -> broadcast::Receiver<()> {
-        self.state.refresh_token_expired_tx.subscribe()
     }
 
     pub fn session_id(&self) -> SessionId {
@@ -118,65 +130,46 @@ impl TokenCredential {
             .send((access_token, refresh_token));
     }
 
-    #[allow(dead_code)]
-    fn trigger_refresh_token_expired(&self) {
-        let _ = self.state.refresh_token_expired_tx.send(());
-    }
-
     pub async fn get_refreshed_access_token(
         &self,
         rejected_access_token: String,
-    ) -> anyhow::Result<String> {
-        let current_tokens_task = self.state.tokens_task.read().await.clone();
-
-        let (current_access_token, current_refresh_token) = {
-            let tokens = current_tokens_task
-                .get()
-                .ok_or_else(|| anyhow::anyhow!("tokens not initialized"))?;
-            (tokens.0.clone(), tokens.1.clone())
-        };
+    ) -> Result<String, TokenRefreshError> {
+        let (current_access_token, _) = self.get_tokens().await;
 
         if current_access_token != rejected_access_token {
             return Ok(current_access_token);
         }
 
-        let refreshed_tokens_task = Arc::new(OnceCell::new());
-        let mut tokens_task_guard = self.state.tokens_task.write().await;
-        let should_refresh = Arc::ptr_eq(&*tokens_task_guard, &current_tokens_task);
-
-        let selected_tokens_task = if should_refresh {
-            *tokens_task_guard = refreshed_tokens_task.clone();
-            refreshed_tokens_task
-        } else {
-            tokens_task_guard.clone()
-        };
-        drop(tokens_task_guard);
-
-        let client = self.state.client.clone();
-        let session_id = self.session_id.clone();
-        let current_access = current_access_token.clone();
-        let current_refresh = current_refresh_token.clone();
-
-        let (access_token, refresh_token) = selected_tokens_task
-            .get_or_init(|| async move {
-                match client
-                    .refresh_session(session_id, current_access.clone(), current_refresh.clone())
-                    .await
-                {
-                    Ok(response) => (response.access_token, response.refresh_token),
-                    Err(error) => {
-                        log::warn!("failed to refresh Proton session tokens: {error}");
-                        (current_access, current_refresh)
-                    }
-                }
-            })
-            .await
-            .clone();
-
-        if should_refresh {
-            self.trigger_tokens_refreshed(access_token.clone(), refresh_token);
+        let _refresh_guard = self.state.refresh_lock.lock().await;
+        let (current_access_token, current_refresh_token) = self.get_tokens().await;
+        if current_access_token != rejected_access_token {
+            return Ok(current_access_token);
         }
 
+        let response = self
+            .state
+            .client
+            .refresh_session(
+                self.session_id.clone(),
+                current_access_token.clone(),
+                current_refresh_token,
+            )
+            .await?;
+        if response.access_token.trim().is_empty() || response.refresh_token.trim().is_empty() {
+            return Err(TokenRefreshError::InvalidResponse {
+                details: "response did not contain both access and refresh tokens".to_string(),
+            });
+        }
+        if response.access_token == current_access_token {
+            return Err(TokenRefreshError::InvalidResponse {
+                details: "response returned the rejected access token".to_string(),
+            });
+        }
+
+        let access_token = response.access_token;
+        let refresh_token = response.refresh_token;
+        *self.state.tokens.write().await = (access_token.clone(), refresh_token.clone());
+        self.trigger_tokens_refreshed(access_token.clone(), refresh_token);
         Ok(access_token)
     }
 }
@@ -198,8 +191,6 @@ pub trait AuthenticationApiClient: Send + Sync {
         second_factor_code: String,
     ) -> anyhow::Result<ScopesResponse>;
 
-    async fn end_session(&self) -> anyhow::Result<ApiResponse>;
-
     async fn end_session_with_token(
         &self,
         session_id: SessionId,
@@ -211,9 +202,7 @@ pub trait AuthenticationApiClient: Send + Sync {
         session_id: SessionId,
         access_token: String,
         refresh_token: String,
-    ) -> anyhow::Result<RefreshSessionResponse>;
-
-    async fn get_scopes(&self) -> anyhow::Result<ScopesResponse>;
+    ) -> Result<RefreshSessionResponse, TokenRefreshError>;
 
     async fn initiate_reauthentication(
         &self,
@@ -235,9 +224,6 @@ pub trait AuthenticationApiClient: Send + Sync {
         let _ = (session_id, access_token, srp_session_id, client_proof);
         anyhow::bail!("authenticated SRP unlock is not implemented for this client")
     }
-
-    #[allow(dead_code)]
-    async fn get_random_srp_modulus(&self) -> anyhow::Result<ModulusResponse>;
 }
 
 pub struct DefaultAuthenticationApiClient {
@@ -495,16 +481,6 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
         Ok(response)
     }
 
-    async fn end_session(&self) -> anyhow::Result<ApiResponse> {
-        let response = self
-            .http_client
-            .delete(self.endpoint("auth/v4")?)
-            .send()
-            .await?;
-        let response = Self::error_for_status_with_body(response).await?;
-        crate::utils::decode_json::<ApiResponse>(response).await
-    }
-
     async fn end_session_with_token(
         &self,
         session_id: SessionId,
@@ -525,7 +501,7 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
         session_id: SessionId,
         access_token: String,
         refresh_token: String,
-    ) -> anyhow::Result<RefreshSessionResponse> {
+    ) -> Result<RefreshSessionResponse, TokenRefreshError> {
         let request = SessionRefreshRequest {
             refresh_token,
             response_type: "token".to_string(),
@@ -533,27 +509,72 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
             redirect_uri: self.refresh_redirect_uri.to_string(),
         };
 
+        let endpoint = self.endpoint("auth/v4/refresh").map_err(|error| {
+            TokenRefreshError::InvalidRequest {
+                details: error.to_string(),
+            }
+        })?;
+        let headers = Self::auth_headers(&session_id, &access_token).map_err(|error| {
+            TokenRefreshError::InvalidRequest {
+                details: error.to_string(),
+            }
+        })?;
+        let body =
+            serde_json::to_vec(&request).map_err(|error| TokenRefreshError::InvalidRequest {
+                details: error.to_string(),
+            })?;
         let response = self
             .http_client
-            .post(self.endpoint("auth/v4/refresh")?)
-            .headers(Self::auth_headers(&session_id, &access_token)?)
+            .post(endpoint)
+            .headers(headers)
             .header("content-type", "application/json")
-            .body(serde_json::to_vec(&request)?)
+            .body(body)
             .send()
-            .await?;
-        let response = Self::error_for_status_with_body(response).await?;
+            .await
+            .map_err(|error| TokenRefreshError::Network {
+                details: error.to_string(),
+            })?;
 
-        crate::utils::decode_json::<RefreshSessionResponse>(response).await
-    }
+        let status = response.status();
+        let url = response.url().clone();
+        let response_body = match response.text().await {
+            Ok(body) => body,
+            Err(error) if status == StatusCode::UNAUTHORIZED => {
+                return Err(TokenRefreshError::ReauthenticationRequired {
+                    details: format!(
+                        "HTTP {status} from {url}; response body could not be read: {error}"
+                    ),
+                });
+            }
+            Err(error) => {
+                return Err(TokenRefreshError::Network {
+                    details: format!("failed to read HTTP {status} response from {url}: {error}"),
+                });
+            }
+        };
 
-    async fn get_scopes(&self) -> anyhow::Result<ScopesResponse> {
-        let response = self
-            .http_client
-            .get(self.endpoint("auth/v4/scopes")?)
-            .send()
-            .await?;
-        let response = Self::error_for_status_with_body(response).await?;
-        crate::utils::decode_json::<ScopesResponse>(response).await
+        let api_response = serde_json::from_str::<ApiResponse>(&response_body).ok();
+        let response_code = api_response.as_ref().map(ApiResponse::code);
+        let safe_body = truncate_error_body(&redact_error_body(&response_body));
+        let details = format!("response from {url}: {safe_body}");
+
+        if !status.is_success()
+            || api_response
+                .as_ref()
+                .is_some_and(|response| !response.is_success())
+        {
+            return Err(TokenRefreshError::from_http_failure(
+                status,
+                response_code,
+                details,
+            ));
+        }
+
+        serde_json::from_str::<RefreshSessionResponse>(&response_body).map_err(|error| {
+            TokenRefreshError::InvalidResponse {
+                details: format!("{error}; {details}"),
+            }
+        })
     }
 
     async fn initiate_reauthentication(
@@ -612,34 +633,27 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
 
         Ok(response)
     }
-
-    async fn get_random_srp_modulus(&self) -> anyhow::Result<ModulusResponse> {
-        let response = self
-            .http_client
-            .get(self.endpoint("auth/v4/modulus")?)
-            .send()
-            .await?;
-        let response = Self::error_for_status_with_body(response).await?;
-        crate::utils::decode_json::<ModulusResponse>(response).await
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::response::{ModulusResponse, RefreshSessionResponse, ScopesResponse};
-    use crate::{
-        AppVersionConfiguration, PasswordMode, UserId, secret::InMemorySessionSecretCache,
-        session::ProtonAPISession,
-    };
+    use crate::api::response::{RefreshSessionResponse, ScopesResponse};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct RefreshingAuthClient {
+    #[derive(Clone)]
+    enum RefreshOutcome {
+        Success,
+        Error(TokenRefreshError),
+    }
+
+    struct TestAuthClient {
         calls: AtomicUsize,
+        outcome: RefreshOutcome,
     }
 
     #[async_trait::async_trait]
-    impl AuthenticationApiClient for RefreshingAuthClient {
+    impl AuthenticationApiClient for TestAuthClient {
         async fn initiate_session(
             &self,
             _username: String,
@@ -663,10 +677,6 @@ mod tests {
             unimplemented!()
         }
 
-        async fn end_session(&self) -> anyhow::Result<ApiResponse> {
-            unimplemented!()
-        }
-
         async fn end_session_with_token(
             &self,
             _session_id: SessionId,
@@ -680,34 +690,39 @@ mod tests {
             _session_id: SessionId,
             _access_token: String,
             _refresh_token: String,
-        ) -> anyhow::Result<RefreshSessionResponse> {
+        ) -> Result<RefreshSessionResponse, TokenRefreshError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(RefreshSessionResponse {
-                access_token: "new-access".to_string(),
-                refresh_token: "new-refresh".to_string(),
-            })
-        }
-
-        async fn get_scopes(&self) -> anyhow::Result<ScopesResponse> {
-            unimplemented!()
-        }
-
-        async fn get_random_srp_modulus(&self) -> anyhow::Result<ModulusResponse> {
-            unimplemented!()
+            match &self.outcome {
+                RefreshOutcome::Success => Ok(RefreshSessionResponse {
+                    access_token: "new-access".to_string(),
+                    refresh_token: "new-refresh".to_string(),
+                }),
+                RefreshOutcome::Error(error) => Err(error.clone()),
+            }
         }
     }
 
-    #[tokio::test]
-    async fn token_refresh_publishes_new_tokens() {
-        let session_id = "token-refresh-publishes-new-tokens";
+    fn credential(
+        session_id: &str,
+        outcome: RefreshOutcome,
+    ) -> (TokenCredential, Arc<TestAuthClient>) {
+        let client = Arc::new(TestAuthClient {
+            calls: AtomicUsize::new(0),
+            outcome,
+        });
         let credential = TokenCredential::new(
-            Arc::new(RefreshingAuthClient {
-                calls: AtomicUsize::new(0),
-            }),
+            client.clone(),
             SessionId::new(session_id.to_string()),
             "old-access".to_string(),
             "old-refresh".to_string(),
         );
+        (credential, client)
+    }
+
+    #[tokio::test]
+    async fn token_refresh_publishes_new_tokens() {
+        let (credential, client) = credential("publishes", RefreshOutcome::Success);
+        let credential_clone = credential.clone();
         let mut refreshed = credential.subscribe_tokens_refreshed();
 
         let access = credential
@@ -719,22 +734,109 @@ mod tests {
         assert_eq!(access, "new-access");
         assert_eq!(published_access, "new-access");
         assert_eq!(published_refresh, "new-refresh");
-        assert_eq!(credential.get_tokens().await.unwrap().0, "new-access");
+        assert_eq!(credential.get_tokens().await.0, "new-access");
+        assert_eq!(credential_clone.get_tokens().await.1, "new-refresh");
+        assert_eq!(client.calls.load(Ordering::SeqCst), 1);
+    }
 
-        let session = ProtonAPISession::resume(
-            SessionId::new(session_id.to_string()),
-            "alice@example.test",
-            UserId::new("user-id".to_string()),
-            "old-access".to_string(),
-            "old-refresh".to_string(),
-            vec!["full".to_string()],
-            false,
-            PasswordMode::Single,
-            AppVersionConfiguration::new("baryon-test", 0, 1, 0),
-            Arc::new(InMemorySessionSecretCache::new()),
+    #[tokio::test]
+    async fn concurrent_token_refresh_is_performed_once() {
+        let (credential, client) = credential("concurrent", RefreshOutcome::Success);
+
+        let (first, second) = tokio::join!(
+            credential.get_refreshed_access_token("old-access".to_string()),
+            credential.get_refreshed_access_token("old-access".to_string()),
         );
-        let stored = session.to_stored_credentials().await.unwrap();
-        assert_eq!(stored.access_token(), "new-access");
-        assert_eq!(stored.refresh_token(), "new-refresh");
+
+        assert_eq!(first.unwrap(), "new-access");
+        assert_eq!(second.unwrap(), "new-access");
+        assert_eq!(client.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_refresh_preserves_existing_tokens() {
+        let expected = TokenRefreshError::Network {
+            details: "connection timed out".to_string(),
+        };
+        let (credential, client) =
+            credential("network-failure", RefreshOutcome::Error(expected.clone()));
+        let mut refreshed = credential.subscribe_tokens_refreshed();
+
+        let error = credential
+            .get_refreshed_access_token("old-access".to_string())
+            .await
+            .unwrap_err();
+
+        assert_eq!(error, expected);
+        assert!(!error.requires_reauthentication());
+        assert_eq!(
+            credential.get_tokens().await,
+            ("old-access".to_string(), "old-refresh".to_string())
+        );
+        assert!(matches!(
+            refreshed.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        assert_eq!(client.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn credentials_with_the_same_session_id_do_not_share_stale_tokens() {
+        let (first, _) = credential("same-session", RefreshOutcome::Success);
+        first
+            .get_refreshed_access_token("old-access".to_string())
+            .await
+            .unwrap();
+
+        let second = TokenCredential::new(
+            Arc::new(TestAuthClient {
+                calls: AtomicUsize::new(0),
+                outcome: RefreshOutcome::Success,
+            }),
+            SessionId::new("same-session".to_string()),
+            "persisted-access".to_string(),
+            "persisted-refresh".to_string(),
+        );
+
+        assert_eq!(
+            second.get_tokens().await,
+            (
+                "persisted-access".to_string(),
+                "persisted-refresh".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn refresh_http_failures_have_typed_terminal_and_transient_categories() {
+        let invalid_refresh = TokenRefreshError::from_http_failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some(ResponseCode::InvalidRefreshToken),
+            "invalid refresh token".to_string(),
+        );
+        assert!(invalid_refresh.requires_reauthentication());
+
+        let unauthorized = TokenRefreshError::from_http_failure(
+            StatusCode::UNAUTHORIZED,
+            None,
+            "unauthorized".to_string(),
+        );
+        assert!(unauthorized.requires_reauthentication());
+
+        let server = TokenRefreshError::from_http_failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            None,
+            "temporarily unavailable".to_string(),
+        );
+        assert!(matches!(server, TokenRefreshError::Server { .. }));
+        assert!(!server.requires_reauthentication());
+
+        let rate_limited = TokenRefreshError::from_http_failure(
+            StatusCode::TOO_MANY_REQUESTS,
+            None,
+            "try later".to_string(),
+        );
+        assert!(matches!(rate_limited, TokenRefreshError::Rejected { .. }));
+        assert!(!rate_limited.requires_reauthentication());
     }
 }

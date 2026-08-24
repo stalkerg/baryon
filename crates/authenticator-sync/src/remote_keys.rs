@@ -6,6 +6,7 @@ use crate::crypto::{
     encrypt_remote_key_for_user_key, generate_remote_encryption_key,
 };
 use proton_auth_native::account::ProtonAccountClient;
+use proton_auth_native::auth::TokenRefreshError;
 use proton_auth_native::session::ProtonAPISession;
 use thiserror::Error;
 
@@ -21,6 +22,19 @@ pub enum RemoteKeySyncError {
     MissingUserKeys,
     #[error("remote Authenticator keys exist, but none could be decrypted")]
     NoUsableRemoteKeys,
+}
+
+impl RemoteKeySyncError {
+    pub fn requires_proton_reauthentication(&self) -> bool {
+        match self {
+            Self::Api(error) => error.requires_proton_reauthentication(),
+            Self::Proton(error) => error
+                .downcast_ref::<TokenRefreshError>()
+                .is_some_and(TokenRefreshError::requires_reauthentication),
+            Self::Crypto(error) => error.requires_proton_reauthentication(),
+            Self::MissingUserKeys | Self::NoUsableRemoteKeys => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,4 +82,24 @@ pub async fn load_or_create_remote_encryption_keys(
         created_key: true,
         skipped_remote_keys: 0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_native_refresh_errors_keep_their_terminal_category() {
+        let terminal = RemoteKeySyncError::Proton(anyhow::Error::new(
+            TokenRefreshError::ReauthenticationRequired {
+                details: "invalid refresh token".to_string(),
+            },
+        ));
+        assert!(terminal.requires_proton_reauthentication());
+
+        let network = RemoteKeySyncError::Proton(anyhow::Error::new(TokenRefreshError::Network {
+            details: "connection timed out".to_string(),
+        }));
+        assert!(!network.requires_proton_reauthentication());
+    }
 }

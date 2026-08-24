@@ -56,7 +56,6 @@ pipewire = "0.10.0"
 proton-crypto = "0.12"
 proton-rpgp = "0.3"
 proton-srp = { version = "0.8", features = ["pgpinternal"] }
-semver = { version = "1", features = ["serde"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 directories = "6"
 rand = "0.8"

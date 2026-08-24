@@ -14,9 +14,9 @@ use authenticator_security::{
 use authenticator_storage::{ItemRepository, LibsqlItemRepository, StorageError};
 use authenticator_sync::{
     AuthenticatorApiClient, AuthenticatorApiError, AuthenticatorCryptoSyncError, LocalSyncEntry,
-    ProtonAPISession, RemoteEntryUpdate, RemoteKeySyncError, RemoteSyncEntry, SyncError,
-    SyncOperation, calculate_sync_operations, encrypt_items_for_remote_key,
-    load_or_create_remote_encryption_keys, parse_remote_entries,
+    ProtonAPISession, RemoteEntryUpdate, RemoteKeySyncError, RemoteSyncEntry,
+    SessionAuthenticationError, SyncError, SyncOperation, calculate_sync_operations,
+    encrypt_items_for_remote_key, load_or_create_remote_encryption_keys, parse_remote_entries,
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use chrono::{Local, NaiveDate, Utc};
@@ -84,8 +84,8 @@ pub enum AppError {
     BackupNotConfigured,
     #[error("backup state is corrupted: {0}")]
     CorruptBackupState(String),
-    #[error("Proton session error: {0}")]
-    ProtonSession(#[from] anyhow::Error),
+    #[error("Proton session authentication error: {0}")]
+    ProtonAuthentication(#[from] SessionAuthenticationError),
     #[error("Authenticator sync API error: {0}")]
     SyncApi(#[from] AuthenticatorApiError),
     #[error("Authenticator sync crypto error: {0}")]
@@ -98,6 +98,31 @@ pub enum AppError {
     MissingRemoteEncryptionKey(String),
     #[error("sync invariant failed: {0}")]
     SyncInvariant(String),
+    #[error(
+        "{operation} failed: {primary_error}; cleanup of the newly created secret also failed: {cleanup_error}"
+    )]
+    SecretCompensationFailed {
+        operation: &'static str,
+        primary_error: String,
+        cleanup_error: String,
+    },
+    #[error("{operation} completed, but obsolete secret cleanup failed: {cleanup_error}")]
+    SecretCleanupFailed {
+        operation: &'static str,
+        cleanup_error: String,
+    },
+}
+
+impl AppError {
+    pub fn requires_proton_reauthentication(&self) -> bool {
+        match self {
+            Self::ProtonAuthentication(error) => error.requires_reauthentication(),
+            Self::SyncApi(error) => error.requires_proton_reauthentication(),
+            Self::SyncCrypto(error) => error.requires_proton_reauthentication(),
+            Self::RemoteKeySync(error) => error.requires_proton_reauthentication(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -283,16 +308,22 @@ where
     }
 
     pub async fn enable_password_lock(&mut self, password: &str) -> Result<(), AppError> {
+        let previous_key_ref = self.repository.get_storage_key_ref().await?;
         let old_key = self.storage_key()?.clone();
         let (new_key, verifier) = self.password_verifier.create(password)?;
         let key_ref = StorageKeyRef::new_password(verifier.salt, verifier.encrypted_payload);
         self.disable_biometric_unlock().await?;
+        self.set_failed_unlock_attempts(0).await?;
         self.repository
             .rotate_storage_key(&old_key, &new_key, &key_ref)
             .await?;
         self.storage_key = Some(new_key);
         self.startup_status = StartupStatus::Ready;
-        self.set_failed_unlock_attempts(0).await?;
+        self.delete_keyring_secret_if_needed(&previous_key_ref)
+            .map_err(|error| AppError::SecretCleanupFailed {
+                operation: "password lock was enabled",
+                cleanup_error: error.to_string(),
+            })?;
         Ok(())
     }
 
@@ -324,9 +355,17 @@ where
 
         let key_id = format!("{BIOMETRIC_UNLOCK_SECRET_PREFIX}{}", Uuid::new_v4());
         self.secret_store.set_secret(&key_id, key.as_bytes())?;
-        self.repository
+        if let Err(error) = self
+            .repository
             .put_setting(BIOMETRIC_UNLOCK_KEY_ID_KEY, &key_id)
-            .await?;
+            .await
+        {
+            return Err(self.storage_error_after_secret_cleanup(
+                "enabling biometric unlock",
+                &key_id,
+                error,
+            ));
+        }
         Ok(())
     }
 
@@ -401,15 +440,39 @@ where
     }
 
     pub async fn reset_local_data(&mut self) -> Result<(), AppError> {
-        self.disable_biometric_unlock().await?;
-        if let Ok(key_ref) = self.repository.get_storage_key_ref().await {
-            self.delete_keyring_secret_if_needed(&key_ref)?;
-        }
+        let previous_key_ref = match self.repository.get_storage_key_ref().await {
+            Ok(key_ref) => Some(key_ref),
+            Err(StorageError::StorageKeyRefNotFound) => None,
+            Err(error) => return Err(error.into()),
+        };
+        let previous_biometric_key_id = self
+            .repository
+            .get_setting(BIOMETRIC_UNLOCK_KEY_ID_KEY)
+            .await?;
+
         self.repository.reset_local_data().await?;
         self.storage_key = None;
         self.startup_status = StartupStatus::Ready;
         self.failed_unlock_attempts = 0;
         self.create_first_run_key(false).await?;
+
+        let mut cleanup_errors = Vec::new();
+        if let Some(key_ref) = previous_key_ref
+            && let Err(error) = self.delete_keyring_secret_if_needed(&key_ref)
+        {
+            cleanup_errors.push(error.to_string());
+        }
+        if let Some(key_id) = previous_biometric_key_id
+            && let Err(error) = self.delete_secret_ignoring_not_found(&key_id)
+        {
+            cleanup_errors.push(error.to_string());
+        }
+        if !cleanup_errors.is_empty() {
+            return Err(AppError::SecretCleanupFailed {
+                operation: "local data was reset",
+                cleanup_error: cleanup_errors.join("; "),
+            });
+        }
         Ok(())
     }
 
@@ -1017,9 +1080,17 @@ where
         let key_id = format!("adapter::keyring::{}", Uuid::new_v4());
         match self.secret_store.set_secret(&key_id, key.as_bytes()) {
             Ok(()) => {
-                self.repository
-                    .put_storage_key_ref(&StorageKeyRef::new_keyring(key_id))
-                    .await?;
+                if let Err(error) = self
+                    .repository
+                    .put_storage_key_ref(&StorageKeyRef::new_keyring(key_id.clone()))
+                    .await
+                {
+                    return Err(self.storage_error_after_secret_cleanup(
+                        "creating the first-run storage key",
+                        &key_id,
+                        error,
+                    ));
+                }
                 self.storage_key = Some(key);
                 self.startup_status = StartupStatus::Ready;
                 Ok(())
@@ -1057,8 +1128,11 @@ where
             .rotate_storage_key(&old_key, &new_key, &key_ref)
             .await
         {
-            let _ = self.secret_store.delete_secret(&key_id);
-            return Err(err.into());
+            return Err(self.storage_error_after_secret_cleanup(
+                "rotating the storage key to keyring storage",
+                &key_id,
+                err,
+            ));
         }
         self.storage_key = Some(new_key);
         Ok(())
@@ -1079,6 +1153,22 @@ where
         match self.secret_store.delete_secret(key_id) {
             Ok(()) | Err(SecretStoreError::NotFound) => Ok(()),
             Err(err) => Err(AppError::SecretStore(err)),
+        }
+    }
+
+    fn storage_error_after_secret_cleanup(
+        &self,
+        operation: &'static str,
+        key_id: &str,
+        storage_error: StorageError,
+    ) -> AppError {
+        match self.delete_secret_ignoring_not_found(key_id) {
+            Ok(()) => AppError::Storage(storage_error),
+            Err(cleanup_error) => AppError::SecretCompensationFailed {
+                operation,
+                primary_error: storage_error.to_string(),
+                cleanup_error: cleanup_error.to_string(),
+            },
         }
     }
 }
@@ -1288,6 +1378,50 @@ mod tests {
     use authenticator_domain::{EntryType, ItemSyncMetadata, OtpAlgorithm};
     use authenticator_security::MemorySecretStore;
     use authenticator_security::keyring_store::{SecretStore, SecretStoreError};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct InspectableSecretStore {
+        values: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    }
+
+    impl InspectableSecretStore {
+        fn is_empty(&self) -> bool {
+            self.values.lock().unwrap().is_empty()
+        }
+
+        fn contains_key_with_prefix(&self, prefix: &str) -> bool {
+            self.values
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|key| key.starts_with(prefix))
+        }
+    }
+
+    impl SecretStore for InspectableSecretStore {
+        fn set_secret(&self, key_id: &str, secret: &[u8]) -> Result<(), SecretStoreError> {
+            self.values
+                .lock()
+                .unwrap()
+                .insert(key_id.to_string(), secret.to_vec());
+            Ok(())
+        }
+
+        fn get_secret(&self, key_id: &str) -> Result<Vec<u8>, SecretStoreError> {
+            self.values
+                .lock()
+                .unwrap()
+                .get(key_id)
+                .cloned()
+                .ok_or(SecretStoreError::NotFound)
+        }
+
+        fn delete_secret(&self, key_id: &str) -> Result<(), SecretStoreError> {
+            self.values.lock().unwrap().remove(key_id);
+            Ok(())
+        }
+    }
 
     fn new_item(name: &str) -> NewItem {
         NewItem {
@@ -1673,6 +1807,15 @@ mod tests {
         .await
         .unwrap();
         let item = service.add_item(new_item("alice")).await.unwrap();
+        let initial_key_id = service
+            .repository()
+            .get_storage_key_ref()
+            .await
+            .unwrap()
+            .adapter_key_id
+            .unwrap();
+        assert!(store.get_secret(&initial_key_id).is_ok());
+
         service.enable_password_lock("correct").await.unwrap();
         assert_eq!(
             service
@@ -1683,6 +1826,10 @@ mod tests {
                 .source,
             StorageKeySource::Password
         );
+        assert!(matches!(
+            store.get_secret(&initial_key_id),
+            Err(SecretStoreError::NotFound)
+        ));
 
         let mut locked = LocalAuthenticatorService::open_with_password_kdf(
             repo,
@@ -1703,6 +1850,128 @@ mod tests {
         let restored = locked.list_items().await.unwrap();
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].id, item.id);
+    }
+
+    #[tokio::test]
+    async fn first_run_storage_failure_removes_new_keyring_secret() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        repo.connection()
+            .execute(
+                "CREATE TRIGGER fail_first_run_key_ref \
+                 BEFORE INSERT ON storage_key_ref \
+                 BEGIN SELECT RAISE(FAIL, 'forced first-run failure'); END",
+                (),
+            )
+            .await
+            .unwrap();
+        let store = InspectableSecretStore::default();
+
+        let result = LocalAuthenticatorService::open(repo, store.clone(), false).await;
+
+        assert!(matches!(result, Err(AppError::Storage(_))));
+        assert!(store.is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_password_lock_rotation_keeps_original_key_and_data() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let mut service = LocalAuthenticatorService::open_with_password_kdf(
+            repo.clone(),
+            store.clone(),
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+        service.add_item(new_item("alice")).await.unwrap();
+        let previous_key_ref = repo.get_storage_key_ref().await.unwrap();
+        let previous_key_id = previous_key_ref.adapter_key_id.clone().unwrap();
+        repo.connection()
+            .execute(
+                "CREATE TRIGGER fail_password_rotation \
+                 BEFORE DELETE ON storage_key_ref \
+                 BEGIN SELECT RAISE(FAIL, 'forced password rotation failure'); END",
+                (),
+            )
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            service.enable_password_lock("correct").await,
+            Err(AppError::Storage(_))
+        ));
+
+        assert_eq!(repo.get_storage_key_ref().await.unwrap(), previous_key_ref);
+        assert!(store.get_secret(&previous_key_id).is_ok());
+        assert_eq!(service.list_items().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn biometric_setting_failure_removes_new_secondary_secret() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = InspectableSecretStore::default();
+        let mut service = LocalAuthenticatorService::open_with_password_kdf(
+            repo.clone(),
+            store.clone(),
+            false,
+            PasswordKdf::fast_for_tests(),
+        )
+        .await
+        .unwrap();
+        service.enable_password_lock("correct").await.unwrap();
+        assert!(store.is_empty());
+        repo.connection()
+            .execute(
+                "CREATE TRIGGER fail_biometric_setting \
+                 BEFORE INSERT ON settings \
+                 WHEN NEW.key = 'biometricUnlockKeyId' \
+                 BEGIN SELECT RAISE(FAIL, 'forced biometric setting failure'); END",
+                (),
+            )
+            .await
+            .unwrap();
+
+        let result = service.enable_biometric_unlock().await;
+
+        assert!(matches!(result, Err(AppError::Storage(_))));
+        assert!(!store.contains_key_with_prefix(BIOMETRIC_UNLOCK_SECRET_PREFIX));
+        assert!(!service.biometric_unlock_enabled().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn failed_local_reset_keeps_existing_key_and_data_readable() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let mut service = LocalAuthenticatorService::open(repo.clone(), store.clone(), false)
+            .await
+            .unwrap();
+        service.add_item(new_item("alice")).await.unwrap();
+        let previous_key_ref = repo.get_storage_key_ref().await.unwrap();
+        let previous_key_id = previous_key_ref.adapter_key_id.clone().unwrap();
+        repo.connection()
+            .execute(
+                "CREATE TRIGGER fail_local_reset \
+                 BEFORE DELETE ON storage_key_ref \
+                 BEGIN SELECT RAISE(FAIL, 'forced reset failure'); END",
+                (),
+            )
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            service.reset_local_data().await,
+            Err(AppError::Storage(_))
+        ));
+        assert_eq!(repo.get_storage_key_ref().await.unwrap(), previous_key_ref);
+        assert!(store.get_secret(&previous_key_id).is_ok());
+        assert_eq!(service.list_items().await.unwrap().len(), 1);
+
+        drop(service);
+        let reopened = LocalAuthenticatorService::open(repo, store, false)
+            .await
+            .unwrap();
+        assert_eq!(reopened.list_items().await.unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -2073,6 +2342,30 @@ mod tests {
         assert!(service.last_backup_epoch().await.unwrap().unwrap() >= before);
 
         std::fs::remove_dir_all(home_dir).unwrap();
+    }
+
+    #[test]
+    fn only_terminal_token_refresh_errors_require_reauthentication() {
+        let terminal = AppError::ProtonAuthentication(SessionAuthenticationError::TokenRefresh(
+            authenticator_sync::TokenRefreshError::ReauthenticationRequired {
+                details: "refresh token rejected".to_string(),
+            },
+        ));
+        assert!(terminal.requires_proton_reauthentication());
+
+        let network = AppError::ProtonAuthentication(SessionAuthenticationError::TokenRefresh(
+            authenticator_sync::TokenRefreshError::Network {
+                details: "connection timed out".to_string(),
+            },
+        ));
+        assert!(!network.requires_proton_reauthentication());
+
+        let nested_api = AppError::SyncApi(AuthenticatorApiError::TokenRefresh(
+            authenticator_sync::TokenRefreshError::ReauthenticationRequired {
+                details: "invalid refresh token".to_string(),
+            },
+        ));
+        assert!(nested_api.requires_proton_reauthentication());
     }
 
     #[derive(Clone, Copy, Debug)]

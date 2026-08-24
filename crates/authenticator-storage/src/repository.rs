@@ -75,8 +75,9 @@ impl LibsqlItemRepository {
     }
 
     pub async fn put_storage_key_ref(&self, key_ref: &StorageKeyRef) -> Result<(), StorageError> {
-        self.conn.execute("DELETE FROM storage_key_ref", ()).await?;
-        self.conn
+        let tx = self.conn.transaction().await?;
+        tx.execute("DELETE FROM storage_key_ref", ()).await?;
+        tx
             .execute(
                 "INSERT INTO storage_key_ref (id, source, adapter_key_id, salt, unsafe_key, offline_verifier) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
@@ -89,6 +90,7 @@ impl LibsqlItemRepository {
                 ],
             )
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -287,7 +289,8 @@ impl LibsqlItemRepository {
         Ok(())
     }
 
-    pub async fn raw_encrypted_item_for_test(&self, id: &str) -> Result<Vec<u8>, StorageError> {
+    #[cfg(test)]
+    async fn raw_encrypted_item_for_test(&self, id: &str) -> Result<Vec<u8>, StorageError> {
         let mut rows = self
             .conn
             .query(
@@ -582,6 +585,27 @@ mod tests {
         let key_ref = StorageKeyRef::new_fallback(&key);
         repo.put_storage_key_ref(&key_ref).await.unwrap();
         assert_eq!(repo.get_storage_key_ref().await.unwrap(), key_ref);
+    }
+
+    #[tokio::test]
+    async fn failed_storage_key_ref_replacement_keeps_previous_reference() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let previous = StorageKeyRef::new_fallback(&StorageKey::generate());
+        repo.put_storage_key_ref(&previous).await.unwrap();
+        repo.connection()
+            .execute(
+                "CREATE TRIGGER fail_storage_key_ref_insert \
+                 BEFORE INSERT ON storage_key_ref \
+                 BEGIN SELECT RAISE(FAIL, 'forced storage key ref failure'); END",
+                (),
+            )
+            .await
+            .unwrap();
+
+        let replacement = StorageKeyRef::new_fallback(&StorageKey::generate());
+        assert!(repo.put_storage_key_ref(&replacement).await.is_err());
+
+        assert_eq!(repo.get_storage_key_ref().await.unwrap(), previous);
     }
 
     #[tokio::test]

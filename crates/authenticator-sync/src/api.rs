@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use proton_auth_native::auth::TokenRefreshError;
 use proton_auth_native::session::ProtonAPISession;
 use reqwest::{Method, StatusCode, Url};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -16,8 +17,8 @@ pub enum AuthenticatorApiError {
     InvalidApiUrl(String),
     #[error("HTTP error: {0}")]
     Http(#[from] reqwest::Error),
-    #[error("Proton session error: {0}")]
-    Proton(#[from] anyhow::Error),
+    #[error("Proton token refresh error: {0}")]
+    TokenRefresh(#[from] TokenRefreshError),
     #[error("base64 error: {0}")]
     Base64(#[from] base64::DecodeError),
     #[error("unexpected Proton response code: {0}")]
@@ -32,6 +33,15 @@ pub enum AuthenticatorApiError {
     RepeatedPaginationCursor,
     #[error("Authenticator entry pagination returned duplicate entry ID: {0}")]
     DuplicateEntryId(String),
+}
+
+impl AuthenticatorApiError {
+    pub fn requires_proton_reauthentication(&self) -> bool {
+        matches!(
+            self,
+            Self::TokenRefresh(error) if error.requires_reauthentication()
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -215,7 +225,7 @@ impl AuthenticatorApiClient {
         T: DeserializeOwned,
         B: Serialize + ?Sized,
     {
-        let (access_token, _) = session.token_credential.get_tokens().await?;
+        let (access_token, _) = session.token_credential.get_tokens().await;
         let first = self
             .build_request(
                 session,

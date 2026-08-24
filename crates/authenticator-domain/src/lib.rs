@@ -316,13 +316,6 @@ pub fn generate_codes(items: &[AuthenticatorItem], unix_time: u64) -> Result<Vec
         })
 }
 
-pub fn filter_items<'a>(items: &'a [AuthenticatorItem], query: &str) -> Vec<&'a AuthenticatorItem> {
-    items
-        .iter()
-        .filter(|item| item.matches_search(query))
-        .collect()
-}
-
 fn item_from_uri(uri: &str, note: String) -> Result<AuthenticatorItem> {
     let trimmed = uri.trim();
     let lower = trimmed.to_ascii_lowercase();

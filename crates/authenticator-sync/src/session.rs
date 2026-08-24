@@ -512,7 +512,7 @@ where
                 credentials.refresh_token().to_string(),
             );
             self.store.save_credentials(&credentials)?;
-            if session.token_credential.get_tokens().await? == saved_tokens {
+            if session.token_credential.get_tokens().await == saved_tokens {
                 return Ok(());
             }
         }
@@ -602,7 +602,7 @@ mod tests {
     }
 
     fn resumed_session(user_id: &str, waiting: bool) -> ProtonAPISession {
-        ProtonAPISession::resume(
+        ProtonAPISession::resume_with_options(
             SessionId::new("pending-session".to_string()),
             "alice@example.test",
             UserId::new(user_id.to_string()),
@@ -613,6 +613,7 @@ mod tests {
             PasswordMode::Single,
             AppVersionConfiguration::new("baryon-test", 0, 1, 0),
             Arc::new(InMemorySessionSecretCache::new()),
+            ProtonClientOptions::default(),
         )
     }
 

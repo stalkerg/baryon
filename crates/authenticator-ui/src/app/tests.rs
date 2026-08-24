@@ -22,8 +22,8 @@ use super::{
     preferred_ui_font_family_for_language, privacy_overlay_visible,
     proton_key_unlock_failure_notification, proton_sync_intro_visible, proton_sync_now_visible,
     proton_sync_toggle_checked, proton_sync_toggle_loading, requires_proton_key_unlock,
-    requires_proton_reauthentication, selected_token_index, settings_row_has_separator,
-    sync_summary_message, text_input_theme, theme_is_light, token_drag_autoscroll_delta,
+    selected_token_index, settings_row_has_separator, sync_summary_message, text_input_theme,
+    theme_is_light, token_drag_autoscroll_delta,
 };
 use crate::i18n::{I18n, LanguagePreference};
 use crate::state::{AppStatus, AuthenticatorItemViewModel};
@@ -1048,18 +1048,6 @@ fn key_unlock_detection_matches_proton_key_errors() {
         "unable to unlock an active Proton user key with provided password"
     ));
     assert!(!requires_proton_key_unlock("network timeout"));
-}
-
-#[test]
-fn expired_proton_session_requires_reauthentication() {
-    assert!(requires_proton_reauthentication(
-        "Proton session error: Session expired: access token could not be refreshed"
-    ));
-    assert!(requires_proton_reauthentication(
-        "refresh failed: Invalid refresh token"
-    ));
-    assert!(!requires_proton_reauthentication("network timeout"));
-    assert!(!requires_proton_reauthentication("no unlocked user keys"));
 }
 
 #[test]

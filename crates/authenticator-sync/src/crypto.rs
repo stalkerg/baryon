@@ -23,6 +23,15 @@ pub enum AuthenticatorCryptoSyncError {
     MissingDecryptedEntry,
 }
 
+impl AuthenticatorCryptoSyncError {
+    pub fn requires_proton_reauthentication(&self) -> bool {
+        matches!(
+            self,
+            Self::Api(error) if error.requires_proton_reauthentication()
+        )
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RemoteEncryptionKey {
     pub id: String,
