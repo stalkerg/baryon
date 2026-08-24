@@ -92,6 +92,7 @@ use add_token::{
     AddFormValues, add_form_item_from_authenticator_uri, entry_form_payload_from_values,
     looks_like_supported_authenticator_uri,
 };
+use backups::BackupUiState;
 use exports::ExportUiState;
 use modal_state::{ActiveModal, ActiveModalKind, ModalState};
 
@@ -1213,10 +1214,7 @@ struct RootView {
     import_camera_cancel: Option<Arc<AtomicBool>>,
     import_camera_preview: Option<Arc<Image>>,
     export: ExportUiState,
-    backup_password: Entity<TextInput>,
-    backup_password_confirmation: Entity<TextInput>,
-    backup_directory: Option<PathBuf>,
-    last_backup_epoch: Option<i64>,
+    backup: BackupUiState,
     storage_key_source: Option<StorageKeySource>,
     biometric_unlock_enabled: bool,
     biometric_unlock_busy: bool,
@@ -1390,10 +1388,12 @@ impl RootView {
                 password_confirmation: export_password_confirmation,
                 passwords_visible: false,
             },
-            backup_password,
-            backup_password_confirmation,
-            backup_directory,
-            last_backup_epoch,
+            backup: BackupUiState {
+                password: backup_password,
+                password_confirmation: backup_password_confirmation,
+                directory: backup_directory,
+                last_backup_epoch,
+            },
             storage_key_source,
             biometric_unlock_enabled,
             biometric_unlock_busy: false,
@@ -1514,10 +1514,10 @@ impl RootView {
         self.export.password_confirmation.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("confirm-export-password-placeholder"), cx)
         });
-        self.backup_password.update(cx, |input, cx| {
+        self.backup.password.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("backup-password-placeholder"), cx)
         });
-        self.backup_password_confirmation.update(cx, |input, cx| {
+        self.backup.password_confirmation.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("confirm-backup-password-placeholder"), cx)
         });
         if let Some(form) = self.modals.add_form() {
@@ -1674,8 +1674,8 @@ impl RootView {
             self.import_password.clone(),
             self.export.password.clone(),
             self.export.password_confirmation.clone(),
-            self.backup_password.clone(),
-            self.backup_password_confirmation.clone(),
+            self.backup.password.clone(),
+            self.backup.password_confirmation.clone(),
         ];
         if let Some(form) = self.modals.add_form() {
             fields.extend([
@@ -2160,8 +2160,8 @@ impl RootView {
         }
         if self.modal_open(ActiveModalKind::Backup) {
             return vec![
-                self.backup_password.clone(),
-                self.backup_password_confirmation.clone(),
+                self.backup.password.clone(),
+                self.backup.password_confirmation.clone(),
             ];
         }
         if self.modal_open(ActiveModalKind::Export) {
@@ -2258,10 +2258,10 @@ impl RootView {
         if self.modal_open(ActiveModalKind::Backup) {
             return Some((
                 PasswordPromptFocusTarget::BackupPassword,
-                self.backup_password.clone(),
+                self.backup.password.clone(),
                 vec![
-                    self.backup_password.clone(),
-                    self.backup_password_confirmation.clone(),
+                    self.backup.password.clone(),
+                    self.backup.password_confirmation.clone(),
                 ],
             ));
         }
@@ -2739,9 +2739,9 @@ impl Render for RootView {
         let backup_modal = self.modal_open(ActiveModalKind::Backup).then(|| {
             backup_modal(
                 theme,
-                self.backup_password.clone(),
-                self.backup_password_confirmation.clone(),
-                self.backup_directory.clone(),
+                self.backup.password.clone(),
+                self.backup.password_confirmation.clone(),
+                self.backup.directory.clone(),
                 &self.i18n,
                 cx,
             )
@@ -2832,8 +2832,8 @@ impl Render for RootView {
                                 second_factor_code: self.proton_second_factor_code.clone(),
                                 key_password: self.proton_key_password.clone(),
                             },
-                            backup_directory: self.backup_directory.clone(),
-                            last_backup_epoch: self.last_backup_epoch,
+                            backup_directory: self.backup.directory.clone(),
+                            last_backup_epoch: self.backup.last_backup_epoch,
                             storage_key_source: self.storage_key_source,
                             biometric_unlock_enabled: self.biometric_unlock_enabled,
                             biometric_unlock_busy: self.biometric_unlock_busy,

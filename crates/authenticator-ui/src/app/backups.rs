@@ -2,9 +2,16 @@
 
 use super::*;
 
+pub(super) struct BackupUiState {
+    pub(super) password: Entity<TextInput>,
+    pub(super) password_confirmation: Entity<TextInput>,
+    pub(super) directory: Option<PathBuf>,
+    pub(super) last_backup_epoch: Option<i64>,
+}
+
 impl RootView {
     pub(super) fn refresh_backup_state(&mut self) {
-        self.backup_directory = self
+        self.backup.directory = self
             .service
             .as_ref()
             .ok()
@@ -15,7 +22,7 @@ impl RootView {
                     .ok()
                     .flatten()
             });
-        self.last_backup_epoch = load_last_backup_epoch(&self.runtime, &self.service);
+        self.backup.last_backup_epoch = load_last_backup_epoch(&self.runtime, &self.service);
     }
 
     pub(super) fn backup_notification(&mut self, notification: String) -> String {
@@ -69,7 +76,7 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.backup_directory.is_some() {
+        if self.backup.directory.is_some() {
             self.disable_automatic_backup(event, window, cx);
         } else {
             self.open_backup_modal(event, window, cx);
@@ -83,9 +90,11 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.dismiss_modal(ActiveModalKind::Backup);
-        self.backup_password
+        self.backup
+            .password
             .update(cx, |input, cx| input.set_text("", cx));
-        self.backup_password_confirmation
+        self.backup
+            .password_confirmation
             .update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
     }
@@ -110,7 +119,7 @@ impl RootView {
                     view.update(cx, |view, cx| match result {
                         Ok(Ok(Some(paths))) => {
                             if let Some(path) = paths.into_iter().next() {
-                                view.backup_directory = Some(path);
+                                view.backup.directory = Some(path);
                                 cx.notify();
                             }
                         }
@@ -140,13 +149,13 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(directory) = self.backup_directory.clone() else {
+        let Some(directory) = self.backup.directory.clone() else {
             self.state.notification = Some(self.i18n.text("backup-choose-folder-first"));
             cx.notify();
             return;
         };
-        let password = self.backup_password.read(cx).text();
-        let confirmation = self.backup_password_confirmation.read(cx).text();
+        let password = self.backup.password.read(cx).text();
+        let confirmation = self.backup.password_confirmation.read(cx).text();
         if password.is_empty() {
             self.state.notification = Some(self.i18n.text("backup-enter-password"));
             cx.notify();
@@ -175,9 +184,11 @@ impl RootView {
                     Ok(()) => {
                         self.dismiss_modal(ActiveModalKind::Backup);
                         self.refresh_backup_state();
-                        self.backup_password
+                        self.backup
+                            .password
                             .update(cx, |input, cx| input.set_text("", cx));
-                        self.backup_password_confirmation
+                        self.backup
+                            .password_confirmation
                             .update(cx, |input, cx| input.set_text("", cx));
                         self.state.notification =
                             Some(self.backup_notification(self.i18n.text("backup-configured")));
@@ -207,9 +218,11 @@ impl RootView {
                     Ok(()) => {
                         self.refresh_backup_state();
                         self.dismiss_modal(ActiveModalKind::Backup);
-                        self.backup_password
+                        self.backup
+                            .password
                             .update(cx, |input, cx| input.set_text("", cx));
-                        self.backup_password_confirmation
+                        self.backup
+                            .password_confirmation
                             .update(cx, |input, cx| input.set_text("", cx));
                         self.state.notification =
                             Some(self.i18n.text("backup-disabled-notification"));
