@@ -96,7 +96,7 @@ use backups::BackupUiState;
 use exports::ExportUiState;
 use imports::ImportUiState;
 use modal_state::{ActiveModal, ActiveModalKind, ModalState};
-use proton::ProtonUiState;
+use proton::{ProtonSessionState, ProtonUiState};
 use security::SecurityUiState;
 
 #[cfg(test)]
@@ -1286,22 +1286,26 @@ impl RootView {
             input.update(cx, |input, cx| input.set_theme(initial_input_theme, cx));
         }
         let proton_session_service = ProtonSessionService::new(app_secret_store());
-        let (proton_session, proton_auth_status, startup_notification) =
+        let (proton_session_state, proton_auth_status, startup_notification) =
             match runtime.block_on(async { proton_session_service.restore_saved_session() }) {
                 Ok(Some(session)) => {
                     let username = session.username.clone();
                     (
-                        Some(session),
+                        ProtonSessionState::Authenticated(session),
                         ProtonAuthStatus::Authenticated { username },
                         String::new(),
                     )
                 }
-                Ok(None) => (None, ProtonAuthStatus::SignedOut, String::new()),
+                Ok(None) => (
+                    ProtonSessionState::SignedOut,
+                    ProtonAuthStatus::SignedOut,
+                    String::new(),
+                ),
                 Err(err) => {
                     tracing::warn!("Proton session restore failed: {err}");
                     let message = i18n.text("notification-proton-session-restore-failed");
                     (
-                        None,
+                        ProtonSessionState::SignedOut,
                         ProtonAuthStatus::Error {
                             message: message.clone(),
                         },
@@ -1314,8 +1318,7 @@ impl RootView {
             service,
             proton: ProtonUiState {
                 session_service: proton_session_service,
-                session: proton_session,
-                pending_second_factor: None,
+                session_state: proton_session_state,
                 auth_status: proton_auth_status,
                 auth_feedback: None,
                 sync_in_progress: false,
@@ -2725,7 +2728,7 @@ impl Render for RootView {
                 theme,
                 ProtonSyncPanelProps {
                     status: &self.proton.auth_status,
-                    has_session: self.proton.session.is_some(),
+                    has_session: self.proton.has_session(),
                     sync_in_progress: self.proton.sync_in_progress,
                     key_unlock_required: self.proton.key_unlock_required,
                     feedback: self.proton.auth_feedback.as_deref(),
@@ -2845,7 +2848,7 @@ impl Render for RootView {
                         sync_in_progress: self.proton.sync_in_progress,
                         sync_enabled: proton_sync_toggle_checked(
                             &self.proton.auth_status,
-                            self.proton.session.is_some(),
+                            self.proton.has_session(),
                         ),
                         selected_item_id: self.selected_item_id.as_deref(),
                         hide_codes: self.hide_codes,
@@ -2856,7 +2859,7 @@ impl Render for RootView {
                         settings: SettingsPageProps {
                             proton: ProtonSyncPanelProps {
                                 status: &self.proton.auth_status,
-                                has_session: self.proton.session.is_some(),
+                                has_session: self.proton.has_session(),
                                 sync_in_progress: self.proton.sync_in_progress,
                                 key_unlock_required: self.proton.key_unlock_required,
                                 feedback: self.proton.auth_feedback.as_deref(),

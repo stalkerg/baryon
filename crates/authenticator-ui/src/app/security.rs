@@ -232,15 +232,13 @@ impl RootView {
         notification: String,
         cx: &mut Context<Self>,
     ) -> String {
-        let had_local_session = self.proton.session.is_some();
+        let had_local_session = self.proton.has_session();
         let session_user_id = self
             .proton
-            .session
-            .as_ref()
+            .session()
             .map(|session| session.user_id.raw().to_string());
 
-        self.proton.session = None;
-        self.proton.pending_second_factor = None;
+        self.proton.clear_session();
         self.proton.key_unlock_required = false;
         self.proton.sync_queued = false;
         self.proton.auth_status = ProtonAuthStatus::SignedOut;
