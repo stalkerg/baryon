@@ -87,8 +87,6 @@ path = "crates/authenticator-sync"
 [workspace.dependencies.authenticator-ui]
 path = "crates/authenticator-ui"
 
-[dev-dependencies]
-
 [dependencies]
 authenticator-ui.workspace = true
 tracing-appender.workspace = true

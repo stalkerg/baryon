@@ -8,5 +8,4 @@ license.workspace = true
 authenticator-domain.workspace = true
 proton-authenticator.workspace = true
 chrono.workspace = true
-serde.workspace = true
 thiserror.workspace = true

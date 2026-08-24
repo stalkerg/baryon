@@ -8,11 +8,8 @@ license.workspace = true
 authenticator-domain.workspace = true
 authenticator-security.workspace = true
 libsql.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
-tracing.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+tokio.workspace = true

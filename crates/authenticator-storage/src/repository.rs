@@ -29,27 +29,6 @@ pub enum StorageError {
     StorageKeyRefNotFound,
 }
 
-#[allow(async_fn_in_trait)]
-pub trait ItemRepository {
-    async fn upsert_item(
-        &self,
-        item: &AuthenticatorItem,
-        key: &StorageKey,
-    ) -> Result<(), StorageError>;
-    async fn list_items(&self, key: &StorageKey) -> Result<Vec<AuthenticatorItem>, StorageError>;
-    async fn search_items(
-        &self,
-        query: &str,
-        key: &StorageKey,
-    ) -> Result<Vec<AuthenticatorItem>, StorageError>;
-    async fn get_item(&self, id: &str, key: &StorageKey)
-    -> Result<AuthenticatorItem, StorageError>;
-    async fn delete_item(&self, id: &str) -> Result<(), StorageError>;
-    async fn reorder_items(&self, ordered_ids: &[String]) -> Result<(), StorageError>;
-    async fn max_order(&self) -> Result<Option<f64>, StorageError>;
-    async fn reset_local_data(&self) -> Result<(), StorageError>;
-}
-
 #[derive(Clone)]
 pub struct LibsqlItemRepository {
     conn: Connection,
@@ -344,8 +323,8 @@ impl LibsqlItemRepository {
     }
 }
 
-impl ItemRepository for LibsqlItemRepository {
-    async fn upsert_item(
+impl LibsqlItemRepository {
+    pub async fn upsert_item(
         &self,
         item: &AuthenticatorItem,
         key: &StorageKey,
@@ -361,12 +340,15 @@ impl ItemRepository for LibsqlItemRepository {
         Ok(())
     }
 
-    async fn list_items(&self, key: &StorageKey) -> Result<Vec<AuthenticatorItem>, StorageError> {
+    pub async fn list_items(
+        &self,
+        key: &StorageKey,
+    ) -> Result<Vec<AuthenticatorItem>, StorageError> {
         let rows = self.read_encrypted_item_rows(None).await?;
         rows.into_iter().map(|row| row.decrypt(key)).collect()
     }
 
-    async fn search_items(
+    pub async fn search_items(
         &self,
         query: &str,
         key: &StorageKey,
@@ -375,7 +357,7 @@ impl ItemRepository for LibsqlItemRepository {
         rows.into_iter().map(|row| row.decrypt(key)).collect()
     }
 
-    async fn get_item(
+    pub async fn get_item(
         &self,
         id: &str,
         key: &StorageKey,
@@ -401,14 +383,14 @@ impl ItemRepository for LibsqlItemRepository {
         .decrypt(key)
     }
 
-    async fn delete_item(&self, id: &str) -> Result<(), StorageError> {
+    pub async fn delete_item(&self, id: &str) -> Result<(), StorageError> {
         self.conn
             .execute("DELETE FROM items WHERE id = ?1", params![id.to_string()])
             .await?;
         Ok(())
     }
 
-    async fn reorder_items(&self, ordered_ids: &[String]) -> Result<(), StorageError> {
+    pub async fn reorder_items(&self, ordered_ids: &[String]) -> Result<(), StorageError> {
         let tx = self.conn.transaction().await?;
         for (index, id) in ordered_ids.iter().enumerate() {
             let changed = tx
@@ -425,7 +407,7 @@ impl ItemRepository for LibsqlItemRepository {
         Ok(())
     }
 
-    async fn max_order(&self) -> Result<Option<f64>, StorageError> {
+    pub async fn max_order(&self) -> Result<Option<f64>, StorageError> {
         let mut rows = self
             .conn
             .query("SELECT MAX(order_index) FROM items", ())
@@ -434,7 +416,7 @@ impl ItemRepository for LibsqlItemRepository {
         Ok(row.get(0)?)
     }
 
-    async fn reset_local_data(&self) -> Result<(), StorageError> {
+    pub async fn reset_local_data(&self) -> Result<(), StorageError> {
         let tx = self.conn.transaction().await?;
         tx.execute("DELETE FROM items", ()).await?;
         tx.execute("DELETE FROM remote_keys", ()).await?;

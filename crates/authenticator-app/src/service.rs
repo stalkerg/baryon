@@ -11,7 +11,7 @@ use authenticator_security::{
     CipherTag, OfflineVerifier, PasswordKdf, PasswordVerifier, SecretStore, StorageKey,
     StorageKeyRef, StorageKeySource, decrypt, encrypt, keyring_store::SecretStoreError,
 };
-use authenticator_storage::{ItemRepository, LibsqlItemRepository, StorageError};
+use authenticator_storage::{LibsqlItemRepository, StorageError};
 use authenticator_sync::{
     AuthenticatorApiClient, AuthenticatorApiError, AuthenticatorCryptoSyncError, LocalSyncEntry,
     ParsedRemoteEntries, ProtonAPISession, RemoteEncryptionKey, RemoteEntryUpdate,

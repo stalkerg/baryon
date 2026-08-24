@@ -620,7 +620,6 @@ dependencies = [
  "authenticator-domain",
  "chrono",
  "proton-authenticator",
- "serde",
  "thiserror 2.0.20",
 ]
 
@@ -634,7 +633,6 @@ dependencies = [
  "keyring-core",
  "rand 0.8.7",
  "serde",
- "serde_json",
  "thiserror 2.0.20",
  "tracing",
  "uuid",
@@ -649,12 +647,9 @@ dependencies = [
  "authenticator-domain",
  "authenticator-security",
  "libsql",
- "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.20",
  "tokio",
- "tracing",
 ]
 
 [[package]]

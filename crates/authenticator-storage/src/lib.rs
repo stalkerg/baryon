@@ -4,4 +4,4 @@ pub mod migrations;
 pub mod repository;
 
 pub use migrations::run_migrations;
-pub use repository::{ItemRepository, LibsqlItemRepository, StorageError};
+pub use repository::{LibsqlItemRepository, StorageError};
