@@ -94,6 +94,7 @@ use add_token::{
 };
 use backups::BackupUiState;
 use exports::ExportUiState;
+use imports::ImportUiState;
 use modal_state::{ActiveModal, ActiveModalKind, ModalState};
 
 #[cfg(test)]
@@ -1203,16 +1204,7 @@ struct RootView {
     unlock_password_visible: bool,
     lock_password: Entity<TextInput>,
     lock_password_confirmation: Entity<TextInput>,
-    import_source: ImportSource,
-    import_modal_step: ImportModalStep,
-    import_pending_paths: Vec<PathBuf>,
-    import_feedback: Option<String>,
-    import_password: Entity<TextInput>,
-    import_password_visible: bool,
-    import_camera_scanning: bool,
-    import_camera_scan_id: u64,
-    import_camera_cancel: Option<Arc<AtomicBool>>,
-    import_camera_preview: Option<Arc<Image>>,
+    import: ImportUiState,
     export: ExportUiState,
     backup: BackupUiState,
     storage_key_source: Option<StorageKeySource>,
@@ -1373,16 +1365,18 @@ impl RootView {
             unlock_password_visible: false,
             lock_password,
             lock_password_confirmation,
-            import_source: ImportSource::ProtonAuthenticator,
-            import_modal_step: ImportModalStep::SourcePicker,
-            import_pending_paths: Vec::new(),
-            import_feedback: None,
-            import_password,
-            import_password_visible: false,
-            import_camera_scanning: false,
-            import_camera_scan_id: 0,
-            import_camera_cancel: None,
-            import_camera_preview: None,
+            import: ImportUiState {
+                source: ImportSource::ProtonAuthenticator,
+                modal_step: ImportModalStep::SourcePicker,
+                pending_paths: Vec::new(),
+                feedback: None,
+                password: import_password,
+                password_visible: false,
+                camera_scanning: false,
+                camera_scan_id: 0,
+                camera_cancel: None,
+                camera_preview: None,
+            },
             export: ExportUiState {
                 password: export_password,
                 password_confirmation: export_password_confirmation,
@@ -1505,7 +1499,7 @@ impl RootView {
         self.lock_password_confirmation.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("confirm-new-password-placeholder"), cx)
         });
-        self.import_password.update(cx, |input, cx| {
+        self.import.password.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("import-password-placeholder"), cx)
         });
         self.export.password.update(cx, |input, cx| {
@@ -1671,7 +1665,7 @@ impl RootView {
             self.unlock_password.clone(),
             self.lock_password.clone(),
             self.lock_password_confirmation.clone(),
-            self.import_password.clone(),
+            self.import.password.clone(),
             self.export.password.clone(),
             self.export.password_confirmation.clone(),
             self.backup.password.clone(),
@@ -2112,7 +2106,7 @@ impl RootView {
         }
 
         if self.modal_open(ActiveModalKind::Import)
-            && self.import_modal_step == ImportModalStep::Password
+            && self.import.modal_step == ImportModalStep::Password
         {
             self.submit_import_password(cx);
             return;
@@ -2171,9 +2165,9 @@ impl RootView {
             ];
         }
         if self.modal_open(ActiveModalKind::Import)
-            && self.import_modal_step == ImportModalStep::Password
+            && self.import.modal_step == ImportModalStep::Password
         {
-            return vec![self.import_password.clone()];
+            return vec![self.import.password.clone()];
         }
         if self.modal_open(ActiveModalKind::Sync) {
             return match self.proton_auth_status {
@@ -2235,12 +2229,12 @@ impl RootView {
         }
 
         if self.modal_open(ActiveModalKind::Import)
-            && self.import_modal_step == ImportModalStep::Password
+            && self.import.modal_step == ImportModalStep::Password
         {
             return Some((
                 PasswordPromptFocusTarget::ImportPassword,
-                self.import_password.clone(),
-                vec![self.import_password.clone()],
+                self.import.password.clone(),
+                vec![self.import.password.clone()],
             ));
         }
 
@@ -2337,11 +2331,12 @@ impl RootView {
     ) {
         if matches!(self.state.status, AppStatus::Ready) {
             self.activate_modal(ActiveModal::Import);
-            self.import_modal_step = ImportModalStep::SourcePicker;
-            self.import_feedback = None;
-            self.import_pending_paths.clear();
-            self.import_camera_preview = None;
-            self.import_password
+            self.import.modal_step = ImportModalStep::SourcePicker;
+            self.import.feedback = None;
+            self.import.pending_paths.clear();
+            self.import.camera_preview = None;
+            self.import
+                .password
                 .update(cx, |input, cx| input.set_text("", cx));
             self.set_import_password_visible(false, cx);
             cx.notify();
@@ -2418,10 +2413,11 @@ impl RootView {
         }
         if self.modal_open(ActiveModalKind::Import) {
             self.dismiss_modal(ActiveModalKind::Import);
-            self.import_modal_step = ImportModalStep::SourcePicker;
-            self.import_feedback = None;
-            self.import_pending_paths.clear();
-            self.import_password
+            self.import.modal_step = ImportModalStep::SourcePicker;
+            self.import.feedback = None;
+            self.import.pending_paths.clear();
+            self.import
+                .password
                 .update(cx, |input, cx| input.set_text("", cx));
             self.set_import_password_visible(false, cx);
             cx.notify();
@@ -2713,13 +2709,13 @@ impl Render for RootView {
         let import_modal = self.modal_open(ActiveModalKind::Import).then(|| {
             import_modal(
                 theme,
-                self.import_source,
-                self.import_modal_step,
-                self.import_feedback.as_deref(),
-                self.import_password.clone(),
-                self.import_password_visible,
-                self.import_camera_scanning,
-                self.import_camera_preview.clone(),
+                self.import.source,
+                self.import.modal_step,
+                self.import.feedback.as_deref(),
+                self.import.password.clone(),
+                self.import.password_visible,
+                self.import.camera_scanning,
+                self.import.camera_preview.clone(),
                 &self.i18n,
                 cx,
             )

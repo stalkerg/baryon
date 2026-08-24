@@ -2,6 +2,19 @@
 
 use super::*;
 
+pub(super) struct ImportUiState {
+    pub(super) source: ImportSource,
+    pub(super) modal_step: ImportModalStep,
+    pub(super) pending_paths: Vec<PathBuf>,
+    pub(super) feedback: Option<String>,
+    pub(super) password: Entity<TextInput>,
+    pub(super) password_visible: bool,
+    pub(super) camera_scanning: bool,
+    pub(super) camera_scan_id: u64,
+    pub(super) camera_cancel: Option<Arc<AtomicBool>>,
+    pub(super) camera_preview: Option<Arc<Image>>,
+}
+
 impl RootView {
     pub(super) fn open_import_modal(
         &mut self,
@@ -10,21 +23,23 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.activate_modal(ActiveModal::Import);
-        self.import_modal_step = ImportModalStep::SourcePicker;
-        self.import_feedback = None;
-        self.import_pending_paths.clear();
-        self.import_password
+        self.import.modal_step = ImportModalStep::SourcePicker;
+        self.import.feedback = None;
+        self.import.pending_paths.clear();
+        self.import
+            .password
             .update(cx, |input, cx| input.set_text("", cx));
         self.set_import_password_visible(false, cx);
         cx.notify();
     }
 
     pub(super) fn select_import_source(&mut self, source: ImportSource, cx: &mut Context<Self>) {
-        self.import_source = source;
-        self.import_modal_step = ImportModalStep::Instructions;
-        self.import_feedback = None;
-        self.import_pending_paths.clear();
-        self.import_password
+        self.import.source = source;
+        self.import.modal_step = ImportModalStep::Instructions;
+        self.import.feedback = None;
+        self.import.pending_paths.clear();
+        self.import
+            .password
             .update(cx, |input, cx| input.set_text("", cx));
         self.set_import_password_visible(false, cx);
         self.cancel_import_camera_scan();
@@ -38,14 +53,15 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         tracing::debug!(
-            camera_scanning = self.import_camera_scanning,
+            camera_scanning = self.import.camera_scanning,
             "closing import modal"
         );
         self.dismiss_modal(ActiveModalKind::Import);
-        self.import_modal_step = ImportModalStep::SourcePicker;
-        self.import_feedback = None;
-        self.import_pending_paths.clear();
-        self.import_password
+        self.import.modal_step = ImportModalStep::SourcePicker;
+        self.import.feedback = None;
+        self.import.pending_paths.clear();
+        self.import
+            .password
             .update(cx, |input, cx| input.set_text("", cx));
         self.set_import_password_visible(false, cx);
         cx.notify();
@@ -57,10 +73,10 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.import_camera_scanning {
+        if self.import.camera_scanning {
             tracing::debug!("cancelling camera QR scan from import modal");
             self.cancel_import_camera_scan();
-            self.import_feedback = Some(self.i18n.text("notification-camera-scan-cancelled"));
+            self.import.feedback = Some(self.i18n.text("notification-camera-scan-cancelled"));
             self.state.notification = Some(self.i18n.text("notification-camera-scan-cancelled"));
             self.notification_lifetime = NotificationLifetime::default();
         }
@@ -68,18 +84,19 @@ impl RootView {
     }
 
     pub(super) fn set_import_password_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        self.import_password_visible = visible;
-        self.import_password
+        self.import.password_visible = visible;
+        self.import
+            .password
             .update(cx, |input, cx| input.set_secure_visible(visible, cx));
     }
 
     pub(super) fn cancel_import_camera_scan(&mut self) {
-        if let Some(cancelled) = self.import_camera_cancel.take() {
+        if let Some(cancelled) = self.import.camera_cancel.take() {
             cancelled.store(true, Ordering::Relaxed);
         }
-        self.import_camera_scanning = false;
-        self.import_camera_preview = None;
-        self.import_camera_scan_id = self.import_camera_scan_id.wrapping_add(1);
+        self.import.camera_scanning = false;
+        self.import.camera_preview = None;
+        self.import.camera_scan_id = self.import.camera_scan_id.wrapping_add(1);
     }
 
     pub(super) fn toggle_import_password_visibility(
@@ -88,7 +105,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_import_password_visible(!self.import_password_visible, cx);
+        self.set_import_password_visible(!self.import.password_visible, cx);
         cx.notify();
     }
 
@@ -107,8 +124,8 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.import_source != ImportSource::Google {
-            self.import_feedback = Some(self.i18n.text("import-camera-google-only"));
+        if self.import.source != ImportSource::Google {
+            self.import.feedback = Some(self.i18n.text("import-camera-google-only"));
             cx.notify();
             return;
         }
@@ -116,12 +133,12 @@ impl RootView {
             Ok(service) if service.is_ready() => {
                 let service = service.clone();
                 self.cancel_import_camera_scan();
-                let scan_id = self.import_camera_scan_id;
+                let scan_id = self.import.camera_scan_id;
                 let cancelled = Arc::new(AtomicBool::new(false));
-                self.import_camera_cancel = Some(cancelled.clone());
-                self.import_camera_scanning = true;
-                self.import_camera_preview = None;
-                self.import_feedback = Some(self.i18n.text("import-camera-point-google"));
+                self.import.camera_cancel = Some(cancelled.clone());
+                self.import.camera_scanning = true;
+                self.import.camera_preview = None;
+                self.import.feedback = Some(self.i18n.text("import-camera-point-google"));
                 self.state.notification = Some(self.i18n.text("notification-scanning-camera"));
                 self.notification_lifetime = NotificationLifetime::default();
                 tracing::info!(
@@ -170,11 +187,11 @@ impl RootView {
                 cx.notify();
             }
             Ok(_) => {
-                self.import_feedback = Some(self.i18n.text("notification-storage-not-ready"));
+                self.import.feedback = Some(self.i18n.text("notification-storage-not-ready"));
                 cx.notify();
             }
             Err(err) => {
-                self.import_feedback = Some(err.clone());
+                self.import.feedback = Some(err.clone());
                 cx.notify();
             }
         }
@@ -186,9 +203,9 @@ impl RootView {
         event: CameraScanEvent,
         cx: &mut Context<Self>,
     ) {
-        if scan_id != self.import_camera_scan_id
+        if scan_id != self.import.camera_scan_id
             || !self.modal_open(ActiveModalKind::Import)
-            || self.import_source != ImportSource::Google
+            || self.import.source != ImportSource::Google
         {
             return;
         }
@@ -197,7 +214,7 @@ impl RootView {
             CameraScanEvent::Status(status) => {
                 let status = localize_camera_message(&status, &self.i18n);
                 tracing::info!(scan_id, status = %status, "camera QR scan status");
-                self.import_feedback = Some(status);
+                self.import.feedback = Some(status);
             }
             CameraScanEvent::Preview(preview) => {
                 tracing::debug!(
@@ -206,7 +223,7 @@ impl RootView {
                     height = preview.height,
                     "camera QR scan preview received"
                 );
-                self.import_camera_preview =
+                self.import.camera_preview =
                     Some(Arc::new(Image::from_bytes(ImageFormat::Png, preview.png)));
             }
         }
@@ -214,17 +231,17 @@ impl RootView {
     }
 
     fn open_import_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.import_feedback = None;
-        if !import_source_supported(self.import_source) {
-            self.import_feedback = Some(self.i18n.text_with_str(
+        self.import.feedback = None;
+        if !import_source_supported(self.import.source) {
+            self.import.feedback = Some(self.i18n.text_with_str(
                 "import-unsupported-source-file",
                 "source",
-                import_source_label(self.import_source),
+                import_source_label(self.import.source),
             ));
             cx.notify();
             return;
         }
-        let multiple = import_source_allows_multiple_files(self.import_source);
+        let multiple = import_source_allows_multiple_files(self.import.source);
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -244,7 +261,7 @@ impl RootView {
                             cx.notify();
                         }
                         Ok(Err(err)) => {
-                            view.import_feedback = Some(view.i18n.text_with_str(
+                            view.import.feedback = Some(view.i18n.text_with_str(
                                 "import-file-picker-failed",
                                 "error",
                                 &err.to_string(),
@@ -252,7 +269,7 @@ impl RootView {
                             cx.notify();
                         }
                         Err(_) => {
-                            view.import_feedback = Some(view.i18n.text("import-dialog-closed"));
+                            view.import.feedback = Some(view.i18n.text("import-dialog-closed"));
                             cx.notify();
                         }
                     });
@@ -268,23 +285,23 @@ impl RootView {
         result: Result<String, String>,
         cx: &mut Context<Self>,
     ) {
-        if scan_id != self.import_camera_scan_id {
+        if scan_id != self.import.camera_scan_id {
             tracing::debug!(scan_id, "discarding stale camera QR scan result");
             return;
         }
-        if !self.modal_open(ActiveModalKind::Import) || self.import_source != ImportSource::Google {
+        if !self.modal_open(ActiveModalKind::Import) || self.import.source != ImportSource::Google {
             self.cancel_import_camera_scan();
             cx.notify();
             return;
         }
-        self.import_camera_scanning = false;
-        self.import_camera_cancel = None;
+        self.import.camera_scanning = false;
+        self.import.camera_cancel = None;
 
         let text = match result {
             Ok(text) => text,
             Err(error) => {
                 let error = localize_camera_message(&error, &self.i18n);
-                self.import_feedback = Some(error.clone());
+                self.import.feedback = Some(error.clone());
                 self.state.notification = Some(error);
                 self.notification_lifetime = NotificationLifetime::default();
                 cx.notify();
@@ -312,15 +329,16 @@ impl RootView {
         }
 
         let detail = import_run_detail(&report, &self.i18n);
-        self.import_feedback = Some(detail.clone());
+        self.import.feedback = Some(detail.clone());
         let notification = import_result_notification(&report, &self.i18n);
         if report.imported > 0 {
             self.dismiss_modal(ActiveModalKind::Import);
-            self.import_modal_step = ImportModalStep::SourcePicker;
-            self.import_feedback = None;
-            self.import_pending_paths.clear();
-            self.import_camera_preview = None;
-            self.import_password
+            self.import.modal_step = ImportModalStep::SourcePicker;
+            self.import.feedback = None;
+            self.import.pending_paths.clear();
+            self.import.camera_preview = None;
+            self.import
+                .password
                 .update(cx, |input, cx| input.set_text("", cx));
             self.set_import_password_visible(false, cx);
             self.reload_after_syncable_local_change(notification, cx);
@@ -333,16 +351,16 @@ impl RootView {
     }
 
     pub(super) fn submit_import_password(&mut self, cx: &mut Context<Self>) {
-        let password = self.import_password.read(cx).text();
+        let password = self.import.password.read(cx).text();
         if password.is_empty() {
-            self.import_feedback = Some(self.i18n.text("import-password-required-feedback"));
+            self.import.feedback = Some(self.i18n.text("import-password-required-feedback"));
             cx.notify();
             return;
         }
-        let paths = self.import_pending_paths.clone();
+        let paths = self.import.pending_paths.clone();
         if paths.is_empty() {
-            self.import_feedback = Some(self.i18n.text("import-choose-file-again"));
-            self.import_modal_step = ImportModalStep::Instructions;
+            self.import.feedback = Some(self.i18n.text("import-choose-file-again"));
+            self.import.modal_step = ImportModalStep::Instructions;
             cx.notify();
             return;
         }
@@ -359,7 +377,7 @@ impl RootView {
             cx.notify();
             return;
         }
-        let source = self.import_source;
+        let source = self.import.source;
         let has_password = password
             .as_deref()
             .is_some_and(|password| !password.is_empty());
@@ -401,7 +419,7 @@ impl RootView {
                                 let error = err.to_string();
                                 if has_password && import_error_bad_password(&error) {
                                     let message = self.i18n.text("import-wrong-password-feedback");
-                                    self.import_feedback = Some(message.clone());
+                                    self.import.feedback = Some(message.clone());
                                     self.state.notification = Some(message);
                                     self.notification_lifetime = NotificationLifetime::default();
                                     cx.notify();
@@ -411,10 +429,11 @@ impl RootView {
                                     && import_error_needs_password(&error)
                                     && import_source_can_retry_with_password(source)
                                 {
-                                    self.import_modal_step = ImportModalStep::Password;
-                                    self.import_pending_paths = vec![path];
-                                    self.import_feedback = None;
-                                    self.import_password
+                                    self.import.modal_step = ImportModalStep::Password;
+                                    self.import.pending_paths = vec![path];
+                                    self.import.feedback = None;
+                                    self.import
+                                        .password
                                         .update(cx, |input, cx| input.set_text("", cx));
                                     self.set_import_password_visible(false, cx);
                                     cx.notify();
@@ -436,14 +455,15 @@ impl RootView {
                 }
 
                 let detail = import_run_detail(&report, &self.i18n);
-                self.import_feedback = Some(detail.clone());
+                self.import.feedback = Some(detail.clone());
                 let notification = import_result_notification(&report, &self.i18n);
                 if report.imported > 0 {
                     self.dismiss_modal(ActiveModalKind::Import);
-                    self.import_modal_step = ImportModalStep::SourcePicker;
-                    self.import_feedback = None;
-                    self.import_pending_paths.clear();
-                    self.import_password
+                    self.import.modal_step = ImportModalStep::SourcePicker;
+                    self.import.feedback = None;
+                    self.import.pending_paths.clear();
+                    self.import
+                        .password
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.set_import_password_visible(false, cx);
                     self.reload_after_syncable_local_change(notification, cx);
@@ -453,8 +473,8 @@ impl RootView {
                     self.notification_lifetime = NotificationLifetime::default();
                 }
             }
-            Ok(_) => self.import_feedback = Some(self.i18n.text("notification-storage-not-ready")),
-            Err(err) => self.import_feedback = Some(err.clone()),
+            Ok(_) => self.import.feedback = Some(self.i18n.text("notification-storage-not-ready")),
+            Err(err) => self.import.feedback = Some(err.clone()),
         }
         cx.notify();
     }

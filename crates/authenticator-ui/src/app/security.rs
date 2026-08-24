@@ -100,13 +100,14 @@ impl RootView {
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.lock_password_confirmation
                         .update(cx, |input, cx| input.set_text("", cx));
-                    self.import_password
+                    self.import
+                        .password
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.set_import_password_visible(false, cx);
                     self.cancel_import_camera_scan();
-                    self.import_modal_step = ImportModalStep::SourcePicker;
-                    self.import_pending_paths.clear();
-                    self.import_feedback = None;
+                    self.import.modal_step = ImportModalStep::SourcePicker;
+                    self.import.pending_paths.clear();
+                    self.import.feedback = None;
                     self.export
                         .password
                         .update(cx, |input, cx| input.set_text("", cx));
