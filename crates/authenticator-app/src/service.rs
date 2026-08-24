@@ -112,6 +112,7 @@ pub struct SyncSummary {
     pub skipped_remote_keys: usize,
     pub fetched_remote_entries: usize,
     pub skipped_remote_entries: usize,
+    pub duplicate_remote_entries: usize,
     pub local_upserts: usize,
     pub local_deletes: usize,
     pub remote_creates: usize,
@@ -699,18 +700,28 @@ where
         for operation in operations {
             match operation {
                 SyncOperation::Upsert { remote_id, .. } => {
-                    if let Some(remote_entry) =
-                        remote_id.as_ref().and_then(|id| remote_by_id.get(id))
-                    {
-                        local_upserts.push(remote_entry.item.clone());
-                    }
+                    let remote_id = remote_id.ok_or_else(|| {
+                        AppError::SyncInvariant(
+                            "remote upsert operation is missing its remote entry ID".to_string(),
+                        )
+                    })?;
+                    let remote_entry = remote_by_id.get(&remote_id).ok_or_else(|| {
+                        AppError::SyncInvariant(format!(
+                            "remote upsert operation references unknown entry {remote_id}"
+                        ))
+                    })?;
+                    local_upserts.push(remote_entry.item.clone());
                 }
                 SyncOperation::DeleteLocal { item_id } => local_delete_ids.push(item_id),
                 SyncOperation::DeleteLocalAndRemote {
                     remote_id, item_id, ..
                 } => {
                     if let Some(remote_id) = remote_id {
-                        remote_delete_pairs.push((item_id, remote_id));
+                        remote_delete_pairs.extend(remote_delete_pairs_for_item(
+                            &item_id,
+                            remote_id,
+                            &parsed_remote_entries.duplicate_remote_ids_by_item_id,
+                        ));
                     } else {
                         local_delete_ids.push(item_id);
                     }
@@ -720,22 +731,29 @@ where
                     revision,
                     item_id,
                 } => {
-                    let Some(item) = local_by_id.get(&item_id).cloned() else {
-                        continue;
-                    };
+                    let item = local_by_id.get(&item_id).cloned().ok_or_else(|| {
+                        AppError::SyncInvariant(format!(
+                            "push operation references unknown local item {item_id}"
+                        ))
+                    })?;
                     if is_pending_delete(&item) {
                         local_delete_ids.push(item_id);
                         continue;
                     }
                     if let Some(remote_id) = remote_id {
+                        let revision = revision.ok_or_else(|| {
+                            AppError::SyncInvariant(format!(
+                                "remote update operation for {remote_id} has no revision"
+                            ))
+                        })?;
                         let key_id = sync_key_id_for_update(&item, &remote_id, &remote_by_id)?;
-                        remote_updates.push((
-                            item,
-                            remote_id,
-                            revision.unwrap_or_default(),
-                            key_id,
-                        ));
+                        remote_updates.push((item, remote_id, revision, key_id));
                     } else {
+                        if revision.is_some() {
+                            return Err(AppError::SyncInvariant(format!(
+                                "remote create operation for {item_id} unexpectedly has a revision"
+                            )));
+                        }
                         remote_create_items.push(item);
                     }
                 }
@@ -747,6 +765,7 @@ where
             skipped_remote_keys: remote_key_summary.skipped_remote_keys,
             fetched_remote_entries: remote_api_entries.len(),
             skipped_remote_entries: parsed_remote_entries.skipped,
+            duplicate_remote_entries: parsed_remote_entries.duplicates,
             local_upserts: 0,
             local_deletes: 0,
             remote_creates: 0,
@@ -757,12 +776,15 @@ where
         };
 
         if !remote_delete_pairs.is_empty() {
-            let remote_ids = remote_delete_pairs
+            let mut remote_ids = remote_delete_pairs
                 .iter()
                 .map(|(_, remote_id)| remote_id.clone())
                 .collect::<Vec<_>>();
+            remote_ids.sort();
+            remote_ids.dedup();
+            let remote_delete_count = remote_ids.len();
             api_client.delete_entries(session, remote_ids).await?;
-            summary.remote_deletes = remote_delete_pairs.len();
+            summary.remote_deletes = remote_delete_count;
             local_delete_ids.extend(remote_delete_pairs.into_iter().map(|(item_id, _)| item_id));
         }
 
@@ -1124,6 +1146,23 @@ fn ensure_no_skipped_remote_entries(
     )))
 }
 
+fn remote_delete_pairs_for_item(
+    item_id: &str,
+    canonical_remote_id: String,
+    duplicate_remote_ids_by_item_id: &HashMap<String, Vec<String>>,
+) -> Vec<(String, String)> {
+    std::iter::once(canonical_remote_id)
+        .chain(
+            duplicate_remote_ids_by_item_id
+                .get(item_id)
+                .into_iter()
+                .flatten()
+                .cloned(),
+        )
+        .map(|remote_id| (item_id.to_string(), remote_id))
+        .collect()
+}
+
 fn has_remote_sync_metadata(item: &AuthenticatorItem) -> bool {
     item.sync_metadata
         .as_ref()
@@ -1290,6 +1329,26 @@ mod tests {
             AppError::SyncInvariant(message)
                 if message.contains("1 of 3 remote Authenticator entries")
         ));
+    }
+
+    #[test]
+    fn deleting_a_logical_item_includes_all_duplicate_remote_entries() {
+        let duplicates = HashMap::from([(
+            "item-id".to_string(),
+            vec![
+                "older-remote-id".to_string(),
+                "oldest-remote-id".to_string(),
+            ],
+        )]);
+
+        assert_eq!(
+            remote_delete_pairs_for_item("item-id", "current-remote-id".to_string(), &duplicates,),
+            vec![
+                ("item-id".to_string(), "current-remote-id".to_string()),
+                ("item-id".to_string(), "older-remote-id".to_string()),
+                ("item-id".to_string(), "oldest-remote-id".to_string()),
+            ]
+        );
     }
 
     #[tokio::test]

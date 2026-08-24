@@ -34,6 +34,8 @@ pub struct RemoteEncryptionKey {
 pub struct ParsedRemoteEntries {
     pub entries: Vec<RemoteSyncEntry>,
     pub skipped: usize,
+    pub duplicates: usize,
+    pub duplicate_remote_ids_by_item_id: HashMap<String, Vec<String>>,
 }
 
 pub fn generate_remote_encryption_key() -> Vec<u8> {
@@ -154,7 +156,47 @@ pub fn parse_remote_entries(
         });
     }
 
-    Ok(ParsedRemoteEntries { entries, skipped })
+    let (entries, duplicate_remote_ids_by_item_id) = deduplicate_remote_entries(entries);
+    let duplicates = duplicate_remote_ids_by_item_id.values().map(Vec::len).sum();
+    Ok(ParsedRemoteEntries {
+        entries,
+        skipped,
+        duplicates,
+        duplicate_remote_ids_by_item_id,
+    })
+}
+
+fn deduplicate_remote_entries(
+    entries: Vec<RemoteSyncEntry>,
+) -> (Vec<RemoteSyncEntry>, HashMap<String, Vec<String>>) {
+    let mut index_by_item_id: HashMap<String, usize> = HashMap::new();
+    let mut deduplicated: Vec<RemoteSyncEntry> = Vec::new();
+    let mut duplicate_remote_ids_by_item_id: HashMap<String, Vec<String>> = HashMap::new();
+
+    for mut entry in entries {
+        let item_id = entry.item.id.clone();
+        if let Some(&existing_index) = index_by_item_id.get(&item_id) {
+            if entry.modify_time > deduplicated[existing_index].modify_time {
+                let previous_remote_id = deduplicated[existing_index].remote_id.clone();
+                entry.item.order = deduplicated[existing_index].item.order;
+                deduplicated[existing_index] = entry;
+                duplicate_remote_ids_by_item_id
+                    .entry(item_id)
+                    .or_default()
+                    .push(previous_remote_id);
+            } else {
+                duplicate_remote_ids_by_item_id
+                    .entry(item_id)
+                    .or_default()
+                    .push(entry.remote_id);
+            }
+        } else {
+            index_by_item_id.insert(item_id, deduplicated.len());
+            deduplicated.push(entry);
+        }
+    }
+
+    (deduplicated, duplicate_remote_ids_by_item_id)
 }
 
 #[cfg(test)]
@@ -229,6 +271,7 @@ mod tests {
         let parsed = parse_remote_entries(&[remote_entry], &[key]).unwrap();
 
         assert_eq!(parsed.skipped, 0);
+        assert_eq!(parsed.duplicates, 0);
         assert_eq!(parsed.entries.len(), 1);
         assert_eq!(parsed.entries[0].remote_id, "remote-entry-id");
         assert_eq!(parsed.entries[0].revision, 3);
@@ -237,6 +280,58 @@ mod tests {
         assert_eq!(
             parsed.entries[0].item.sync_metadata.as_ref().unwrap().state,
             LocalEntryState::Synced
+        );
+    }
+
+    #[test]
+    fn duplicate_logical_entries_keep_the_newest_remote_version() {
+        let key = RemoteEncryptionKey {
+            id: "remote-key-id".to_string(),
+            user_key_id: "user-key-id".to_string(),
+            key_bytes: generate_remote_encryption_key(),
+        };
+        let older_item = item();
+        let mut newer_item = older_item.clone();
+        newer_item.note = "newest note".to_string();
+        let encrypted =
+            encrypt_items_for_remote_key(&[older_item, newer_item.clone()], &key).unwrap();
+        let remote_entries = vec![
+            RemoteAuthenticatorEntry {
+                entry_id: "older-remote-id".to_string(),
+                authenticator_key_id: key.id.clone(),
+                revision: 1,
+                content_format_version: 1,
+                content: BASE64.encode(&encrypted[0]),
+                flags: 0,
+                create_time: 10,
+                modify_time: 20,
+            },
+            RemoteAuthenticatorEntry {
+                entry_id: "newer-remote-id".to_string(),
+                authenticator_key_id: key.id.clone(),
+                revision: 2,
+                content_format_version: 1,
+                content: BASE64.encode(&encrypted[1]),
+                flags: 0,
+                create_time: 10,
+                modify_time: 30,
+            },
+        ];
+
+        let parsed = parse_remote_entries(&remote_entries, &[key]).unwrap();
+
+        assert_eq!(parsed.skipped, 0);
+        assert_eq!(parsed.duplicates, 1);
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(parsed.entries[0].remote_id, "newer-remote-id");
+        assert_eq!(parsed.entries[0].item.note, newer_item.note);
+        assert_eq!(parsed.entries[0].item.order, 0.0);
+        assert_eq!(
+            parsed
+                .duplicate_remote_ids_by_item_id
+                .get(&newer_item.id)
+                .unwrap(),
+            &["older-remote-id".to_string()]
         );
     }
 

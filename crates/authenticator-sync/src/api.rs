@@ -4,6 +4,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use proton_auth_native::session::ProtonAPISession;
 use reqwest::{Method, StatusCode, Url};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::HashSet;
 use thiserror::Error;
 
 const DEFAULT_AUTHENTICATOR_API_BASE: &str = "https://authenticator.proton.me/api/";
@@ -21,6 +22,16 @@ pub enum AuthenticatorApiError {
     Base64(#[from] base64::DecodeError),
     #[error("unexpected Proton response code: {0}")]
     UnexpectedResponseCode(u16),
+    #[error(
+        "Authenticator entry total changed during pagination: expected {expected}, received {actual}"
+    )]
+    PaginationTotalChanged { expected: usize, actual: usize },
+    #[error("incomplete Authenticator entry pagination: expected {expected}, received {actual}")]
+    IncompletePagination { expected: usize, actual: usize },
+    #[error("Authenticator entry pagination repeated its continuation cursor")]
+    RepeatedPaginationCursor,
+    #[error("Authenticator entry pagination returned duplicate entry ID: {0}")]
+    DuplicateEntryId(String),
 }
 
 #[derive(Clone)]
@@ -101,17 +112,15 @@ impl AuthenticatorApiClient {
         &self,
         session: &ProtonAPISession,
     ) -> Result<Vec<RemoteAuthenticatorEntry>, AuthenticatorApiError> {
-        let mut entries = Vec::new();
+        let mut pagination = EntryPagination::default();
         let mut cursor = None;
         loop {
             let page = self.get_entries_page(session, cursor.as_deref()).await?;
-            entries.extend(page.entries);
-            match page.last_id {
-                Some(last_id) if !last_id.is_empty() => cursor = Some(last_id),
-                _ => break,
+            match pagination.add_page(page)? {
+                Some(next_cursor) => cursor = Some(next_cursor),
+                None => return Ok(pagination.entries),
             }
         }
-        Ok(entries)
     }
 
     pub async fn create_entries(
@@ -140,7 +149,7 @@ impl AuthenticatorApiClient {
             )
             .await?;
         ensure_success(response.code)?;
-        Ok(response.entries.unwrap_or_default())
+        Ok(response.entries)
     }
 
     pub async fn update_entries(
@@ -159,7 +168,7 @@ impl AuthenticatorApiClient {
             )
             .await?;
         ensure_success(response.code)?;
-        Ok(response.entries.unwrap_or_default())
+        Ok(response.entries)
     }
 
     pub async fn delete_entries(
@@ -266,6 +275,73 @@ impl AuthenticatorApiClient {
             request = request.json(body);
         }
         Ok(request)
+    }
+}
+
+#[derive(Default)]
+struct EntryPagination {
+    entries: Vec<RemoteAuthenticatorEntry>,
+    expected_total: Option<usize>,
+    seen_cursors: HashSet<String>,
+    seen_entry_ids: HashSet<String>,
+}
+
+impl EntryPagination {
+    fn add_page(
+        &mut self,
+        page: RemoteEntriesPage,
+    ) -> Result<Option<String>, AuthenticatorApiError> {
+        let total = page.total as usize;
+        if let Some(expected) = self.expected_total {
+            if expected != total {
+                return Err(AuthenticatorApiError::PaginationTotalChanged {
+                    expected,
+                    actual: total,
+                });
+            }
+        } else {
+            self.expected_total = Some(total);
+        }
+
+        let page_is_empty = page.entries.is_empty();
+        for entry in &page.entries {
+            if !self.seen_entry_ids.insert(entry.entry_id.clone()) {
+                return Err(AuthenticatorApiError::DuplicateEntryId(
+                    entry.entry_id.clone(),
+                ));
+            }
+        }
+        self.entries.extend(page.entries);
+
+        let actual = self.entries.len();
+        if actual > total {
+            return Err(AuthenticatorApiError::IncompletePagination {
+                expected: total,
+                actual,
+            });
+        }
+        if actual == total {
+            return Ok(None);
+        }
+
+        let Some(cursor) = page.last_id.filter(|value| !value.is_empty()) else {
+            return Err(AuthenticatorApiError::IncompletePagination {
+                expected: total,
+                actual,
+            });
+        };
+        if page_is_empty || !self.seen_cursors.insert(cursor.clone()) {
+            return if page_is_empty {
+                Err(AuthenticatorApiError::IncompletePagination {
+                    expected: total,
+                    actual,
+                })
+            } else {
+                Err(AuthenticatorApiError::RepeatedPaginationCursor)
+            };
+        }
+
+        Ok(Some(cursor))
     }
 }
 
@@ -387,7 +463,7 @@ struct BulkEntriesResponse {
     #[serde(rename = "Code")]
     code: u16,
     #[serde(rename = "Entries")]
-    entries: Option<Vec<RemoteAuthenticatorEntry>>,
+    entries: Vec<RemoteAuthenticatorEntry>,
 }
 
 #[derive(Debug, Serialize)]
@@ -447,6 +523,19 @@ mod tests {
     };
     use serde_json::json;
 
+    fn remote_entry(entry_id: &str) -> RemoteAuthenticatorEntry {
+        RemoteAuthenticatorEntry {
+            entry_id: entry_id.to_string(),
+            authenticator_key_id: "key-id".to_string(),
+            revision: 1,
+            content_format_version: 1,
+            content: "AQID".to_string(),
+            flags: 0,
+            create_time: 10,
+            modify_time: 20,
+        }
+    }
+
     #[test]
     fn create_entries_request_uses_proton_shape_and_base64_content() {
         let request = CreateEntriesRequest {
@@ -467,6 +556,11 @@ mod tests {
                 }]
             })
         );
+    }
+
+    #[test]
+    fn bulk_response_requires_entry_metadata() {
+        assert!(serde_json::from_value::<BulkEntriesResponse>(json!({ "Code": 1000 })).is_err());
     }
 
     #[test]
@@ -507,18 +601,129 @@ mod tests {
 
     #[test]
     fn remote_entry_decodes_base64_content() {
-        let entry = RemoteAuthenticatorEntry {
-            entry_id: "entry-id".to_string(),
-            authenticator_key_id: "key-id".to_string(),
-            revision: 1,
-            content_format_version: 1,
-            content: "AQID".to_string(),
-            flags: 0,
-            create_time: 10,
-            modify_time: 20,
-        };
+        let entry = remote_entry("entry-id");
 
         assert_eq!(entry.encrypted_content().unwrap(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn entry_pagination_collects_all_pages_using_total() {
+        let mut pagination = EntryPagination::default();
+
+        assert_eq!(
+            pagination
+                .add_page(RemoteEntriesPage {
+                    entries: vec![remote_entry("entry-1")],
+                    total: 2,
+                    last_id: Some("cursor-1".to_string()),
+                })
+                .unwrap()
+                .as_deref(),
+            Some("cursor-1")
+        );
+        assert_eq!(
+            pagination
+                .add_page(RemoteEntriesPage {
+                    entries: vec![remote_entry("entry-2")],
+                    total: 2,
+                    last_id: Some("cursor-2".to_string()),
+                })
+                .unwrap(),
+            None
+        );
+        assert_eq!(pagination.entries.len(), 2);
+    }
+
+    #[test]
+    fn entry_pagination_rejects_missing_page_before_total() {
+        let mut pagination = EntryPagination::default();
+
+        let error = pagination
+            .add_page(RemoteEntriesPage {
+                entries: vec![remote_entry("entry-1")],
+                total: 2,
+                last_id: None,
+            })
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            AuthenticatorApiError::IncompletePagination {
+                expected: 2,
+                actual: 1
+            }
+        ));
+    }
+
+    #[test]
+    fn entry_pagination_rejects_changed_total_and_repeated_cursor() {
+        let mut changed_total = EntryPagination::default();
+        changed_total
+            .add_page(RemoteEntriesPage {
+                entries: vec![remote_entry("entry-1")],
+                total: 3,
+                last_id: Some("cursor".to_string()),
+            })
+            .unwrap();
+        let error = changed_total
+            .add_page(RemoteEntriesPage {
+                entries: vec![remote_entry("entry-2")],
+                total: 4,
+                last_id: Some("cursor-2".to_string()),
+            })
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            AuthenticatorApiError::PaginationTotalChanged {
+                expected: 3,
+                actual: 4
+            }
+        ));
+
+        let mut repeated_cursor = EntryPagination::default();
+        repeated_cursor
+            .add_page(RemoteEntriesPage {
+                entries: vec![remote_entry("entry-1")],
+                total: 3,
+                last_id: Some("cursor".to_string()),
+            })
+            .unwrap();
+        let error = repeated_cursor
+            .add_page(RemoteEntriesPage {
+                entries: vec![remote_entry("entry-2")],
+                total: 3,
+                last_id: Some("cursor".to_string()),
+            })
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            AuthenticatorApiError::RepeatedPaginationCursor
+        ));
+    }
+
+    #[test]
+    fn entry_pagination_rejects_duplicate_remote_ids() {
+        let mut pagination = EntryPagination::default();
+        pagination
+            .add_page(RemoteEntriesPage {
+                entries: vec![remote_entry("entry-1")],
+                total: 2,
+                last_id: Some("cursor".to_string()),
+            })
+            .unwrap();
+
+        let error = pagination
+            .add_page(RemoteEntriesPage {
+                entries: vec![remote_entry("entry-1")],
+                total: 2,
+                last_id: None,
+            })
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            AuthenticatorApiError::DuplicateEntryId(id) if id == "entry-1"
+        ));
     }
 
     #[test]

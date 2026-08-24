@@ -95,8 +95,3 @@ authenticator-ui.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 tracing.workspace = true
-
-[patch.crates-io]
-# Upstream fix for the future-incompatibility warning emitted by
-# proc-macro-error2 2.0.1. Remove this once the fix is released on crates.io.
-proc-macro-error2 = { git = "https://github.com/fgardt/proc-macro-error-2", rev = "53ff94b61c678593158db1a3d50269c6f0de0db7" }

@@ -18,3 +18,4 @@ proton-auth-native.workspace = true
 proton-rpgp.workspace = true
 authenticator-security.workspace = true
 thiserror.workspace = true
+tracing.workspace = true

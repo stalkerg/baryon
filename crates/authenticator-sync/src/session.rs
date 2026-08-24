@@ -10,7 +10,7 @@ use proton_auth_native::{
     session::ProtonAPISession,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
 const PROTON_SESSION_KEY_ID: &str = "adapter::proton-session::current";
@@ -196,6 +196,7 @@ where
     S: SecretStore,
 {
     secret_store: S,
+    credential_lock: Arc<Mutex<()>>,
 }
 
 impl<S> ProtonSessionStore<S>
@@ -203,10 +204,24 @@ where
     S: SecretStore + Clone,
 {
     pub fn new(secret_store: S) -> Self {
-        Self { secret_store }
+        Self {
+            secret_store,
+            credential_lock: Arc::new(Mutex::new(())),
+        }
     }
 
     pub fn save_credentials(
+        &self,
+        credentials: &StoredCredentials,
+    ) -> Result<(), ProtonSessionError> {
+        let _guard = self
+            .credential_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.save_credentials_unlocked(credentials)
+    }
+
+    fn save_credentials_unlocked(
         &self,
         credentials: &StoredCredentials,
     ) -> Result<(), ProtonSessionError> {
@@ -217,11 +232,49 @@ where
     }
 
     pub fn load_credentials(&self) -> Result<Option<StoredCredentials>, ProtonSessionError> {
+        let _guard = self
+            .credential_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.load_credentials_unlocked()
+    }
+
+    fn load_credentials_unlocked(&self) -> Result<Option<StoredCredentials>, ProtonSessionError> {
         match self.secret_store.get_secret(PROTON_SESSION_KEY_ID) {
             Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
             Err(SecretStoreError::NotFound) => Ok(None),
             Err(err) => Err(ProtonSessionError::SecretStore(err)),
         }
+    }
+
+    fn save_refreshed_tokens(
+        &self,
+        expected_session_id: &str,
+        access_token: String,
+        refresh_token: String,
+    ) -> Result<bool, ProtonSessionError> {
+        let _guard = self
+            .credential_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(current) = self.load_credentials_unlocked()? else {
+            return Ok(false);
+        };
+        if current.session_id() != expected_session_id {
+            return Ok(false);
+        }
+
+        self.save_credentials_unlocked(&StoredCredentials::new(
+            current.session_id().to_string(),
+            current.username().to_string(),
+            current.user_id().to_string(),
+            access_token,
+            refresh_token,
+            current.scopes().to_vec(),
+            current.is_waiting_for_second_factor_code(),
+            current.password_mode(),
+        ))?;
+        Ok(true)
     }
 
     pub fn save_account_binding(&self, user_id: &str) -> Result<(), ProtonSessionError> {
@@ -277,6 +330,10 @@ where
     }
 
     pub fn delete_credentials(&self) -> Result<(), ProtonSessionError> {
+        let _guard = self
+            .credential_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match self.secret_store.delete_secret(PROTON_SESSION_KEY_ID) {
             Ok(()) | Err(SecretStoreError::NotFound) => Ok(()),
             Err(err) => Err(ProtonSessionError::SecretStore(err)),
@@ -330,7 +387,10 @@ where
             session_secret_cache,
             ProtonClientOptions::default(),
         );
-        self.persist_session_tokens_on_refresh(&session);
+        self.persist_session_tokens_on_refresh(
+            session.session_id.raw().clone(),
+            session.token_credential.subscribe_tokens_refreshed(),
+        );
         Ok(Some(session))
     }
 
@@ -398,9 +458,9 @@ where
             session.user_id.raw(),
             &session.account_key_passphrases().await?,
         )?;
-        self.store
-            .save_credentials(&session.to_stored_credentials())?;
-        self.persist_session_tokens_on_refresh(session);
+        let refreshed = session.token_credential.subscribe_tokens_refreshed();
+        self.save_latest_session_credentials(session).await?;
+        self.persist_session_tokens_on_refresh(session.session_id.raw().clone(), refreshed);
         Ok(())
     }
 
@@ -441,78 +501,65 @@ where
         Ok(())
     }
 
-    fn persist_session_tokens_on_refresh(&self, session: &ProtonAPISession) {
-        let mut refreshed = session.token_credential.subscribe_tokens_refreshed();
+    async fn save_latest_session_credentials(
+        &self,
+        session: &ProtonAPISession,
+    ) -> Result<(), ProtonSessionError> {
+        loop {
+            let credentials = session.to_stored_credentials().await?;
+            let saved_tokens = (
+                credentials.access_token().to_string(),
+                credentials.refresh_token().to_string(),
+            );
+            self.store.save_credentials(&credentials)?;
+            if session.token_credential.get_tokens().await? == saved_tokens {
+                return Ok(());
+            }
+        }
+    }
+
+    fn persist_session_tokens_on_refresh(
+        &self,
+        session_id: String,
+        mut refreshed: tokio::sync::broadcast::Receiver<(String, String)>,
+    ) {
         let store = self.store.clone();
-        let session_id = session.session_id.raw().clone();
-        let username = session.username.clone();
-        let user_id = session.user_id.raw().clone();
-        let scopes = session.scopes.clone();
-        let is_waiting_for_second_factor_code = session.is_waiting_for_second_factor_code;
-        let password_mode = session.password_mode;
 
         tokio::spawn(async move {
-            while let Ok((access_token, refresh_token)) = refreshed.recv().await {
-                let current = store.load_credentials().ok().flatten();
-                let credentials = refreshed_stored_credentials(
-                    current,
-                    StoredCredentialSnapshot {
-                        session_id: &session_id,
-                        username: &username,
-                        user_id: &user_id,
-                        scopes: &scopes,
-                        is_waiting_for_second_factor_code,
-                        password_mode,
-                    },
-                    access_token,
-                    refresh_token,
-                );
-                let _ = store.save_credentials(&credentials);
+            loop {
+                let (access_token, refresh_token) = match refreshed.recv().await {
+                    Ok(tokens) => tokens,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(
+                            session_id,
+                            skipped,
+                            "Proton token persistence listener lagged behind refresh events"
+                        );
+                        continue;
+                    }
+                };
+
+                match store.save_refreshed_tokens(&session_id, access_token, refresh_token) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        tracing::debug!(
+                            session_id,
+                            "stopping token persistence for a removed or superseded Proton session"
+                        );
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::error!(
+                            session_id,
+                            %error,
+                            "failed to persist refreshed Proton session tokens"
+                        );
+                    }
+                }
             }
         });
     }
-}
-
-struct StoredCredentialSnapshot<'a> {
-    session_id: &'a str,
-    username: &'a str,
-    user_id: &'a str,
-    scopes: &'a [String],
-    is_waiting_for_second_factor_code: bool,
-    password_mode: PasswordMode,
-}
-
-fn refreshed_stored_credentials(
-    current: Option<StoredCredentials>,
-    fallback: StoredCredentialSnapshot<'_>,
-    access_token: String,
-    refresh_token: String,
-) -> StoredCredentials {
-    if let Some(current) = current
-        && current.session_id() == fallback.session_id
-    {
-        return StoredCredentials::new(
-            current.session_id().to_string(),
-            current.username().to_string(),
-            current.user_id().to_string(),
-            access_token,
-            refresh_token,
-            current.scopes().to_vec(),
-            current.is_waiting_for_second_factor_code(),
-            current.password_mode(),
-        );
-    }
-
-    StoredCredentials::new(
-        fallback.session_id.to_string(),
-        fallback.username.to_string(),
-        fallback.user_id.to_string(),
-        access_token,
-        refresh_token,
-        fallback.scopes.to_vec(),
-        fallback.is_waiting_for_second_factor_code,
-        fallback.password_mode,
-    )
 }
 
 pub enum ProtonLoginOutcome {
@@ -552,17 +599,6 @@ mod tests {
             false,
             PasswordMode::Single,
         )
-    }
-
-    fn snapshot<'a>(scopes: &'a [String]) -> StoredCredentialSnapshot<'a> {
-        StoredCredentialSnapshot {
-            session_id: "session-id",
-            username: "alice@example.test",
-            user_id: "user-id",
-            scopes,
-            is_waiting_for_second_factor_code: false,
-            password_mode: PasswordMode::Single,
-        }
     }
 
     fn resumed_session(user_id: &str, waiting: bool) -> ProtonAPISession {
@@ -781,6 +817,7 @@ mod tests {
 
     #[test]
     fn refreshed_credentials_preserve_latest_saved_scope_state() {
+        let store = ProtonSessionStore::new(MemorySecretStore::default());
         let latest = StoredCredentials::new(
             "session-id".to_string(),
             "alice@example.test".to_string(),
@@ -791,14 +828,18 @@ mod tests {
             false,
             PasswordMode::Single,
         );
-        let stale_scopes = vec!["full".to_string()];
+        store.save_credentials(&latest).unwrap();
 
-        let refreshed = refreshed_stored_credentials(
-            Some(latest),
-            snapshot(&stale_scopes),
-            "new-access".to_string(),
-            "new-refresh".to_string(),
+        assert!(
+            store
+                .save_refreshed_tokens(
+                    "session-id",
+                    "new-access".to_string(),
+                    "new-refresh".to_string(),
+                )
+                .unwrap()
         );
+        let refreshed = store.load_credentials().unwrap().unwrap();
 
         assert_eq!(refreshed.access_token(), "new-access");
         assert_eq!(refreshed.refresh_token(), "new-refresh");
@@ -809,7 +850,8 @@ mod tests {
     }
 
     #[test]
-    fn refreshed_credentials_ignore_different_saved_session() {
+    fn stale_refresh_does_not_overwrite_a_different_saved_session() {
+        let store = ProtonSessionStore::new(MemorySecretStore::default());
         let different = StoredCredentials::new(
             "other-session".to_string(),
             "alice@example.test".to_string(),
@@ -820,16 +862,37 @@ mod tests {
             false,
             PasswordMode::Single,
         );
-        let fallback_scopes = vec!["full".to_string()];
+        store.save_credentials(&different).unwrap();
 
-        let refreshed = refreshed_stored_credentials(
-            Some(different),
-            snapshot(&fallback_scopes),
-            "new-access".to_string(),
-            "new-refresh".to_string(),
+        assert!(
+            !store
+                .save_refreshed_tokens(
+                    "session-id",
+                    "new-access".to_string(),
+                    "new-refresh".to_string(),
+                )
+                .unwrap()
         );
+        let persisted = store.load_credentials().unwrap().unwrap();
 
-        assert_eq!(refreshed.session_id(), "session-id");
-        assert_eq!(refreshed.scopes(), &["full".to_string()]);
+        assert_eq!(persisted.session_id(), "other-session");
+        assert_eq!(persisted.access_token(), "old-access");
+        assert_eq!(persisted.scopes(), &["locked".to_string()]);
+    }
+
+    #[test]
+    fn stale_refresh_does_not_restore_deleted_credentials() {
+        let store = ProtonSessionStore::new(MemorySecretStore::default());
+
+        assert!(
+            !store
+                .save_refreshed_tokens(
+                    "session-id",
+                    "new-access".to_string(),
+                    "new-refresh".to_string(),
+                )
+                .unwrap()
+        );
+        assert!(store.load_credentials().unwrap().is_none());
     }
 }

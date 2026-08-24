@@ -30,7 +30,6 @@ use crate::{
 pub struct TokenCredential {
     session_id: SessionId,
     access_token: String,
-    refresh_token: String,
     state: Arc<TokenCredentialState>,
 }
 
@@ -79,7 +78,6 @@ impl TokenCredential {
             session_id,
             state,
             access_token,
-            refresh_token,
         }
     }
 
@@ -109,12 +107,8 @@ impl TokenCredential {
         self.session_id.clone()
     }
 
-    pub fn current_access_token(&self) -> &str {
+    pub(crate) fn initial_access_token(&self) -> &str {
         &self.access_token
-    }
-
-    pub fn current_refresh_token(&self) -> &str {
-        &self.refresh_token
     }
 
     fn trigger_tokens_refreshed(&self, access_token: String, refresh_token: String) {
@@ -634,6 +628,10 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
 mod tests {
     use super::*;
     use crate::api::response::{ModulusResponse, RefreshSessionResponse, ScopesResponse};
+    use crate::{
+        AppVersionConfiguration, PasswordMode, UserId, secret::InMemorySessionSecretCache,
+        session::ProtonAPISession,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct RefreshingAuthClient {
@@ -701,11 +699,12 @@ mod tests {
 
     #[tokio::test]
     async fn token_refresh_publishes_new_tokens() {
+        let session_id = "token-refresh-publishes-new-tokens";
         let credential = TokenCredential::new(
             Arc::new(RefreshingAuthClient {
                 calls: AtomicUsize::new(0),
             }),
-            SessionId::new("token-refresh-publishes-new-tokens".to_string()),
+            SessionId::new(session_id.to_string()),
             "old-access".to_string(),
             "old-refresh".to_string(),
         );
@@ -721,5 +720,21 @@ mod tests {
         assert_eq!(published_access, "new-access");
         assert_eq!(published_refresh, "new-refresh");
         assert_eq!(credential.get_tokens().await.unwrap().0, "new-access");
+
+        let session = ProtonAPISession::resume(
+            SessionId::new(session_id.to_string()),
+            "alice@example.test",
+            UserId::new("user-id".to_string()),
+            "old-access".to_string(),
+            "old-refresh".to_string(),
+            vec!["full".to_string()],
+            false,
+            PasswordMode::Single,
+            AppVersionConfiguration::new("baryon-test", 0, 1, 0),
+            Arc::new(InMemorySessionSecretCache::new()),
+        );
+        let stored = session.to_stored_credentials().await.unwrap();
+        assert_eq!(stored.access_token(), "new-access");
+        assert_eq!(stored.refresh_token(), "new-refresh");
     }
 }

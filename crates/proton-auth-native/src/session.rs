@@ -74,7 +74,7 @@ impl ProtonAPISession {
     ) -> Self {
         let http_client = Self::create_http_client(
             &client_config,
-            Some((&session_id, token_credential.current_access_token())),
+            Some((&session_id, token_credential.initial_access_token())),
         )
         .expect("failed to create session HTTP client");
 
@@ -191,23 +191,7 @@ impl ProtonAPISession {
         )
     }
 
-    pub fn to_stored_credentials(&self) -> StoredCredentials {
-        StoredCredentials::new(
-            self.session_id.raw().clone(),
-            self.username.clone(),
-            self.user_id.raw().clone(),
-            self.token_credential.current_access_token().to_string(),
-            self.token_credential.current_refresh_token().to_string(),
-            self.scopes.clone(),
-            self.is_waiting_for_second_factor_code,
-            self.password_mode,
-        )
-    }
-
-    #[allow(dead_code)]
-    pub async fn to_stored_credentials_with_latest_tokens(
-        &self,
-    ) -> anyhow::Result<StoredCredentials> {
+    pub async fn to_stored_credentials(&self) -> anyhow::Result<StoredCredentials> {
         let (access_token, refresh_token) = self.token_credential.get_tokens().await?;
         Ok(StoredCredentials::new(
             self.session_id.raw().clone(),

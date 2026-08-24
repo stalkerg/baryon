@@ -5380,6 +5380,7 @@ impl RootView {
                     skipped_remote_keys = summary.skipped_remote_keys,
                     fetched_remote_entries = summary.fetched_remote_entries,
                     skipped_remote_entries = summary.skipped_remote_entries,
+                    duplicate_remote_entries = summary.duplicate_remote_entries,
                     local_upserts = summary.local_upserts,
                     local_deletes = summary.local_deletes,
                     remote_creates = summary.remote_creates,
