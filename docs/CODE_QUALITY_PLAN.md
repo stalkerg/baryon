@@ -90,7 +90,7 @@ in the existing application services.
 - [x] Centralize authenticator URI recognition.
 - [x] Consolidate duplicate add/update/form payload knowledge into one simple item draft type where
       that makes call sites clearer.
-- [ ] Split sync planning from remote execution and local application so the plan is directly
+- [x] Split sync planning from remote execution and local application so the plan is directly
       testable.
 
 Exit criteria:
@@ -100,13 +100,16 @@ Exit criteria:
 - duplicated domain-field mappings and URI rules have one source of truth;
 - sync decision logic is testable without a network session.
 
-Phase 2 is in progress. Import password failures, camera statuses/errors, Proton session failures,
-and Proton key-unlock categories now remain typed through the localization boundary. Proton HTTP
-error bodies have one redaction, truncation, and response-code classification path; the UI no
-longer classifies failures from English text or serialized JSON fragments. Authenticator URI scheme
-recognition is shared by domain conversion, imports, add-token flows, image scanning, and live
-camera scanning. Add, edit, URI review, and service mutation paths now share the domain
-`ItemDraft`; its debug output redacts the secret.
+Phase 2 was completed on 2026-08-24. Import password failures, camera statuses/errors, Proton session
+failures, and Proton key-unlock categories now remain typed through the localization boundary.
+Proton HTTP error bodies have one redaction, truncation, and response-code classification path; the
+UI no longer classifies failures from English text or serialized JSON fragments. Authenticator URI
+scheme recognition is shared by domain conversion, imports, add-token flows, image scanning, and
+live camera scanning. Add, edit, URI review, and service mutation paths now share the domain
+`ItemDraft`; its debug output redacts the secret. Proton sync now builds a pure, directly tested plan
+before any network mutation, then executes remote work and applies local changes in explicit
+separate steps. The plan covers remote creates, updates, local upserts, tombstone cleanup, duplicate
+remote deletion, and ordering.
 
 ## Phase 3 — YAGNI and dependency cleanup
 

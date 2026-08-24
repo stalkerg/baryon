@@ -14,9 +14,10 @@ use authenticator_security::{
 use authenticator_storage::{ItemRepository, LibsqlItemRepository, StorageError};
 use authenticator_sync::{
     AuthenticatorApiClient, AuthenticatorApiError, AuthenticatorCryptoSyncError, LocalSyncEntry,
-    ProtonAPISession, RemoteEntryUpdate, RemoteKeySyncError, RemoteSyncEntry,
-    SessionAuthenticationError, SyncError, SyncOperation, calculate_sync_operations,
-    encrypt_items_for_remote_key, load_or_create_remote_encryption_keys, parse_remote_entries,
+    ParsedRemoteEntries, ProtonAPISession, RemoteEncryptionKey, RemoteEntryUpdate,
+    RemoteKeySyncError, RemoteSyncEntry, SessionAuthenticationError, SyncError, SyncOperation,
+    calculate_sync_operations, encrypt_items_for_remote_key, load_or_create_remote_encryption_keys,
+    parse_remote_entries,
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use chrono::{Local, NaiveDate, Utc};
@@ -149,6 +150,34 @@ pub struct SyncSummary {
     pub remote_deletes: usize,
     pub remote_reorders: usize,
     pub pending_order_retained: bool,
+}
+
+#[derive(Debug)]
+struct PlannedRemoteUpdate {
+    item: AuthenticatorItem,
+    remote_id: String,
+    revision: u32,
+    key_id: String,
+}
+
+#[derive(Debug, Default)]
+struct SyncPlan {
+    local_upserts: Vec<AuthenticatorItem>,
+    local_delete_ids: Vec<String>,
+    remote_create_items: Vec<AuthenticatorItem>,
+    remote_updates: Vec<PlannedRemoteUpdate>,
+    remote_delete_ids: Vec<String>,
+    remote_order_by_id: HashMap<String, usize>,
+}
+
+#[derive(Debug, Default)]
+struct SyncExecutionResult {
+    local_upserts: Vec<AuthenticatorItem>,
+    local_delete_ids: Vec<String>,
+    remote_order_by_id: HashMap<String, usize>,
+    remote_creates: usize,
+    remote_updates: usize,
+    remote_deletes: usize,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -725,107 +754,15 @@ where
         let primary_remote_key = remote_key_summary.keys.first().cloned().ok_or_else(|| {
             AppError::SyncInvariant("remote key loader returned no Authenticator keys".to_string())
         })?;
-        let remote_key_by_id = remote_key_summary
-            .keys
-            .iter()
-            .map(|key| (key.id.clone(), key.clone()))
-            .collect::<HashMap<_, _>>();
 
         let remote_api_entries = api_client.get_all_entries(session).await?;
         let parsed_remote_entries =
             parse_remote_entries(&remote_api_entries, &remote_key_summary.keys)?;
         ensure_no_skipped_remote_entries(remote_api_entries.len(), parsed_remote_entries.skipped)?;
-        let remote_by_id = parsed_remote_entries
-            .entries
-            .iter()
-            .map(|entry| (entry.remote_id.clone(), entry.clone()))
-            .collect::<HashMap<_, _>>();
-        let remote_order_by_id = parsed_remote_entries
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| (entry.remote_id.clone(), index))
-            .collect::<HashMap<_, _>>();
         let has_pending_order = self.repository.has_pending_order().await?;
 
         let local_items = self.repository.list_items(&key).await?;
-        let local_by_id = local_items
-            .iter()
-            .map(|item| (item.id.clone(), item.clone()))
-            .collect::<HashMap<_, _>>();
-        let operations = calculate_sync_operations(
-            parsed_remote_entries.entries.clone(),
-            local_sync_entries(local_items.clone()),
-        )?;
-
-        let mut local_upserts = Vec::new();
-        let mut local_delete_ids = Vec::new();
-        let mut remote_create_items = Vec::new();
-        let mut remote_updates = Vec::new();
-        let mut remote_delete_pairs = Vec::new();
-
-        for operation in operations {
-            match operation {
-                SyncOperation::Upsert { remote_id, .. } => {
-                    let remote_id = remote_id.ok_or_else(|| {
-                        AppError::SyncInvariant(
-                            "remote upsert operation is missing its remote entry ID".to_string(),
-                        )
-                    })?;
-                    let remote_entry = remote_by_id.get(&remote_id).ok_or_else(|| {
-                        AppError::SyncInvariant(format!(
-                            "remote upsert operation references unknown entry {remote_id}"
-                        ))
-                    })?;
-                    local_upserts.push(remote_entry.item.clone());
-                }
-                SyncOperation::DeleteLocal { item_id } => local_delete_ids.push(item_id),
-                SyncOperation::DeleteLocalAndRemote {
-                    remote_id, item_id, ..
-                } => {
-                    if let Some(remote_id) = remote_id {
-                        remote_delete_pairs.extend(remote_delete_pairs_for_item(
-                            &item_id,
-                            remote_id,
-                            &parsed_remote_entries.duplicate_remote_ids_by_item_id,
-                        ));
-                    } else {
-                        local_delete_ids.push(item_id);
-                    }
-                }
-                SyncOperation::Push {
-                    remote_id,
-                    revision,
-                    item_id,
-                } => {
-                    let item = local_by_id.get(&item_id).cloned().ok_or_else(|| {
-                        AppError::SyncInvariant(format!(
-                            "push operation references unknown local item {item_id}"
-                        ))
-                    })?;
-                    if is_pending_delete(&item) {
-                        local_delete_ids.push(item_id);
-                        continue;
-                    }
-                    if let Some(remote_id) = remote_id {
-                        let revision = revision.ok_or_else(|| {
-                            AppError::SyncInvariant(format!(
-                                "remote update operation for {remote_id} has no revision"
-                            ))
-                        })?;
-                        let key_id = sync_key_id_for_update(&item, &remote_id, &remote_by_id)?;
-                        remote_updates.push((item, remote_id, revision, key_id));
-                    } else {
-                        if revision.is_some() {
-                            return Err(AppError::SyncInvariant(format!(
-                                "remote create operation for {item_id} unexpectedly has a revision"
-                            )));
-                        }
-                        remote_create_items.push(item);
-                    }
-                }
-            }
-        }
+        let plan = plan_sync(&parsed_remote_entries, &local_items)?;
 
         let mut summary = SyncSummary {
             remote_keys_created: remote_key_summary.created_key,
@@ -841,117 +778,29 @@ where
             remote_reorders: 0,
             pending_order_retained: false,
         };
+        let execution = execute_remote_sync_plan(
+            &api_client,
+            session,
+            &remote_key_summary.keys,
+            &primary_remote_key,
+            plan,
+        )
+        .await?;
+        summary.local_upserts = execution.local_upserts.len();
+        summary.local_deletes = execution.local_delete_ids.len();
+        summary.remote_creates = execution.remote_creates;
+        summary.remote_updates = execution.remote_updates;
+        summary.remote_deletes = execution.remote_deletes;
 
-        if !remote_delete_pairs.is_empty() {
-            let mut remote_ids = remote_delete_pairs
-                .iter()
-                .map(|(_, remote_id)| remote_id.clone())
-                .collect::<Vec<_>>();
-            remote_ids.sort();
-            remote_ids.dedup();
-            let remote_delete_count = remote_ids.len();
-            api_client.delete_entries(session, remote_ids).await?;
-            summary.remote_deletes = remote_delete_count;
-            local_delete_ids.extend(remote_delete_pairs.into_iter().map(|(item_id, _)| item_id));
-        }
-
-        if !remote_create_items.is_empty() {
-            remote_create_items.sort_by(|left, right| {
-                left.order
-                    .partial_cmp(&right.order)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            let encrypted =
-                encrypt_items_for_remote_key(&remote_create_items, &primary_remote_key)?;
-            let created = api_client
-                .create_entries(session, encrypted, primary_remote_key.id.clone())
-                .await?;
-            if created.len() != remote_create_items.len() {
-                return Err(AppError::SyncInvariant(format!(
-                    "created {} remote entries but received {} metadata entries",
-                    remote_create_items.len(),
-                    created.len()
-                )));
-            }
-            let parsed_created = parse_remote_entries(&created, &remote_key_summary.keys)?;
-            if parsed_created.entries.len() != created.len() {
-                return Err(AppError::SyncInvariant(
-                    "failed to parse newly created remote entries".to_string(),
-                ));
-            }
-            summary.remote_creates = created.len();
-            for (remote_entry, local_item) in parsed_created
-                .entries
-                .into_iter()
-                .zip(remote_create_items.iter())
-            {
-                let mut item = remote_entry.item;
-                item.order = local_item.order;
-                local_upserts.push(item);
-            }
-        }
-
-        if !remote_updates.is_empty() {
-            let mut update_requests = Vec::new();
-            let mut update_source_items = Vec::new();
-            for (item, remote_id, revision, key_id) in remote_updates {
-                let remote_key = remote_key_by_id
-                    .get(&key_id)
-                    .ok_or_else(|| AppError::MissingRemoteEncryptionKey(key_id.clone()))?;
-                let mut encrypted =
-                    encrypt_items_for_remote_key(std::slice::from_ref(&item), remote_key)?;
-                let encrypted = encrypted.pop().ok_or_else(|| {
-                    AppError::SyncInvariant("entry encryption returned no payload".to_string())
-                })?;
-                update_requests.push(RemoteEntryUpdate::new(
-                    remote_id, key_id, encrypted, revision,
-                ));
-                update_source_items.push(item);
-            }
-            let updated = api_client.update_entries(session, update_requests).await?;
-            if updated.len() != update_source_items.len() {
-                return Err(AppError::SyncInvariant(format!(
-                    "updated {} remote entries but received {} metadata entries",
-                    update_source_items.len(),
-                    updated.len()
-                )));
-            }
-            let parsed_updated = parse_remote_entries(&updated, &remote_key_summary.keys)?;
-            if parsed_updated.entries.len() != updated.len() {
-                return Err(AppError::SyncInvariant(
-                    "failed to parse updated remote entries".to_string(),
-                ));
-            }
-            summary.remote_updates = updated.len();
-            for (remote_entry, local_item) in parsed_updated
-                .entries
-                .into_iter()
-                .zip(update_source_items.iter())
-            {
-                let mut item = remote_entry.item;
-                item.order = local_item.order;
-                local_upserts.push(item);
-            }
-        }
-
-        summary.local_upserts = local_upserts.len();
-        for item in &local_upserts {
-            self.repository.upsert_item(item, &key).await?;
-        }
-
-        local_delete_ids.sort();
-        local_delete_ids.dedup();
-        summary.local_deletes = local_delete_ids.len();
-        for item_id in &local_delete_ids {
-            self.repository.delete_item(item_id).await?;
-        }
+        self.apply_local_sync_result(&key, &execution).await?;
 
         if has_pending_order {
             let replay = self.replay_pending_order_with_proton(session).await?;
             summary.remote_reorders = replay.remote_reorders;
             summary.pending_order_retained = replay.retained_for_unsynced_items;
         } else {
-            self.apply_sync_order(&key, &remote_order_by_id).await?;
+            self.apply_sync_order(&key, &execution.remote_order_by_id)
+                .await?;
         }
 
         Ok(summary)
@@ -1026,6 +875,20 @@ where
         if items.len() > 1 {
             let ids = items.into_iter().map(|item| item.id).collect::<Vec<_>>();
             self.repository.reorder_items(&ids).await?;
+        }
+        Ok(())
+    }
+
+    async fn apply_local_sync_result(
+        &self,
+        key: &StorageKey,
+        execution: &SyncExecutionResult,
+    ) -> Result<(), AppError> {
+        for item in &execution.local_upserts {
+            self.repository.upsert_item(item, key).await?;
+        }
+        for item_id in &execution.local_delete_ids {
+            self.repository.delete_item(item_id).await?;
         }
         Ok(())
     }
@@ -1177,6 +1040,223 @@ where
     }
 }
 
+fn plan_sync(
+    parsed_remote_entries: &ParsedRemoteEntries,
+    local_items: &[AuthenticatorItem],
+) -> Result<SyncPlan, AppError> {
+    let remote_by_id = parsed_remote_entries
+        .entries
+        .iter()
+        .map(|entry| (entry.remote_id.clone(), entry.clone()))
+        .collect::<HashMap<_, _>>();
+    let local_by_id = local_items
+        .iter()
+        .map(|item| (item.id.clone(), item.clone()))
+        .collect::<HashMap<_, _>>();
+    let mut plan = SyncPlan {
+        remote_order_by_id: parsed_remote_entries
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.remote_id.clone(), index))
+            .collect(),
+        ..SyncPlan::default()
+    };
+    let operations = calculate_sync_operations(
+        parsed_remote_entries.entries.clone(),
+        local_sync_entries(local_items),
+    )?;
+
+    for operation in operations {
+        match operation {
+            SyncOperation::Upsert { remote_id, .. } => {
+                let remote_id = remote_id.ok_or_else(|| {
+                    AppError::SyncInvariant(
+                        "remote upsert operation is missing its remote entry ID".to_string(),
+                    )
+                })?;
+                let remote_entry = remote_by_id.get(&remote_id).ok_or_else(|| {
+                    AppError::SyncInvariant(format!(
+                        "remote upsert operation references unknown entry {remote_id}"
+                    ))
+                })?;
+                plan.local_upserts.push(remote_entry.item.clone());
+            }
+            SyncOperation::DeleteLocal { item_id } => plan.local_delete_ids.push(item_id),
+            SyncOperation::DeleteLocalAndRemote {
+                remote_id, item_id, ..
+            } => {
+                plan.local_delete_ids.push(item_id.clone());
+                if let Some(remote_id) = remote_id {
+                    plan.remote_delete_ids.extend(remote_delete_ids_for_item(
+                        &item_id,
+                        remote_id,
+                        &parsed_remote_entries.duplicate_remote_ids_by_item_id,
+                    ));
+                }
+            }
+            SyncOperation::Push {
+                remote_id,
+                revision,
+                item_id,
+            } => {
+                let item = local_by_id.get(&item_id).cloned().ok_or_else(|| {
+                    AppError::SyncInvariant(format!(
+                        "push operation references unknown local item {item_id}"
+                    ))
+                })?;
+                if is_pending_delete(&item) {
+                    plan.local_delete_ids.push(item_id);
+                    continue;
+                }
+                if let Some(remote_id) = remote_id {
+                    let revision = revision.ok_or_else(|| {
+                        AppError::SyncInvariant(format!(
+                            "remote update operation for {remote_id} has no revision"
+                        ))
+                    })?;
+                    let key_id = sync_key_id_for_update(&item, &remote_id, &remote_by_id)?;
+                    plan.remote_updates.push(PlannedRemoteUpdate {
+                        item,
+                        remote_id,
+                        revision,
+                        key_id,
+                    });
+                } else {
+                    if revision.is_some() {
+                        return Err(AppError::SyncInvariant(format!(
+                            "remote create operation for {item_id} unexpectedly has a revision"
+                        )));
+                    }
+                    plan.remote_create_items.push(item);
+                }
+            }
+        }
+    }
+
+    plan.local_delete_ids.sort();
+    plan.local_delete_ids.dedup();
+    plan.remote_delete_ids.sort();
+    plan.remote_delete_ids.dedup();
+    plan.remote_create_items.sort_by(|left, right| {
+        left.order
+            .partial_cmp(&right.order)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    Ok(plan)
+}
+
+async fn execute_remote_sync_plan(
+    api_client: &AuthenticatorApiClient,
+    session: &mut ProtonAPISession,
+    remote_keys: &[RemoteEncryptionKey],
+    primary_remote_key: &RemoteEncryptionKey,
+    plan: SyncPlan,
+) -> Result<SyncExecutionResult, AppError> {
+    let SyncPlan {
+        mut local_upserts,
+        local_delete_ids,
+        remote_create_items,
+        remote_updates,
+        remote_delete_ids,
+        remote_order_by_id,
+    } = plan;
+
+    let remote_deletes = remote_delete_ids.len();
+    if remote_deletes > 0 {
+        api_client
+            .delete_entries(session, remote_delete_ids)
+            .await?;
+    }
+
+    let remote_creates = remote_create_items.len();
+    if remote_creates > 0 {
+        let encrypted = encrypt_items_for_remote_key(&remote_create_items, primary_remote_key)?;
+        let created = api_client
+            .create_entries(session, encrypted, primary_remote_key.id.clone())
+            .await?;
+        if created.len() != remote_creates {
+            return Err(AppError::SyncInvariant(format!(
+                "created {remote_creates} remote entries but received {} metadata entries",
+                created.len()
+            )));
+        }
+        let parsed_created = parse_remote_entries(&created, remote_keys)?;
+        if parsed_created.entries.len() != created.len() {
+            return Err(AppError::SyncInvariant(
+                "failed to parse newly created remote entries".to_string(),
+            ));
+        }
+        for (remote_entry, local_item) in parsed_created
+            .entries
+            .into_iter()
+            .zip(remote_create_items.iter())
+        {
+            let mut item = remote_entry.item;
+            item.order = local_item.order;
+            local_upserts.push(item);
+        }
+    }
+
+    let remote_update_count = remote_updates.len();
+    if remote_update_count > 0 {
+        let remote_key_by_id = remote_keys
+            .iter()
+            .map(|key| (key.id.as_str(), key))
+            .collect::<HashMap<_, _>>();
+        let mut update_requests = Vec::with_capacity(remote_update_count);
+        let mut update_source_items = Vec::with_capacity(remote_update_count);
+        for update in remote_updates {
+            let remote_key = remote_key_by_id
+                .get(update.key_id.as_str())
+                .ok_or_else(|| AppError::MissingRemoteEncryptionKey(update.key_id.clone()))?;
+            let mut encrypted =
+                encrypt_items_for_remote_key(std::slice::from_ref(&update.item), remote_key)?;
+            let encrypted = encrypted.pop().ok_or_else(|| {
+                AppError::SyncInvariant("entry encryption returned no payload".to_string())
+            })?;
+            update_requests.push(RemoteEntryUpdate::new(
+                update.remote_id,
+                update.key_id,
+                encrypted,
+                update.revision,
+            ));
+            update_source_items.push(update.item);
+        }
+        let updated = api_client.update_entries(session, update_requests).await?;
+        if updated.len() != remote_update_count {
+            return Err(AppError::SyncInvariant(format!(
+                "updated {remote_update_count} remote entries but received {} metadata entries",
+                updated.len()
+            )));
+        }
+        let parsed_updated = parse_remote_entries(&updated, remote_keys)?;
+        if parsed_updated.entries.len() != updated.len() {
+            return Err(AppError::SyncInvariant(
+                "failed to parse updated remote entries".to_string(),
+            ));
+        }
+        for (remote_entry, local_item) in parsed_updated
+            .entries
+            .into_iter()
+            .zip(update_source_items.iter())
+        {
+            let mut item = remote_entry.item;
+            item.order = local_item.order;
+            local_upserts.push(item);
+        }
+    }
+
+    Ok(SyncExecutionResult {
+        local_upserts,
+        local_delete_ids,
+        remote_order_by_id,
+        remote_creates,
+        remote_updates: remote_update_count,
+        remote_deletes,
+    })
+}
+
 fn validate_backup_directory(directory: &Path, home_dir: &Path) -> Result<PathBuf, AppError> {
     reject_symlink(directory)?;
     let directory = directory.canonicalize()?;
@@ -1199,9 +1279,9 @@ fn visible_items(items: Vec<AuthenticatorItem>) -> Vec<AuthenticatorItem> {
         .collect()
 }
 
-fn local_sync_entries(items: Vec<AuthenticatorItem>) -> Vec<LocalSyncEntry> {
+fn local_sync_entries(items: &[AuthenticatorItem]) -> Vec<LocalSyncEntry> {
     items
-        .into_iter()
+        .iter()
         .map(|item| {
             let state = item
                 .sync_metadata
@@ -1218,7 +1298,7 @@ fn local_sync_entries(items: Vec<AuthenticatorItem>) -> Vec<LocalSyncEntry> {
                 .as_ref()
                 .and_then(|sync| sync.local_modify_time);
             LocalSyncEntry {
-                item,
+                item: item.clone(),
                 state,
                 modify_time,
                 local_modify_time,
@@ -1240,11 +1320,11 @@ fn ensure_no_skipped_remote_entries(
     )))
 }
 
-fn remote_delete_pairs_for_item(
+fn remote_delete_ids_for_item(
     item_id: &str,
     canonical_remote_id: String,
     duplicate_remote_ids_by_item_id: &HashMap<String, Vec<String>>,
-) -> Vec<(String, String)> {
+) -> Vec<String> {
     std::iter::once(canonical_remote_id)
         .chain(
             duplicate_remote_ids_by_item_id
@@ -1253,7 +1333,6 @@ fn remote_delete_pairs_for_item(
                 .flatten()
                 .cloned(),
         )
-        .map(|remote_id| (item_id.to_string(), remote_id))
         .collect()
 }
 
@@ -1453,6 +1532,28 @@ mod tests {
         item
     }
 
+    fn parsed_remote_entries(
+        entries: Vec<RemoteSyncEntry>,
+        duplicate_remote_ids_by_item_id: HashMap<String, Vec<String>>,
+    ) -> ParsedRemoteEntries {
+        let duplicates = duplicate_remote_ids_by_item_id.values().map(Vec::len).sum();
+        ParsedRemoteEntries {
+            entries,
+            skipped: 0,
+            duplicates,
+            duplicate_remote_ids_by_item_id,
+        }
+    }
+
+    fn remote_sync_entry(item: AuthenticatorItem, remote_id: &str) -> RemoteSyncEntry {
+        RemoteSyncEntry {
+            remote_id: remote_id.to_string(),
+            revision: 1,
+            item,
+            modify_time: 10,
+        }
+    }
+
     #[test]
     fn complete_remote_entry_set_is_safe_to_sync() {
         ensure_no_skipped_remote_entries(3, 0).unwrap();
@@ -1470,23 +1571,104 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_logical_item_includes_all_duplicate_remote_entries() {
+    fn sync_plan_creates_remote_entries_in_local_order() {
+        let mut later = new_item("later").into_item(20.0).unwrap();
+        let mut earlier = new_item("earlier").into_item(10.0).unwrap();
+        later.sync_metadata = None;
+        earlier.sync_metadata = None;
+        let remote = parsed_remote_entries(Vec::new(), HashMap::new());
+
+        let plan = plan_sync(&remote, &[later.clone(), earlier.clone()]).unwrap();
+
+        assert_eq!(plan.remote_create_items, vec![earlier, later]);
+        assert!(plan.local_upserts.is_empty());
+        assert!(plan.local_delete_ids.is_empty());
+        assert!(plan.remote_updates.is_empty());
+        assert!(plan.remote_delete_ids.is_empty());
+    }
+
+    #[test]
+    fn sync_plan_upserts_remote_only_entry_locally() {
+        let remote_item = synced_item("remote-only", "remote-entry");
+        let remote = parsed_remote_entries(
+            vec![remote_sync_entry(remote_item.clone(), "remote-entry")],
+            HashMap::new(),
+        );
+
+        let plan = plan_sync(&remote, &[]).unwrap();
+
+        assert_eq!(plan.local_upserts, vec![remote_item]);
+        assert_eq!(plan.remote_order_by_id.get("remote-entry"), Some(&0));
+        assert!(plan.local_delete_ids.is_empty());
+        assert!(plan.remote_create_items.is_empty());
+        assert!(plan.remote_updates.is_empty());
+        assert!(plan.remote_delete_ids.is_empty());
+    }
+
+    #[test]
+    fn sync_plan_updates_changed_local_entry_with_remote_revision() {
+        let mut remote_item = synced_item("server", "remote-entry");
+        remote_item.sync_metadata.as_mut().unwrap().revision = 7;
+        let mut remote_entry = remote_sync_entry(remote_item.clone(), "remote-entry");
+        remote_entry.revision = 7;
+        let remote = parsed_remote_entries(vec![remote_entry], HashMap::new());
+        let mut local_item = remote_item;
+        local_item.name = "local".to_string();
+        let local_sync = local_item.sync_metadata.as_mut().unwrap();
+        local_sync.state = LocalEntryState::PendingSync;
+        local_sync.local_modify_time = Some(20);
+
+        let plan = plan_sync(&remote, &[local_item.clone()]).unwrap();
+
+        assert_eq!(plan.remote_updates.len(), 1);
+        let update = &plan.remote_updates[0];
+        assert_eq!(update.item, local_item);
+        assert_eq!(update.remote_id, "remote-entry");
+        assert_eq!(update.revision, 7);
+        assert_eq!(update.key_id, "remote-key-id");
+        assert!(plan.local_upserts.is_empty());
+        assert!(plan.local_delete_ids.is_empty());
+        assert!(plan.remote_create_items.is_empty());
+        assert!(plan.remote_delete_ids.is_empty());
+    }
+
+    #[test]
+    fn sync_plan_deletes_all_remote_duplicates_for_one_local_tombstone() {
+        let mut local_item = synced_item("deleted", "current-remote-id");
+        let item_id = local_item.id.clone();
+        let local_sync = local_item.sync_metadata.as_mut().unwrap();
+        local_sync.state = LocalEntryState::PendingToDelete;
+        local_sync.local_modify_time = Some(20);
+        let mut remote_item = local_item.clone();
+        let remote_sync = remote_item.sync_metadata.as_mut().unwrap();
+        remote_sync.state = LocalEntryState::Synced;
+        remote_sync.local_modify_time = None;
         let duplicates = HashMap::from([(
-            "item-id".to_string(),
+            item_id.clone(),
             vec![
                 "older-remote-id".to_string(),
                 "oldest-remote-id".to_string(),
             ],
         )]);
+        let remote = parsed_remote_entries(
+            vec![remote_sync_entry(remote_item, "current-remote-id")],
+            duplicates,
+        );
 
+        let plan = plan_sync(&remote, &[local_item]).unwrap();
+
+        assert_eq!(plan.local_delete_ids, vec![item_id]);
         assert_eq!(
-            remote_delete_pairs_for_item("item-id", "current-remote-id".to_string(), &duplicates,),
+            plan.remote_delete_ids,
             vec![
-                ("item-id".to_string(), "current-remote-id".to_string()),
-                ("item-id".to_string(), "older-remote-id".to_string()),
-                ("item-id".to_string(), "oldest-remote-id".to_string()),
+                "current-remote-id".to_string(),
+                "older-remote-id".to_string(),
+                "oldest-remote-id".to_string(),
             ]
         );
+        assert!(plan.local_upserts.is_empty());
+        assert!(plan.remote_create_items.is_empty());
+        assert!(plan.remote_updates.is_empty());
     }
 
     #[tokio::test]
