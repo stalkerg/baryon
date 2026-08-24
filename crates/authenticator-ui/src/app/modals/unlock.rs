@@ -6,6 +6,7 @@ pub(crate) fn lock_modal(
     theme: Theme,
     password: Entity<TextInput>,
     confirmation: Entity<TextInput>,
+    password_task_in_progress: bool,
     i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -17,7 +18,15 @@ pub(crate) fn lock_modal(
             theme,
             px(520.0),
             i18n.text("modal-app-lock-title"),
-            app_lock_panel(theme, password, confirmation, i18n, cx).into_any_element(),
+            app_lock_panel(
+                theme,
+                password,
+                confirmation,
+                password_task_in_progress,
+                i18n,
+                cx,
+            )
+            .into_any_element(),
             cx.listener(RootView::close_lock_modal),
         ),
     )
@@ -31,7 +40,7 @@ pub(crate) fn unlock_panel(
     failed_attempts: u8,
     max_attempts: u8,
     biometric_unlock_enabled: bool,
-    biometric_unlock_busy: bool,
+    security_busy: bool,
     i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -51,7 +60,7 @@ pub(crate) fn unlock_panel(
         )
     });
     let biometric_button = biometric_unlock_enabled.then(|| {
-        if biometric_unlock_busy {
+        if security_busy {
             disabled_button(theme, i18n.text("biometric-waiting")).into_any_element()
         } else {
             secondary_button_with_id(
@@ -104,17 +113,28 @@ pub(crate) fn unlock_panel(
             div()
                 .flex()
                 .gap_2()
-                .child(primary_button_with_id(
-                    "unlock-storage",
-                    i18n.text("action-unlock"),
-                    cx.listener(RootView::unlock_with_password),
-                ))
+                .child(if security_busy {
+                    disabled_button(theme, i18n.text("action-unlock")).into_any_element()
+                } else {
+                    primary_button_with_id(
+                        "unlock-storage",
+                        i18n.text("action-unlock"),
+                        cx.listener(RootView::unlock_with_password),
+                    )
+                    .into_any_element()
+                })
                 .children(biometric_button)
-                .child(danger_button_with_id(
-                    "unlock-reset-local-data",
-                    i18n.text("settings-reset-local-data"),
-                    cx.listener(RootView::request_local_reset),
-                )),
+                .child(if security_busy {
+                    disabled_button(theme, i18n.text("settings-reset-local-data"))
+                        .into_any_element()
+                } else {
+                    danger_button_with_id(
+                        "unlock-reset-local-data",
+                        i18n.text("settings-reset-local-data"),
+                        cx.listener(RootView::request_local_reset),
+                    )
+                    .into_any_element()
+                }),
         )
 }
 
@@ -122,6 +142,7 @@ fn app_lock_panel(
     theme: Theme,
     password: Entity<TextInput>,
     confirmation: Entity<TextInput>,
+    password_task_in_progress: bool,
     i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -152,13 +173,23 @@ fn app_lock_panel(
                 .flex()
                 .justify_end()
                 .gap_2()
-                .child(secondary_button(
-                    i18n.text("action-cancel"),
-                    cx.listener(RootView::close_lock_modal),
-                ))
-                .child(primary_button(
-                    i18n.text("app-lock-set-password"),
-                    cx.listener(RootView::enable_password_lock),
-                )),
+                .child(if password_task_in_progress {
+                    disabled_button(theme, i18n.text("action-cancel")).into_any_element()
+                } else {
+                    secondary_button(
+                        i18n.text("action-cancel"),
+                        cx.listener(RootView::close_lock_modal),
+                    )
+                    .into_any_element()
+                })
+                .child(if password_task_in_progress {
+                    disabled_button(theme, i18n.text("app-lock-set-password")).into_any_element()
+                } else {
+                    primary_button(
+                        i18n.text("app-lock-set-password"),
+                        cx.listener(RootView::enable_password_lock),
+                    )
+                    .into_any_element()
+                }),
         )
 }

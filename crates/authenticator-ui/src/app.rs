@@ -1356,6 +1356,7 @@ impl RootView {
                 storage_key_source,
                 biometric_unlock_enabled,
                 biometric_unlock_busy: false,
+                password_task_in_progress: false,
             },
             import: ImportUiState {
                 source: ImportSource::ProtonAuthenticator,
@@ -2041,6 +2042,9 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.security.password_task_in_progress {
+            return;
+        }
         if matches!(self.state.status, AppStatus::Ready) {
             self.show_add_form(cx);
         }
@@ -2324,6 +2328,9 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.security.password_task_in_progress {
+            return;
+        }
         if matches!(self.state.status, AppStatus::Ready) {
             if self.import.in_progress {
                 self.activate_modal(ActiveModal::Import);
@@ -2361,6 +2368,9 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.security.password_task_in_progress {
+            return;
+        }
         if matches!(self.state.status, AppStatus::Ready) {
             self.activate_modal(ActiveModal::Export);
             self.set_export_passwords_visible(false, cx);
@@ -2444,6 +2454,9 @@ impl RootView {
             return;
         }
         if self.modal_open(ActiveModalKind::Lock) {
+            if self.security.password_task_in_progress {
+                return;
+            }
             self.dismiss_modal(ActiveModalKind::Lock);
             cx.notify();
             return;
@@ -2754,6 +2767,7 @@ impl Render for RootView {
                 theme,
                 self.security.lock_password.clone(),
                 self.security.lock_password_confirmation.clone(),
+                self.security.password_task_in_progress,
                 &self.i18n,
                 cx,
             )
@@ -2792,7 +2806,8 @@ impl Render for RootView {
                         failed_attempts,
                         max_attempts,
                         self.security.biometric_unlock_enabled,
-                        self.security.biometric_unlock_busy,
+                        self.security.biometric_unlock_busy
+                            || self.security.password_task_in_progress,
                         &self.i18n,
                         cx,
                     )
