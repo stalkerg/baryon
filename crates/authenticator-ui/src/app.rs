@@ -92,6 +92,7 @@ use add_token::{
     AddFormValues, add_form_item_from_authenticator_uri, entry_form_payload_from_values,
     looks_like_supported_authenticator_uri,
 };
+use exports::ExportUiState;
 use modal_state::{ActiveModal, ActiveModalKind, ModalState};
 
 #[cfg(test)]
@@ -1211,9 +1212,7 @@ struct RootView {
     import_camera_scan_id: u64,
     import_camera_cancel: Option<Arc<AtomicBool>>,
     import_camera_preview: Option<Arc<Image>>,
-    export_password: Entity<TextInput>,
-    export_password_confirmation: Entity<TextInput>,
-    export_passwords_visible: bool,
+    export: ExportUiState,
     backup_password: Entity<TextInput>,
     backup_password_confirmation: Entity<TextInput>,
     backup_directory: Option<PathBuf>,
@@ -1386,9 +1385,11 @@ impl RootView {
             import_camera_scan_id: 0,
             import_camera_cancel: None,
             import_camera_preview: None,
-            export_password,
-            export_password_confirmation,
-            export_passwords_visible: false,
+            export: ExportUiState {
+                password: export_password,
+                password_confirmation: export_password_confirmation,
+                passwords_visible: false,
+            },
             backup_password,
             backup_password_confirmation,
             backup_directory,
@@ -1507,10 +1508,10 @@ impl RootView {
         self.import_password.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("import-password-placeholder"), cx)
         });
-        self.export_password.update(cx, |input, cx| {
+        self.export.password.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("export-password-placeholder"), cx)
         });
-        self.export_password_confirmation.update(cx, |input, cx| {
+        self.export.password_confirmation.update(cx, |input, cx| {
             input.set_placeholder(self.i18n.text("confirm-export-password-placeholder"), cx)
         });
         self.backup_password.update(cx, |input, cx| {
@@ -1671,8 +1672,8 @@ impl RootView {
             self.lock_password.clone(),
             self.lock_password_confirmation.clone(),
             self.import_password.clone(),
-            self.export_password.clone(),
-            self.export_password_confirmation.clone(),
+            self.export.password.clone(),
+            self.export.password_confirmation.clone(),
             self.backup_password.clone(),
             self.backup_password_confirmation.clone(),
         ];
@@ -2165,8 +2166,8 @@ impl RootView {
         }
         if self.modal_open(ActiveModalKind::Export) {
             return vec![
-                self.export_password.clone(),
-                self.export_password_confirmation.clone(),
+                self.export.password.clone(),
+                self.export.password_confirmation.clone(),
             ];
         }
         if self.modal_open(ActiveModalKind::Import)
@@ -2246,10 +2247,10 @@ impl RootView {
         if self.modal_open(ActiveModalKind::Export) {
             return Some((
                 PasswordPromptFocusTarget::ExportPassword,
-                self.export_password.clone(),
+                self.export.password.clone(),
                 vec![
-                    self.export_password.clone(),
-                    self.export_password_confirmation.clone(),
+                    self.export.password.clone(),
+                    self.export.password_confirmation.clone(),
                 ],
             ));
         }
@@ -2428,9 +2429,11 @@ impl RootView {
         }
         if self.modal_open(ActiveModalKind::Export) {
             self.dismiss_modal(ActiveModalKind::Export);
-            self.export_password
+            self.export
+                .password
                 .update(cx, |input, cx| input.set_text("", cx));
-            self.export_password_confirmation
+            self.export
+                .password_confirmation
                 .update(cx, |input, cx| input.set_text("", cx));
             self.set_export_passwords_visible(false, cx);
             cx.notify();
@@ -2725,9 +2728,9 @@ impl Render for RootView {
         let export_modal = self.modal_open(ActiveModalKind::Export).then(|| {
             export_modal(
                 theme,
-                self.export_password.clone(),
-                self.export_password_confirmation.clone(),
-                self.export_passwords_visible,
+                self.export.password.clone(),
+                self.export.password_confirmation.clone(),
+                self.export.passwords_visible,
                 &self.i18n,
                 cx,
             )

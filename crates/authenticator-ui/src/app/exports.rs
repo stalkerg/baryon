@@ -2,6 +2,12 @@
 
 use super::*;
 
+pub(super) struct ExportUiState {
+    pub(super) password: Entity<TextInput>,
+    pub(super) password_confirmation: Entity<TextInput>,
+    pub(super) passwords_visible: bool,
+}
+
 impl RootView {
     pub(super) fn open_export_modal(
         &mut self,
@@ -21,19 +27,21 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.dismiss_modal(ActiveModalKind::Export);
-        self.export_password
+        self.export
+            .password
             .update(cx, |input, cx| input.set_text("", cx));
-        self.export_password_confirmation
+        self.export
+            .password_confirmation
             .update(cx, |input, cx| input.set_text("", cx));
         self.set_export_passwords_visible(false, cx);
         cx.notify();
     }
 
     pub(super) fn set_export_passwords_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
-        self.export_passwords_visible = visible;
+        self.export.passwords_visible = visible;
         for input in [
-            self.export_password.clone(),
-            self.export_password_confirmation.clone(),
+            self.export.password.clone(),
+            self.export.password_confirmation.clone(),
         ] {
             input.update(cx, |input, cx| input.set_secure_visible(visible, cx));
         }
@@ -45,7 +53,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_export_passwords_visible(!self.export_passwords_visible, cx);
+        self.set_export_passwords_visible(!self.export.passwords_visible, cx);
         cx.notify();
     }
 
@@ -55,8 +63,8 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let password = self.export_password.read(cx).text();
-        let confirmation = self.export_password_confirmation.read(cx).text();
+        let password = self.export.password.read(cx).text();
+        let confirmation = self.export.password_confirmation.read(cx).text();
         if password.is_empty() {
             self.state.notification = Some(self.i18n.text("export-enter-password-or-without"));
             cx.notify();
@@ -76,9 +84,11 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.export_password
+        self.export
+            .password
             .update(cx, |input, cx| input.set_text("", cx));
-        self.export_password_confirmation
+        self.export
+            .password_confirmation
             .update(cx, |input, cx| input.set_text("", cx));
         self.set_export_passwords_visible(false, cx);
         self.open_export_dialog(window, cx);
@@ -115,7 +125,7 @@ impl RootView {
     }
 
     fn export_to_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let password = self.export_password.read(cx).text();
+        let password = self.export.password.read(cx).text();
         let password = (!password.is_empty()).then_some(password);
 
         match self.service.as_ref() {
@@ -127,9 +137,11 @@ impl RootView {
                     Ok(json) => match fs::write(&path, json.as_bytes()) {
                         Ok(()) => {
                             self.dismiss_modal(ActiveModalKind::Export);
-                            self.export_password
+                            self.export
+                                .password
                                 .update(cx, |input, cx| input.set_text("", cx));
-                            self.export_password_confirmation
+                            self.export
+                                .password_confirmation
                                 .update(cx, |input, cx| input.set_text("", cx));
                             self.set_export_passwords_visible(false, cx);
                             self.state.notification = Some(self.i18n.text_with_str(

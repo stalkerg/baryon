@@ -107,9 +107,11 @@ impl RootView {
                     self.import_modal_step = ImportModalStep::SourcePicker;
                     self.import_pending_paths.clear();
                     self.import_feedback = None;
-                    self.export_password
+                    self.export
+                        .password
                         .update(cx, |input, cx| input.set_text("", cx));
-                    self.export_password_confirmation
+                    self.export
+                        .password_confirmation
                         .update(cx, |input, cx| input.set_text("", cx));
                     self.set_export_passwords_visible(false, cx);
                     let mut notification = self.i18n.text("notification-local-data-reset");
