@@ -6,7 +6,7 @@
 
 use std::{fmt::Display, sync::Arc, time::Duration};
 
-use proton_srp::{RPGPVerifier, SRPAuth, SrpHashVersion};
+use proton_srp::{RPGPVerifier, SRPAuth, SRPProofB64, SrpHashVersion};
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue};
 use thiserror::Error;
@@ -216,7 +216,7 @@ impl ProtonAPISession {
         username: Option<&str>,
         password: &str,
         srp_info: &SessionInitiationResponse,
-    ) -> anyhow::Result<proton_crypto::srp::ClientProof> {
+    ) -> anyhow::Result<SRPProofB64> {
         let srp_version = u8::try_from(srp_info.version)
             .ok()
             .and_then(|version| SrpHashVersion::try_from(version).ok())

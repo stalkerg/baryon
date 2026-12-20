@@ -64,7 +64,6 @@ flatpak install --user flathub \
   org.freedesktop.Platform//25.08 \
   org.freedesktop.Sdk//25.08 \
   org.freedesktop.Sdk.Extension.rust-stable//25.08 \
-  org.freedesktop.Sdk.Extension.golang//25.08 \
   org.freedesktop.Sdk.Extension.llvm21//25.08
 ```
 
@@ -101,7 +100,7 @@ The app does not request broad filesystem access. File access is user-driven thr
 
 ### Release packaging note
 
-The Flatpak manifest currently uses build-time network access so Cargo can fetch crates during development. Runtime network access is required for Proton Sync. The manifest also declares the Rust, Go, and LLVM SDK extensions needed by the current native dependency stack.
+The Flatpak manifest currently uses build-time network access so Cargo can fetch crates during development. Runtime network access is required for Proton Sync. The manifest also declares the Rust and LLVM SDK extensions needed by the current native dependency stack.
 
 For a fully offline/reproducible release build, generate Flatpak Cargo sources from `Cargo.lock` and remove the build-time network permission from the manifest. Do not remove runtime network access while Proton Sync is enabled.
 

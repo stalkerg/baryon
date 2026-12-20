@@ -854,8 +854,6 @@ dependencies = [
  "cexpr",
  "clang-sys",
  "itertools 0.13.0",
- "log",
- "prettyplease",
  "proc-macro2",
  "quote",
  "regex",
@@ -3031,18 +3029,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2c4ee00b289aba7a9e5306d57c2d05499b2e5dc427f84ac708bd2c090212cf3e"
 dependencies = [
  "gl_generator",
-]
-
-[[package]]
-name = "gopenpgp-sys"
-version = "0.3.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc9e6b0920d4ee207b33e652d124cc693fe578f50d42903931e8eaf1b5e9b695"
-dependencies = [
- "base64 0.22.1",
- "bindgen 0.72.1",
- "hex",
- "zeroize",
 ]
 
 [[package]]
@@ -6842,7 +6828,6 @@ dependencies = [
  "dashmap",
  "http",
  "log",
- "proton-crypto",
  "proton-rpgp",
  "proton-srp",
  "reqwest",
@@ -6883,23 +6868,6 @@ dependencies = [
  "url",
  "uuid",
  "zip",
-]
-
-[[package]]
-name = "proton-crypto"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a1fccdcf04920c2ca033ed4c52f1d868367057fb767585013620d16a2f2eb8d"
-dependencies = [
- "gopenpgp-sys",
- "hex",
- "parking_lot",
- "proton-srp",
- "rand 0.8.7",
- "serde",
- "subtle",
- "thiserror 1.0.69",
- "web-time",
 ]
 
 [[package]]

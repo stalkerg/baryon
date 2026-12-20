@@ -183,7 +183,7 @@ pub trait AuthenticationApiClient: Send + Sync {
     async fn authenticate(
         &self,
         initiation_response: SessionInitiationResponse,
-        srp_client_handshake: proton_crypto::srp::ClientProof,
+        srp_client_handshake: proton_srp::SRPProofB64,
         username: String,
     ) -> anyhow::Result<AuthenticationResponse>;
 
@@ -220,7 +220,7 @@ pub trait AuthenticationApiClient: Send + Sync {
         session_id: SessionId,
         access_token: String,
         srp_session_id: String,
-        client_proof: proton_crypto::srp::ClientProof,
+        client_proof: proton_srp::SRPProofB64,
     ) -> anyhow::Result<SrpUnlockResponse> {
         let _ = (session_id, access_token, srp_session_id, client_proof);
         anyhow::bail!("authenticated SRP unlock is not implemented for this client")
@@ -329,12 +329,12 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
     async fn authenticate(
         &self,
         initiation_response: SessionInitiationResponse,
-        srp_client_handshake: proton_crypto::srp::ClientProof,
+        srp_client_handshake: proton_srp::SRPProofB64,
         username: String,
     ) -> anyhow::Result<AuthenticationResponse> {
         let request = AuthenticationRequest {
-            client_ephemeral: srp_client_handshake.ephemeral.clone(),
-            client_proof: srp_client_handshake.proof.clone(),
+            client_ephemeral: srp_client_handshake.client_ephemeral.clone(),
+            client_proof: srp_client_handshake.client_proof.clone(),
             srp_session_id: initiation_response.srp_session_id,
             username,
         };
@@ -506,11 +506,11 @@ impl AuthenticationApiClient for DefaultAuthenticationApiClient {
         session_id: SessionId,
         access_token: String,
         srp_session_id: String,
-        client_proof: proton_crypto::srp::ClientProof,
+        client_proof: proton_srp::SRPProofB64,
     ) -> anyhow::Result<SrpUnlockResponse> {
         let request = SrpUnlockRequest {
-            client_ephemeral: client_proof.ephemeral.clone(),
-            client_proof: client_proof.proof.clone(),
+            client_ephemeral: client_proof.client_ephemeral.clone(),
+            client_proof: client_proof.client_proof.clone(),
             srp_session_id,
         };
 
@@ -565,7 +565,7 @@ mod tests {
         async fn authenticate(
             &self,
             _initiation_response: SessionInitiationResponse,
-            _srp_client_handshake: proton_crypto::srp::ClientProof,
+            _srp_client_handshake: proton_srp::SRPProofB64,
             _username: String,
         ) -> anyhow::Result<AuthenticationResponse> {
             unimplemented!()
