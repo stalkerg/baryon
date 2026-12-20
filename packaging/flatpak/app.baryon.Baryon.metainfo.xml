@@ -15,6 +15,8 @@
     <p>It uses encrypted libSQL storage, Linux Secret Service when available, native clipboard integration, and portal-backed file pickers for import, export, and backups.</p>
   </description>
   <launchable type="desktop-id">app.baryon.Baryon.desktop</launchable>
+  <url type="homepage">https://github.com/stalkerg/baryon</url>
+  <url type="bugtracker">https://github.com/stalkerg/baryon/issues</url>
   <content_rating type="oars-1.1" />
   <categories>
     <category>Utility</category>

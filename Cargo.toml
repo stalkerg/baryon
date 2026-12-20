@@ -3,6 +3,7 @@ name = "baryon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [workspace]
 resolver = "2"
@@ -22,6 +23,7 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
+repository = "https://github.com/stalkerg/baryon"
 
 [profile.release]
 lto = "thin"

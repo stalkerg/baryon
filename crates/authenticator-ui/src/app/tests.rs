@@ -559,10 +559,10 @@ fn about_baryon_copy_is_stable() {
 
 #[test]
 fn support_links_are_stable() {
-    assert!(BARYON_PROJECT_URL.contains("rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt"));
+    assert_eq!(BARYON_PROJECT_URL, "https://github.com/stalkerg/baryon");
     assert_eq!(
         BARYON_ISSUES_URL,
-        "https://radicle.network/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt/issues"
+        "https://github.com/stalkerg/baryon/issues"
     );
     assert_eq!(PROTON_SIGNUP_URL, "https://account.proton.me/signup");
 }

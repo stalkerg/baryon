@@ -214,10 +214,8 @@ const TOTP_ALGORITHM_OPTIONS: [OtpAlgorithm; 3] = [
 ];
 const BARYON_APP_ICON_PNG: &[u8] =
     include_bytes!("../../../packaging/flatpak/icons/hicolor/256x256/apps/app.baryon.Baryon.png");
-const BARYON_PROJECT_URL: &str =
-    "https://app.radicle.xyz/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt";
-const BARYON_ISSUES_URL: &str =
-    "https://radicle.network/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt/issues";
+const BARYON_PROJECT_URL: &str = "https://github.com/stalkerg/baryon";
+const BARYON_ISSUES_URL: &str = "https://github.com/stalkerg/baryon/issues";
 const PROTON_SIGNUP_URL: &str = "https://account.proton.me/signup";
 static ISSUER_MAPPER: OnceLock<TOTPIssuerMapper> = OnceLock::new();
 static BARYON_APP_ICON: OnceLock<Arc<Image>> = OnceLock::new();

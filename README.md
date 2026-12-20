@@ -113,8 +113,8 @@ Proton Sync.
 
 ## Project links
 
-- Radicle project: <https://app.radicle.xyz/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt>
-- Issue tracker: <https://radicle.network/nodes/rosa.radicle.network/rad:z3wK5io4NPwG5sjWpfSP5hjskyJPt/issues>
+- GitHub repository: <https://github.com/stalkerg/baryon>
+- Issue tracker: <https://github.com/stalkerg/baryon/issues>
 - Build plan: [`docs/PLAN_GPUI.md`](docs/PLAN_GPUI.md)
 - Running and packaging: [`docs/RUNNING.md`](docs/RUNNING.md)
 - Third-party notices: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
