@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use anyhow::{Result, anyhow};
 use futures::{AsyncReadExt, FutureExt, channel::oneshot, future::BoxFuture};
 use gpui::http_client::{self, AsyncBody, HttpClient, Url};
 use std::sync::Arc;
@@ -37,7 +38,7 @@ impl HttpClient for BaryonGpuiHttpClient {
     fn send(
         &self,
         request: http_client::Request<AsyncBody>,
-    ) -> BoxFuture<'static, http_client::Result<http_client::Response<AsyncBody>>> {
+    ) -> BoxFuture<'static, Result<http_client::Response<AsyncBody>>> {
         let client = self.client.clone();
         let runtime = self.runtime.clone();
 
@@ -49,7 +50,7 @@ impl HttpClient for BaryonGpuiHttpClient {
             });
             receiver
                 .await
-                .map_err(|err| http_client::anyhow!("GPUI HTTP task was cancelled: {err}"))?
+                .map_err(|err| anyhow!("GPUI HTTP task was cancelled: {err}"))?
         }
         .boxed()
     }
@@ -62,7 +63,7 @@ impl HttpClient for BaryonGpuiHttpClient {
 async fn send_reqwest_request(
     client: reqwest::Client,
     request: http_client::Request<AsyncBody>,
-) -> http_client::Result<http_client::Response<AsyncBody>> {
+) -> Result<http_client::Response<AsyncBody>> {
     let (parts, mut body) = request.into_parts();
     let mut body_bytes = Vec::new();
     body.read_to_end(&mut body_bytes).await?;

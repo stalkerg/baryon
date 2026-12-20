@@ -47,8 +47,8 @@ Not in scope for the current stage:
 - Native Proton SRP login, 2FA, key unlock, session resume, token refresh persistence, and Authenticator API client.
 - Remote key handling, entry encryption/decryption, create/update/delete/reorder sync operations, and local disconnect cleanup.
 - Flatpak development packaging with desktop entry, AppStream metadata, and hicolor icons.
-- Current Git snapshots of GPUI and `gpui-component`, including upstream Wayland clipboard serial
-  handling.
+- Standalone GPUI (`0.3.0`, `zed-industries/gpui`) and `gpui-component` (`1.0.0`,
+  `longbridge/gpui-kit`) from crates.io, including upstream Wayland clipboard serial handling.
 
 ## Remaining validation
 

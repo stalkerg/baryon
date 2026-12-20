@@ -118,7 +118,7 @@ impl RootView {
         if self.security.storage_task_in_progress {
             return;
         }
-        self.activate_modal(ActiveModal::Lock);
+        self.activate_modal(ActiveModal::Lock, cx);
         cx.notify();
     }
 
@@ -131,13 +131,7 @@ impl RootView {
         if self.security.storage_task_in_progress {
             return;
         }
-        self.dismiss_modal(ActiveModalKind::Lock);
-        self.security
-            .lock_password
-            .update(cx, |input, cx| input.set_text("", cx));
-        self.security
-            .lock_password_confirmation
-            .update(cx, |input, cx| input.set_text("", cx));
+        self.dismiss_modal(ActiveModalKind::Lock, cx);
         cx.notify();
     }
 
@@ -177,7 +171,12 @@ impl RootView {
         );
     }
 
-    fn finish_local_reset(&mut self, reset_from_locked_storage: bool, cx: &mut Context<Self>) {
+    fn finish_local_reset(
+        &mut self,
+        reset_from_locked_storage: bool,
+        cleanup_warning: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.loaded_items.clear();
         self.selected_item_id = None;
         self.state.search_query.clear();
@@ -187,30 +186,18 @@ impl RootView {
             .unlock_password
             .update(cx, |input, cx| input.set_text("", cx));
         self.set_unlock_password_visible(false, cx);
-        self.security
-            .lock_password
-            .update(cx, |input, cx| input.set_text("", cx));
-        self.security
-            .lock_password_confirmation
-            .update(cx, |input, cx| input.set_text("", cx));
-        self.import
-            .password
-            .update(cx, |input, cx| input.set_text("", cx));
-        self.set_import_password_visible(false, cx);
-        self.cancel_import_camera_scan();
-        self.import.modal_step = ImportModalStep::SourcePicker;
-        self.import.pending_paths.clear();
-        self.import.feedback = None;
-        self.export
-            .password
-            .update(cx, |input, cx| input.set_text("", cx));
-        self.export
-            .password_confirmation
-            .update(cx, |input, cx| input.set_text("", cx));
-        self.set_export_passwords_visible(false, cx);
+        self.clear_lock_modal_inputs(cx);
+        self.clear_import_modal_state(cx);
+        self.clear_export_modal_inputs(cx);
+        self.clear_backup_modal_inputs(cx);
+        self.backup.draft_directory = None;
         let mut notification = self.i18n.text("notification-local-data-reset");
         if reset_from_locked_storage {
             notification = self.drop_proton_session_after_local_wipe(notification, cx);
+        }
+        if let Some(warning) = cleanup_warning {
+            tracing::warn!(%warning, "obsolete secret cleanup failed after local data reset");
+            notification = format!("{notification} ({warning})");
         }
         self.security.biometric_unlock_busy = false;
         self.refresh_security_state();
@@ -291,7 +278,7 @@ impl RootView {
     }
 
     pub(super) fn submit_local_storage_unlock(&mut self, cx: &mut Context<Self>) {
-        if self.security.storage_task_in_progress {
+        if self.security.storage_task_in_progress || self.security.biometric_unlock_busy {
             return;
         }
         let password = self.security.unlock_password.read(cx).text();
@@ -466,6 +453,11 @@ impl RootView {
             cx.notify();
             return;
         }
+        if self.security.storage_task_in_progress {
+            self.security.biometric_unlock_busy = false;
+            cx.notify();
+            return;
+        }
         let Some(mut service) = self.clone_ready_service(cx) else {
             self.security.biometric_unlock_busy = false;
             return;
@@ -546,6 +538,11 @@ impl RootView {
                 "error",
                 &compact_notification_error(&error, &self.i18n),
             ));
+            cx.notify();
+            return;
+        }
+        if self.security.storage_task_in_progress {
+            self.security.biometric_unlock_busy = false;
             cx.notify();
             return;
         }
@@ -720,24 +717,54 @@ impl RootView {
                 );
             }
             (StorageMutation::EnablePasswordLock, Ok(())) => {
-                self.security
-                    .lock_password
-                    .update(cx, |input, cx| input.set_text("", cx));
-                self.security
-                    .lock_password_confirmation
-                    .update(cx, |input, cx| input.set_text("", cx));
-                self.dismiss_modal(ActiveModalKind::Lock);
+                self.dismiss_modal(ActiveModalKind::Lock, cx);
+                self.clear_lock_modal_inputs(cx);
                 self.refresh_security_state();
                 self.state.notification =
                     Some(self.i18n.text("notification-password-lock-updated"));
+            }
+            (
+                StorageMutation::EnablePasswordLock,
+                Err(AppError::SecretCleanupFailed { cleanup_error, .. }),
+            ) => {
+                tracing::warn!(%cleanup_error, "obsolete secret cleanup failed after enabling password lock");
+                self.dismiss_modal(ActiveModalKind::Lock, cx);
+                self.clear_lock_modal_inputs(cx);
+                self.refresh_security_state();
+                self.state.notification = Some(format!(
+                    "{} ({cleanup_error})",
+                    self.i18n.text("notification-password-lock-updated")
+                ));
             }
             (StorageMutation::DisablePasswordLock, Ok(())) => {
                 self.refresh_security_state();
                 self.reload_current_items(self.i18n.text("notification-app-lock-disabled"));
             }
+            (
+                StorageMutation::DisablePasswordLock,
+                Err(AppError::SecretCleanupFailed { cleanup_error, .. }),
+            ) => {
+                tracing::warn!(%cleanup_error, "obsolete secret cleanup failed after disabling password lock");
+                self.refresh_security_state();
+                self.reload_current_items(format!(
+                    "{} ({cleanup_error})",
+                    self.i18n.text("notification-app-lock-disabled")
+                ));
+            }
             (StorageMutation::SecureFallbackStorage, Ok(())) => {
                 self.refresh_security_state();
                 self.reload_current_items(self.i18n.text("notification-storage-key-secured"));
+            }
+            (
+                StorageMutation::SecureFallbackStorage,
+                Err(AppError::SecretCleanupFailed { cleanup_error, .. }),
+            ) => {
+                tracing::warn!(%cleanup_error, "obsolete secret cleanup failed after securing fallback storage");
+                self.refresh_security_state();
+                self.reload_current_items(format!(
+                    "{} ({cleanup_error})",
+                    self.i18n.text("notification-storage-key-secured")
+                ));
             }
             (StorageMutation::EnableBiometricUnlock, Ok(())) => {
                 self.refresh_security_state();
@@ -765,7 +792,22 @@ impl RootView {
                     reset_from_locked_storage,
                 },
                 Ok(()),
-            ) => self.finish_local_reset(reset_from_locked_storage, cx),
+            ) => self.finish_local_reset(reset_from_locked_storage, None, cx),
+            (
+                StorageMutation::ResetLocalData {
+                    reset_from_locked_storage,
+                },
+                Err(AppError::SecretCleanupFailed { cleanup_error, .. }),
+            ) => self.finish_local_reset(reset_from_locked_storage, Some(cleanup_error), cx),
+            (
+                StorageMutation::ResetLocalData {
+                    reset_from_locked_storage,
+                },
+                Err(AppError::PostWipeKeyInitFailed(error)),
+            ) => {
+                self.finish_local_reset(reset_from_locked_storage, None, cx);
+                self.state = AuthenticatorAppState::new(AppStatus::Error(error));
+            }
             (StorageMutation::SecureFallbackStorage, Err(error)) => {
                 self.state.notification = Some(self.i18n.text_with_str(
                     "notification-storage-key-secure-failed",
@@ -791,5 +833,26 @@ impl RootView {
             }
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn finish_storage_mutation_for_reset_cleanup_warning_test(
+        &mut self,
+        service: LocalAuthenticatorService<AppSecretStore>,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_storage_mutation(
+            StorageMutation::ResetLocalData {
+                reset_from_locked_storage: false,
+            },
+            Ok(StorageMutationTaskOutput {
+                service,
+                result: Err(AppError::SecretCleanupFailed {
+                    operation: "local data was reset",
+                    cleanup_error: "keyring busy".to_string(),
+                }),
+            }),
+            cx,
+        );
     }
 }

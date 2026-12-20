@@ -25,8 +25,11 @@ use chrono::{Local, NaiveDate, Utc};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use thiserror::Error;
+use tokio::sync::Mutex;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const BACKUP_DIRECTORY_KEY: &str = "backupDirectory";
 const LEGACY_BACKUP_DIRECTORY_KEY: &str = "directory";
@@ -113,6 +116,8 @@ pub enum AppError {
         operation: &'static str,
         cleanup_error: String,
     },
+    #[error("local data was wiped, but initializing a new storage key failed: {0}")]
+    PostWipeKeyInitFailed(String),
 }
 
 impl AppError {
@@ -128,6 +133,18 @@ impl AppError {
 
     pub fn requires_proton_key_unlock(&self) -> bool {
         matches!(self, Self::RemoteKeySync(error) if error.requires_proton_key_unlock())
+    }
+
+    pub fn local_data_was_wiped(&self) -> bool {
+        matches!(
+            self,
+            Self::TooManyFailedUnlockAttempts
+                | Self::PostWipeKeyInitFailed(_)
+                | Self::SecretCleanupFailed {
+                    operation: "local data was reset",
+                    ..
+                }
+        )
     }
 }
 
@@ -198,6 +215,7 @@ where
     password_verifier: PasswordVerifier,
     failed_unlock_attempts: u8,
     max_failed_unlock_attempts: u8,
+    local_mutation_lock: Arc<Mutex<()>>,
 }
 
 impl<S> Clone for LocalAuthenticatorService<S>
@@ -213,6 +231,7 @@ where
             password_verifier: self.password_verifier.clone(),
             failed_unlock_attempts: self.failed_unlock_attempts,
             max_failed_unlock_attempts: self.max_failed_unlock_attempts,
+            local_mutation_lock: self.local_mutation_lock.clone(),
         }
     }
 }
@@ -249,6 +268,7 @@ where
             password_verifier: PasswordVerifier::new(password_kdf),
             failed_unlock_attempts: 0,
             max_failed_unlock_attempts: MAX_FAILED_UNLOCK_ATTEMPTS,
+            local_mutation_lock: Arc::new(Mutex::new(())),
         };
         service.resolve_storage_key(allow_fallback_creation).await?;
         service.failed_unlock_attempts = service.load_failed_unlock_attempts().await?;
@@ -348,8 +368,18 @@ where
         let key_ref = StorageKeyRef::new_password(verifier.salt, verifier.encrypted_payload);
         self.disable_biometric_unlock().await?;
         self.set_failed_unlock_attempts(0).await?;
+        let reencoded_backup_password = self
+            .reencoded_backup_password_for_rotation(&old_key, &new_key)
+            .await?;
         self.repository
-            .rotate_storage_key(&old_key, &new_key, &key_ref)
+            .rotate_storage_key(
+                &old_key,
+                &new_key,
+                &key_ref,
+                reencoded_backup_password
+                    .as_deref()
+                    .map(|value| (BACKUP_PASSWORD_KEY, value)),
+            )
             .await?;
         self.storage_key = Some(new_key);
         self.startup_status = StartupStatus::Ready;
@@ -464,8 +494,15 @@ where
                 self.set_failed_unlock_attempts(self.failed_unlock_attempts.saturating_add(1))
                     .await?;
                 if self.failed_unlock_attempts >= self.max_failed_unlock_attempts {
-                    self.reset_local_data().await?;
-                    Err(AppError::TooManyFailedUnlockAttempts)
+                    match self.reset_local_data().await {
+                        Ok(()) => Err(AppError::TooManyFailedUnlockAttempts),
+                        Err(error) if error.local_data_was_wiped() => {
+                            // Local SQLite wipe already committed. Report the terminal wipe so
+                            // callers clear cached UI and Proton session state.
+                            Err(AppError::TooManyFailedUnlockAttempts)
+                        }
+                        Err(error) => Err(error),
+                    }
                 } else {
                     Err(AppError::Password(err))
                 }
@@ -486,9 +523,13 @@ where
 
         self.repository.reset_local_data().await?;
         self.storage_key = None;
-        self.startup_status = StartupStatus::Ready;
         self.failed_unlock_attempts = 0;
-        self.create_first_run_key(false).await?;
+        if let Err(error) = self.create_first_run_key(false).await {
+            self.startup_status = StartupStatus::NeedsFallbackConsent {
+                reason: error.to_string(),
+            };
+            return Err(AppError::PostWipeKeyInitFailed(error.to_string()));
+        }
 
         let mut cleanup_errors = Vec::new();
         if let Some(key_ref) = previous_key_ref
@@ -511,6 +552,7 @@ where
     }
 
     pub async fn add_item(&self, item: ItemDraft) -> Result<AuthenticatorItem, AppError> {
+        let _guard = self.local_mutation_lock.lock().await;
         let key = self.storage_key()?;
         let order = self
             .repository
@@ -530,6 +572,7 @@ where
         id: &str,
         update: ItemDraft,
     ) -> Result<AuthenticatorItem, AppError> {
+        let _guard = self.local_mutation_lock.lock().await;
         let key = self.storage_key()?;
         let mut item = self.repository.get_item(id, key).await?;
         update.apply_to(&mut item)?;
@@ -541,6 +584,7 @@ where
     }
 
     pub async fn delete_item(&self, id: &str) -> Result<(), AppError> {
+        let _guard = self.local_mutation_lock.lock().await;
         let key = self.storage_key()?;
         let mut item = self.repository.get_item(id, key).await?;
         if has_remote_sync_metadata(&item) {
@@ -556,6 +600,7 @@ where
     }
 
     pub async fn reorder_items(&self, ordered_ids: &[String]) -> Result<(), AppError> {
+        let _guard = self.local_mutation_lock.lock().await;
         self.storage_key()?;
         self.repository.reorder_items(ordered_ids).await?;
         self.repository.put_pending_order(ordered_ids).await?;
@@ -594,6 +639,7 @@ where
     }
 
     pub async fn disconnect_proton_sync_state(&self) -> Result<(), AppError> {
+        let _guard = self.local_mutation_lock.lock().await;
         let key = self.storage_key()?.clone();
         let items = self.repository.list_items(&key).await?;
         for mut item in items {
@@ -627,6 +673,7 @@ where
         bytes: &[u8],
         password: Option<&str>,
     ) -> Result<ImportSummary, AppError> {
+        let _guard = self.local_mutation_lock.lock().await;
         let key = self.storage_key()?;
         let mut summary = import_items(provider, bytes, password)?;
         let mut order = self
@@ -787,14 +834,16 @@ where
             plan,
         )
         .await?;
-        summary.local_upserts = execution.local_upserts.len();
-        summary.local_deletes = execution.local_delete_ids.len();
+        let (applied_upserts, applied_deletes) = self
+            .apply_local_sync_result(&key, &local_items, &execution)
+            .await?;
+        summary.local_upserts = applied_upserts;
+        summary.local_deletes = applied_deletes;
         summary.remote_creates = execution.remote_creates;
         summary.remote_updates = execution.remote_updates;
         summary.remote_deletes = execution.remote_deletes;
 
-        self.apply_local_sync_result(&key, &execution).await?;
-
+        let has_pending_order = has_pending_order || self.repository.has_pending_order().await?;
         if has_pending_order {
             let replay = self.replay_pending_order_with_proton(session).await?;
             summary.remote_reorders = replay.remote_reorders;
@@ -851,6 +900,10 @@ where
         key: &StorageKey,
         remote_order_by_id: &HashMap<String, usize>,
     ) -> Result<(), AppError> {
+        let _guard = self.local_mutation_lock.lock().await;
+        if self.repository.has_pending_order().await? {
+            return Ok(());
+        }
         let mut items = visible_items(self.repository.list_items(key).await?);
         items.sort_by(|left, right| {
             let left_remote_order = left
@@ -883,15 +936,58 @@ where
     async fn apply_local_sync_result(
         &self,
         key: &StorageKey,
+        snapshot_items: &[AuthenticatorItem],
         execution: &SyncExecutionResult,
-    ) -> Result<(), AppError> {
+    ) -> Result<(usize, usize), AppError> {
+        let _guard = self.local_mutation_lock.lock().await;
+        let current_items = self.repository.list_items(key).await?;
+        let snapshot_by_id = snapshot_items
+            .iter()
+            .map(|item| (item.id.as_str(), item))
+            .collect::<HashMap<_, _>>();
+        let current_by_id = current_items
+            .iter()
+            .map(|item| (item.id.as_str(), item))
+            .collect::<HashMap<_, _>>();
+
+        let mut applied_upserts = 0;
         for item in &execution.local_upserts {
+            let snapshot_item = snapshot_by_id.get(item.id.as_str()).copied();
+            let current_item = current_by_id.get(item.id.as_str()).copied();
+            if snapshot_item != current_item {
+                // If an unsynced local item was physically deleted while its remote create was in
+                // flight, record a PendingToDelete tombstone with the new remote metadata so the
+                // next sync deletes the remote entry instead of re-importing it.
+                if snapshot_item.is_some()
+                    && current_item.is_none()
+                    && has_remote_sync_metadata(item)
+                {
+                    let mut tombstone = item.clone();
+                    if let Some(sync) = tombstone.sync_metadata.as_mut() {
+                        sync.state = LocalEntryState::PendingToDelete;
+                        sync.local_modify_time = Some(now_unix_seconds());
+                    }
+                    self.repository.upsert_item(&tombstone, key).await?;
+                }
+                continue;
+            }
             self.repository.upsert_item(item, key).await?;
+            applied_upserts += 1;
         }
+
+        let mut applied_deletes = 0;
         for item_id in &execution.local_delete_ids {
+            let Some(current) = current_by_id.get(item_id.as_str()) else {
+                continue;
+            };
+            if snapshot_by_id.get(item_id.as_str()) != Some(current) {
+                continue;
+            }
             self.repository.delete_item(item_id).await?;
+            applied_deletes += 1;
         }
-        Ok(())
+
+        Ok((applied_upserts, applied_deletes))
     }
 
     async fn restore_pending_order_snapshot(&self, key: &StorageKey) -> Result<(), AppError> {
@@ -985,15 +1081,49 @@ where
         self.storage_key.as_ref().ok_or(AppError::NotUnlocked)
     }
 
+    async fn reencoded_backup_password_for_rotation(
+        &self,
+        old_key: &StorageKey,
+        new_key: &StorageKey,
+    ) -> Result<Option<String>, AppError> {
+        let Some(encoded_password) = self
+            .repository
+            .get_backup_state(BACKUP_PASSWORD_KEY)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let encrypted_password = BASE64
+            .decode(encoded_password.as_bytes())
+            .map_err(|err| AppError::CorruptBackupState(err.to_string()))?;
+        let password = Zeroizing::new(decrypt(
+            &encrypted_password,
+            old_key,
+            CipherTag::BackupPassword,
+        )?);
+        let reencrypted = encrypt(&password, new_key, CipherTag::BackupPassword)?;
+        Ok(Some(BASE64.encode(reencrypted)))
+    }
+
     async fn rotate_current_storage_key_to_keyring(&mut self) -> Result<(), AppError> {
         let old_key = self.storage_key()?.clone();
         let new_key = StorageKey::generate();
+        let reencoded_backup_password = self
+            .reencoded_backup_password_for_rotation(&old_key, &new_key)
+            .await?;
         let key_id = format!("adapter::keyring::{}", Uuid::new_v4());
         self.secret_store.set_secret(&key_id, new_key.as_bytes())?;
         let key_ref = StorageKeyRef::new_keyring(key_id.clone());
         if let Err(err) = self
             .repository
-            .rotate_storage_key(&old_key, &new_key, &key_ref)
+            .rotate_storage_key(
+                &old_key,
+                &new_key,
+                &key_ref,
+                reencoded_backup_password
+                    .as_deref()
+                    .map(|value| (BACKUP_PASSWORD_KEY, value)),
+            )
             .await
         {
             return Err(self.storage_error_after_secret_cleanup(
@@ -2529,6 +2659,180 @@ mod tests {
         assert!(service.last_backup_epoch().await.unwrap().unwrap() >= before);
 
         std::fs::remove_dir_all(home_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn storage_key_rotation_preserves_automatic_backups() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let mut service = LocalAuthenticatorService::open(repo, store, false)
+            .await
+            .unwrap();
+        let home_dir =
+            std::env::temp_dir().join(format!("baryon-backup-rotate-{}", Uuid::new_v4()));
+        let backup_dir = home_dir.join("backups");
+        std::fs::create_dir_all(&backup_dir).unwrap();
+
+        service.add_item(new_item("alice")).await.unwrap();
+        service
+            .configure_automatic_backup(&backup_dir, "backup-password", &home_dir)
+            .await
+            .unwrap();
+
+        service.enable_password_lock("app-lock-pw").await.unwrap();
+        let after_lock = service.run_configured_backup().await.unwrap().unwrap();
+        let exported = std::fs::read(&after_lock.path).unwrap();
+        let reimported = authenticator_import::import_items(
+            ImportProvider::ProtonAuthenticatorEncryptedJson,
+            &exported,
+            Some("backup-password"),
+        )
+        .unwrap();
+        assert_eq!(reimported.imported.len(), 1);
+
+        service.disable_password_lock().await.unwrap();
+        let after_unlock = service.run_configured_backup().await.unwrap().unwrap();
+        assert!(after_unlock.path.exists());
+
+        std::fs::remove_dir_all(home_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn apply_local_sync_result_preserves_concurrent_local_edits_and_deletes() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let service = LocalAuthenticatorService::open(repo, MemorySecretStore::default(), false)
+            .await
+            .unwrap();
+
+        let edited = service.add_item(new_item("edited")).await.unwrap();
+        let deleted = service.add_item(new_item("deleted")).await.unwrap();
+        let unchanged = service.add_item(new_item("unchanged")).await.unwrap();
+        let key = service.storage_key().unwrap().clone();
+        let snapshot = service.repository.list_items(&key).await.unwrap();
+
+        // Simulate concurrent user mutations while remote sync requests are in flight.
+        let mut updated_draft = new_item("edited");
+        updated_draft.name = "edited-locally-during-sync".to_string();
+        service
+            .update_item(&edited.id, updated_draft)
+            .await
+            .unwrap();
+        service.delete_item(&deleted.id).await.unwrap();
+
+        let mut stale_edited = edited.clone();
+        stale_edited.name = "stale-remote-name".to_string();
+        let mut stale_deleted = deleted.clone();
+        stale_deleted.name = "resurrected-remote-name".to_string();
+        stale_deleted.sync_metadata = Some(authenticator_domain::ItemSyncMetadata {
+            entry_id: "remote-created-during-sync".to_string(),
+            revision: 1,
+            key_id: "remote-key".to_string(),
+            state: LocalEntryState::Synced,
+            modify_time: 100,
+            local_modify_time: None,
+        });
+        let mut updated_unchanged = unchanged.clone();
+        updated_unchanged.name = "synced-unchanged".to_string();
+        let new_remote = new_item("new-remote").into_item(99.0).unwrap();
+
+        let execution = SyncExecutionResult {
+            local_upserts: vec![
+                stale_edited,
+                stale_deleted,
+                updated_unchanged.clone(),
+                new_remote.clone(),
+            ],
+            local_delete_ids: vec![edited.id.clone()],
+            remote_creates: 0,
+            remote_updates: 0,
+            remote_deletes: 0,
+            remote_order_by_id: HashMap::new(),
+        };
+
+        let (applied_upserts, applied_deletes) = service
+            .apply_local_sync_result(&key, &snapshot, &execution)
+            .await
+            .unwrap();
+        assert_eq!(applied_upserts, 2);
+        assert_eq!(applied_deletes, 0);
+
+        let final_items = service.list_items().await.unwrap();
+        let by_id = final_items
+            .iter()
+            .map(|item| (item.id.as_str(), item.name.as_str()))
+            .collect::<HashMap<_, _>>();
+        assert_eq!(
+            by_id.get(edited.id.as_str()),
+            Some(&"edited-locally-during-sync")
+        );
+        assert!(!by_id.contains_key(deleted.id.as_str()));
+        let stored_tombstone = service
+            .repository
+            .get_item(&deleted.id, &key)
+            .await
+            .expect("deleted item with completed remote create should become a tombstone");
+        assert_eq!(
+            stored_tombstone
+                .sync_metadata
+                .as_ref()
+                .map(|sync| (sync.entry_id.as_str(), sync.state)),
+            Some((
+                "remote-created-during-sync",
+                LocalEntryState::PendingToDelete
+            ))
+        );
+        assert_eq!(by_id.get(unchanged.id.as_str()), Some(&"synced-unchanged"));
+        assert_eq!(by_id.get(new_remote.id.as_str()), Some(&"new-remote"));
+    }
+
+    #[tokio::test]
+    async fn max_failed_unlock_attempts_reports_wipe_even_if_secret_cleanup_fails() {
+        #[derive(Clone)]
+        struct DeleteFailingStore(MemorySecretStore);
+
+        impl SecretStore for DeleteFailingStore {
+            fn set_secret(&self, key_id: &str, secret: &[u8]) -> Result<(), SecretStoreError> {
+                self.0.set_secret(key_id, secret)
+            }
+
+            fn get_secret(&self, key_id: &str) -> Result<Vec<u8>, SecretStoreError> {
+                self.0.get_secret(key_id)
+            }
+
+            fn delete_secret(&self, _key_id: &str) -> Result<(), SecretStoreError> {
+                Err(SecretStoreError::Keyring("delete blocked".to_string()))
+            }
+        }
+
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = DeleteFailingStore(MemorySecretStore::default());
+        let mut service = LocalAuthenticatorService::open(repo, store, false)
+            .await
+            .unwrap();
+        service.add_item(new_item("alice")).await.unwrap();
+        // Enable password lock (cleanup of previous keyring key will fail, but password lock commits)
+        let _ = service.enable_password_lock("correct-password").await;
+        // Enable biometric unlock so wipe has a secret to clean up
+        service.enable_biometric_unlock().await.unwrap();
+
+        let locked_repo = service.repository.clone();
+        let mut locked =
+            LocalAuthenticatorService::open(locked_repo, service.secret_store.clone(), false)
+                .await
+                .unwrap();
+
+        let max_attempts = locked.max_failed_unlock_attempts();
+        for _ in 0..(max_attempts - 1) {
+            assert!(matches!(
+                locked.unlock_with_password("wrong").await,
+                Err(AppError::Password(_))
+            ));
+        }
+        assert!(matches!(
+            locked.unlock_with_password("wrong").await,
+            Err(AppError::TooManyFailedUnlockAttempts)
+        ));
+        assert!(locked.list_items().await.unwrap().is_empty());
     }
 
     #[test]

@@ -99,11 +99,11 @@ impl RootView {
             return;
         }
         if self.import.in_progress {
-            self.activate_modal(ActiveModal::Import);
+            self.activate_modal(ActiveModal::Import, cx);
             cx.notify();
             return;
         }
-        self.activate_modal(ActiveModal::Import);
+        self.activate_modal(ActiveModal::Import, cx);
         self.import.modal_step = ImportModalStep::SourcePicker;
         self.import.feedback = None;
         self.import.pending_paths.clear();
@@ -143,14 +143,8 @@ impl RootView {
             camera_scanning = self.import.camera_scanning,
             "closing import modal"
         );
-        self.dismiss_modal(ActiveModalKind::Import);
-        self.import.modal_step = ImportModalStep::SourcePicker;
-        self.import.feedback = None;
-        self.import.pending_paths.clear();
-        self.import
-            .password
-            .update(cx, |input, cx| input.set_text("", cx));
-        self.set_import_password_visible(false, cx);
+        self.dismiss_modal(ActiveModalKind::Import, cx);
+        self.clear_import_modal_state(cx);
         cx.notify();
     }
 
@@ -604,15 +598,8 @@ impl RootView {
         self.import.feedback = Some(detail);
         let notification = import_result_notification(&report, &self.i18n);
         if report.imported > 0 {
-            self.dismiss_modal(ActiveModalKind::Import);
-            self.import.modal_step = ImportModalStep::SourcePicker;
-            self.import.feedback = None;
-            self.import.pending_paths.clear();
-            self.import.camera_preview = None;
-            self.import
-                .password
-                .update(cx, |input, cx| input.set_text("", cx));
-            self.set_import_password_visible(false, cx);
+            self.dismiss_modal(ActiveModalKind::Import, cx);
+            self.clear_import_modal_state(cx);
             self.reload_after_syncable_local_change(notification, cx);
         } else {
             self.state.notification = Some(notification);

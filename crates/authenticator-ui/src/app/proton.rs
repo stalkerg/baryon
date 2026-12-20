@@ -85,7 +85,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.activate_modal(ActiveModal::Sync);
+        self.activate_modal(ActiveModal::Sync, cx);
         cx.notify();
     }
 
@@ -95,7 +95,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.dismiss_modal(ActiveModalKind::Sync);
+        self.dismiss_modal(ActiveModalKind::Sync, cx);
         cx.notify();
     }
 
@@ -281,7 +281,7 @@ impl RootView {
                 self.proton.key_unlock_required = false;
                 self.proton.auth_status = ProtonAuthStatus::Authenticated { username };
                 self.proton.auth_feedback = None;
-                self.dismiss_modal(ActiveModalKind::Sync);
+                self.dismiss_modal(ActiveModalKind::Sync, cx);
                 self.ready_tab = ReadyTab::Tokens;
                 self.proton
                     .second_factor_code
@@ -405,7 +405,7 @@ impl RootView {
                 self.proton.key_unlock_required = false;
                 self.proton.auth_status = ProtonAuthStatus::Authenticated { username };
                 self.proton.auth_feedback = None;
-                self.dismiss_modal(ActiveModalKind::Sync);
+                self.dismiss_modal(ActiveModalKind::Sync, cx);
                 self.ready_tab = ReadyTab::Tokens;
                 self.proton
                     .second_factor_code
@@ -753,7 +753,7 @@ impl RootView {
                 }
                 self.proton.auth_feedback = None;
                 self.proton.key_unlock_required = false;
-                self.dismiss_modal(ActiveModalKind::Sync);
+                self.dismiss_modal(ActiveModalKind::Sync, cx);
                 self.ready_tab = ReadyTab::Tokens;
                 self.reload_current_items(sync_summary_message(&summary, &self.i18n));
                 true
@@ -793,7 +793,7 @@ impl RootView {
                         message: feedback.clone(),
                     };
                     self.proton.auth_feedback = None;
-                    self.activate_modal(ActiveModal::Sync);
+                    self.activate_modal(ActiveModal::Sync, cx);
                     self.ready_tab = ReadyTab::Settings;
                     self.proton
                         .password
@@ -807,7 +807,7 @@ impl RootView {
                     self.refresh_codes(Some(feedback));
                 } else if error.requires_proton_key_unlock() {
                     self.proton.key_unlock_required = true;
-                    self.activate_modal(ActiveModal::Sync);
+                    self.activate_modal(ActiveModal::Sync, cx);
                     self.ready_tab = ReadyTab::Settings;
                     self.proton
                         .key_password
@@ -949,7 +949,7 @@ impl RootView {
                 self.proton.key_unlock_required = false;
                 self.proton.auth_status = ProtonAuthStatus::SignedOut;
                 self.proton.auth_feedback = None;
-                self.dismiss_modal(ActiveModalKind::Sync);
+                self.dismiss_modal(ActiveModalKind::Sync, cx);
                 let mut parts = vec![self.i18n.text("notification-sync-disabled")];
                 if report.final_sync_attempted && !report.final_sync_completed {
                     parts.push(self.i18n.text("notification-final-sync-did-not-complete"));

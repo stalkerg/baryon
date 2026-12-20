@@ -272,7 +272,7 @@ pub fn run() {
                     cx.new(|cx| ComponentRoot::new(view, window, cx))
                 },
             )
-            .expect("failed to open GPUI window");
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
 }
@@ -625,6 +625,7 @@ fn localize_camera_error(error: &CameraScanError, i18n: &I18n) -> String {
     match error {
         CameraScanError::NoQrInImage => i18n.text("camera-error-no-qr-in-image"),
         CameraScanError::Cancelled => i18n.text("camera-error-cancelled"),
+        CameraScanError::PermissionDenied(message) => message.clone(),
         CameraScanError::NoPortalCamera => i18n.text("camera-error-no-portal-camera"),
         CameraScanError::Timeout => i18n.text("camera-error-timeout"),
         CameraScanError::StreamEnded => i18n.text("camera-error-stream-ended"),
@@ -1242,6 +1243,7 @@ struct RootView {
     backup: BackupUiState,
     autofocused_password_prompt: Option<PasswordPromptFocusTarget>,
     modals: ModalState,
+    next_qr_scan_id: u64,
     pending_delete: Option<String>,
     pending_reset: bool,
     active_component_dialog: Option<ComponentDialogRequest>,
@@ -1428,6 +1430,7 @@ impl RootView {
             backup: BackupUiState {
                 password: backup_password,
                 password_confirmation: backup_password_confirmation,
+                draft_directory: backup_directory.clone(),
                 directory: backup_directory,
                 last_backup_epoch,
                 in_progress: false,
@@ -1435,6 +1438,7 @@ impl RootView {
             },
             autofocused_password_prompt: None,
             modals: ModalState::default(),
+            next_qr_scan_id: 0,
             pending_delete: None,
             pending_reset: false,
             active_component_dialog: None,
@@ -1458,32 +1462,99 @@ impl RootView {
         self.modals.is_open(kind)
     }
 
-    fn stop_active_modal_work(&mut self) {
+    pub(super) fn next_qr_scan_id(&mut self) -> u64 {
+        self.next_qr_scan_id = self.next_qr_scan_id.wrapping_add(1);
+        self.next_qr_scan_id
+    }
+
+    pub(super) fn clear_lock_modal_inputs(&mut self, cx: &mut Context<Self>) {
+        self.security
+            .lock_password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.security
+            .lock_password_confirmation
+            .update(cx, |input, cx| input.set_text("", cx));
+    }
+
+    pub(super) fn clear_export_modal_inputs(&mut self, cx: &mut Context<Self>) {
+        self.export
+            .password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.export
+            .password_confirmation
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.set_export_passwords_visible(false, cx);
+    }
+
+    pub(super) fn clear_backup_modal_inputs(&mut self, cx: &mut Context<Self>) {
+        self.backup
+            .password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.backup
+            .password_confirmation
+            .update(cx, |input, cx| input.set_text("", cx));
+    }
+
+    pub(super) fn clear_import_modal_state(&mut self, cx: &mut Context<Self>) {
+        self.cancel_import_camera_scan();
+        self.import.modal_step = ImportModalStep::SourcePicker;
+        self.import.feedback = None;
+        self.import.pending_paths.clear();
+        self.import.camera_preview = None;
+        self.import
+            .password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.set_import_password_visible(false, cx);
+    }
+
+    fn cleanup_active_modal(&mut self, cx: &mut Context<Self>) {
         match self.modals.active_kind() {
             Some(ActiveModalKind::AddToken) => self.cancel_add_qr_scan(),
-            Some(ActiveModalKind::Import) => self.cancel_import_camera_scan(),
-            _ => {}
+            Some(ActiveModalKind::Import) => {
+                self.cancel_import_camera_scan();
+                if !self.import.in_progress {
+                    self.clear_import_modal_state(cx);
+                }
+            }
+            Some(ActiveModalKind::Export) => self.clear_export_modal_inputs(cx),
+            Some(ActiveModalKind::Backup) => {
+                self.clear_backup_modal_inputs(cx);
+                self.backup.draft_directory = self.backup.directory.clone();
+            }
+            Some(ActiveModalKind::Lock) => self.clear_lock_modal_inputs(cx),
+            Some(ActiveModalKind::Sync) => {
+                self.proton
+                    .password
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.proton
+                    .second_factor_code
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.proton
+                    .key_password
+                    .update(cx, |input, cx| input.set_text("", cx));
+            }
+            None => {}
         }
     }
 
-    fn activate_modal(&mut self, modal: ActiveModal) {
-        self.stop_active_modal_work();
+    fn activate_modal(&mut self, modal: ActiveModal, cx: &mut Context<Self>) {
+        self.cleanup_active_modal(cx);
         self.modals.activate(modal);
     }
 
-    fn dismiss_modal(&mut self, kind: ActiveModalKind) {
+    fn dismiss_modal(&mut self, kind: ActiveModalKind, cx: &mut Context<Self>) {
         if self.modal_open(kind) {
-            self.stop_active_modal_work();
+            self.cleanup_active_modal(cx);
             self.modals.dismiss(kind);
         }
     }
 
-    fn set_add_form(&mut self, form: AddForm) {
-        self.activate_modal(ActiveModal::AddToken(Box::new(form)));
+    fn set_add_form(&mut self, form: AddForm, cx: &mut Context<Self>) {
+        self.activate_modal(ActiveModal::AddToken(Box::new(form)), cx);
     }
 
-    fn close_add_form(&mut self) {
-        self.dismiss_modal(ActiveModalKind::AddToken);
+    fn close_add_form(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_modal(ActiveModalKind::AddToken, cx);
     }
 
     fn observe_window_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1980,6 +2051,9 @@ impl RootView {
     }
 
     fn refresh_codes(&mut self, notification: Option<String>) {
+        if notification.is_none() && matches!(self.state.status, AppStatus::Error(_)) {
+            return;
+        }
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
                 match service.generate_codes_for_items(&self.loaded_items, unix_now()) {
@@ -2385,19 +2459,12 @@ impl RootView {
         }
         if matches!(self.state.status, AppStatus::Ready) {
             if self.import.in_progress {
-                self.activate_modal(ActiveModal::Import);
+                self.activate_modal(ActiveModal::Import, cx);
                 cx.notify();
                 return;
             }
-            self.activate_modal(ActiveModal::Import);
-            self.import.modal_step = ImportModalStep::SourcePicker;
-            self.import.feedback = None;
-            self.import.pending_paths.clear();
-            self.import.camera_preview = None;
-            self.import
-                .password
-                .update(cx, |input, cx| input.set_text("", cx));
-            self.set_import_password_visible(false, cx);
+            self.activate_modal(ActiveModal::Import, cx);
+            self.clear_import_modal_state(cx);
             cx.notify();
         }
     }
@@ -2424,7 +2491,7 @@ impl RootView {
             return;
         }
         if matches!(self.state.status, AppStatus::Ready) {
-            self.activate_modal(ActiveModal::Export);
+            self.activate_modal(ActiveModal::Export, cx);
             self.set_export_passwords_visible(false, cx);
             cx.notify();
         }
@@ -2469,7 +2536,7 @@ impl RootView {
 
     fn shortcut_cancel(&mut self, _event: &CancelUi, _window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_open(ActiveModalKind::Sync) {
-            self.dismiss_modal(ActiveModalKind::Sync);
+            self.dismiss_modal(ActiveModalKind::Sync, cx);
             cx.notify();
             return;
         }
@@ -2477,31 +2544,17 @@ impl RootView {
             if self.import.in_progress {
                 return;
             }
-            self.dismiss_modal(ActiveModalKind::Import);
-            self.import.modal_step = ImportModalStep::SourcePicker;
-            self.import.feedback = None;
-            self.import.pending_paths.clear();
-            self.import
-                .password
-                .update(cx, |input, cx| input.set_text("", cx));
-            self.set_import_password_visible(false, cx);
+            self.dismiss_modal(ActiveModalKind::Import, cx);
             cx.notify();
             return;
         }
         if self.modal_open(ActiveModalKind::Export) {
-            self.dismiss_modal(ActiveModalKind::Export);
-            self.export
-                .password
-                .update(cx, |input, cx| input.set_text("", cx));
-            self.export
-                .password_confirmation
-                .update(cx, |input, cx| input.set_text("", cx));
-            self.set_export_passwords_visible(false, cx);
+            self.dismiss_modal(ActiveModalKind::Export, cx);
             cx.notify();
             return;
         }
         if self.modal_open(ActiveModalKind::Backup) {
-            self.dismiss_modal(ActiveModalKind::Backup);
+            self.dismiss_modal(ActiveModalKind::Backup, cx);
             cx.notify();
             return;
         }
@@ -2509,12 +2562,12 @@ impl RootView {
             if self.security.storage_task_in_progress {
                 return;
             }
-            self.dismiss_modal(ActiveModalKind::Lock);
+            self.dismiss_modal(ActiveModalKind::Lock, cx);
             cx.notify();
             return;
         }
         if self.modals.add_form().is_some() {
-            self.close_add_form();
+            self.close_add_form(cx);
             cx.notify();
             return;
         }
@@ -2814,18 +2867,9 @@ impl Render for RootView {
             )
             .into_any_element()
         });
-        let backup_modal = self.modal_open(ActiveModalKind::Backup).then(|| {
-            backup_modal(
-                theme,
-                self.backup.password.clone(),
-                self.backup.password_confirmation.clone(),
-                self.backup.directory.clone(),
-                self.backup.in_progress,
-                &self.i18n,
-                cx,
-            )
-            .into_any_element()
-        });
+        let backup_modal = self
+            .modal_open(ActiveModalKind::Backup)
+            .then(|| backup_modal(theme, &self.backup, &self.i18n, cx).into_any_element());
         let lock_modal = self.modal_open(ActiveModalKind::Lock).then(|| {
             lock_modal(
                 theme,
@@ -2940,14 +2984,16 @@ impl Render for RootView {
         };
         self.sync_notification_layer(window, cx);
         self.sync_component_dialog_layer(window, cx);
-        let component_dialog_layer = ComponentRoot::render_dialog_layer(window, cx);
-        let component_notification_layer = ComponentRoot::render_notification_layer(window, cx);
         let privacy_overlay = privacy_overlay_visible(
             self.privacy_hide_inactive,
             self.window_active,
             &self.state.status,
         )
-        .then(|| privacy_protection_overlay(theme, &self.i18n).into_any_element());
+        .then(|| {
+            gpui::deferred(privacy_protection_overlay(theme, &self.i18n))
+                .with_priority(usize::MAX)
+                .into_any_element()
+        });
 
         div()
             .size_full()
@@ -2979,8 +3025,6 @@ impl Render for RootView {
             .children(backup_modal)
             .children(lock_modal)
             .children(add_modal)
-            .children(component_dialog_layer)
-            .children(component_notification_layer)
             .children(privacy_overlay)
     }
 }

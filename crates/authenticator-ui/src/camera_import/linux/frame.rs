@@ -97,7 +97,7 @@ pub(super) fn yuyv_frame_to_luma(
     }
 
     let mut luma = Vec::with_capacity((resolution.0 * resolution.1) as usize);
-    for chunk in frame[..expected].chunks_exact(4) {
+    for chunk in frame[..expected].as_chunks::<4>().0 {
         luma.push(chunk[0]);
         luma.push(chunk[2]);
     }
@@ -238,7 +238,7 @@ fn packed_yuy2_to_luma(
             ));
         }
         let row = &frame[row_start..row_end];
-        for chunk in row.chunks_exact(4) {
+        for chunk in row.as_chunks::<4>().0 {
             if uyvy {
                 luma.push(chunk[1]);
                 luma.push(chunk[3]);

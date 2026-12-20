@@ -1,30 +1,31 @@
+use super::exports::ExportProtection;
 use super::{
-    ActiveModalKind, AppSecretStore, AutoProtonSyncAction, BARYON_APP_ICON_PNG, BARYON_ISSUES_URL,
-    BARYON_PROJECT_URL, CameraScanError, CameraScanStatus, ComponentDialogRequest,
-    DEFAULT_WINDOW_WIDTH, DigitStyle, IMPORT_SOURCE_ORDER, ISSUER_FALLBACK_GRADIENT_SLICES,
-    ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportFailureReason, ImportRunReport, ImportSource,
-    NOTIFICATION_VISIBLE_TICKS, NotificationLifetime, PROTON_SIGNUP_URL, ProtonAuthStatus,
-    ProtonKeyFailureKind, READY_SIDEBAR_WIDTH, ReadyTab, RootView, TOKEN_CARD_BASIS,
-    TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING,
-    TOKEN_GRID_SCROLLBAR_WIDTH, about_baryon_unofficial_note, about_baryon_version_label,
-    add_form_item_from_authenticator_uri, app_lock_detail, auto_proton_sync_action,
-    backup_settings_detail, bool_from_setting, bool_setting_value, compact_notification_error,
-    countdown_label, import_failure_message, import_result_notification, import_run_detail,
-    import_source_allows_multiple_files, import_source_can_retry_with_password,
-    import_source_extension_error, import_source_file_hint, import_source_has_valid_extension,
-    import_source_instruction, import_source_label, import_source_provider_for_path,
-    import_source_supported, inferred_user_legacy_keyring_service_name, interpolate_rgba,
-    issuer_fallback_background, issuer_fallback_border, issuer_fallback_gradient_color,
-    issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
-    item_sync_indicator_enabled, language_label, language_preference_label,
-    last_backup_relative_label, localize_camera_error, localize_camera_status,
-    looks_like_supported_authenticator_uri, next_focus_index, normalize_item_draft,
-    ordered_ids_after_drag_drop, ordered_ids_after_move, parse_keyring_fallback_service_names,
-    preferred_ui_font_family_for_language, privacy_overlay_visible,
-    proton_key_unlock_failure_notification, proton_sync_intro_visible, proton_sync_now_visible,
-    proton_sync_toggle_checked, proton_sync_toggle_loading, selected_token_index,
-    settings_row_has_separator, sync_summary_message, text_input_theme, theme_is_light,
-    token_drag_autoscroll_delta,
+    ActiveModal, ActiveModalKind, AppSecretStore, AutoProtonSyncAction, BARYON_APP_ICON_PNG,
+    BARYON_ISSUES_URL, BARYON_PROJECT_URL, CameraScanError, CameraScanStatus,
+    ComponentDialogRequest, DEFAULT_WINDOW_WIDTH, DigitStyle, IMPORT_SOURCE_ORDER,
+    ISSUER_FALLBACK_GRADIENT_SLICES, ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportFailureReason,
+    ImportRunReport, ImportSource, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime,
+    PROTON_SIGNUP_URL, ProtonAuthStatus, ProtonKeyFailureKind, READY_SIDEBAR_WIDTH, ReadyTab,
+    RootView, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP,
+    TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
+    about_baryon_unofficial_note, about_baryon_version_label, add_form_item_from_authenticator_uri,
+    app_lock_detail, auto_proton_sync_action, backup_settings_detail, bool_from_setting,
+    bool_setting_value, compact_notification_error, countdown_label, import_failure_message,
+    import_result_notification, import_run_detail, import_source_allows_multiple_files,
+    import_source_can_retry_with_password, import_source_extension_error, import_source_file_hint,
+    import_source_has_valid_extension, import_source_instruction, import_source_label,
+    import_source_provider_for_path, import_source_supported,
+    inferred_user_legacy_keyring_service_name, interpolate_rgba, issuer_fallback_background,
+    issuer_fallback_border, issuer_fallback_gradient_color, issuer_fallback_warm_bottom,
+    issuer_icon_url, issuer_initials, item_display_name, item_sync_indicator_enabled,
+    language_label, language_preference_label, last_backup_relative_label, localize_camera_error,
+    localize_camera_status, looks_like_supported_authenticator_uri, next_focus_index,
+    normalize_item_draft, ordered_ids_after_drag_drop, ordered_ids_after_move,
+    parse_keyring_fallback_service_names, preferred_ui_font_family_for_language,
+    privacy_overlay_visible, proton_key_unlock_failure_notification, proton_sync_intro_visible,
+    proton_sync_now_visible, proton_sync_toggle_checked, proton_sync_toggle_loading,
+    selected_token_index, settings_row_has_separator, sync_summary_message, text_input_theme,
+    theme_is_light, token_drag_autoscroll_delta,
 };
 use crate::i18n::{I18n, LanguagePreference};
 use crate::state::{AppStatus, AuthenticatorItemViewModel};
@@ -38,7 +39,7 @@ use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, TestAppContext, VisualTestContext, point, px, rgb,
     rgba, size,
 };
-use gpui_component::{Root as ComponentRoot, WindowExt as _, dialog::ConfirmDialog};
+use gpui_component::{Root as ComponentRoot, WindowExt as _, dialog::Confirm};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::runtime::Runtime;
@@ -67,7 +68,7 @@ fn open_test_root(
     let (_, visual_cx) = cx.add_window_view(|window, cx| {
         let view = cx.new(|cx| RootView::new(runtime, Ok(service), window.appearance(), cx));
         root_view = Some(view.clone());
-        ComponentRoot::new(view, window, cx).bordered(false)
+        ComponentRoot::new(view, window, cx)
     });
     visual_cx.simulate_resize(size(px(800.0), px(600.0)));
 
@@ -80,6 +81,21 @@ fn draw_root(cx: &mut VisualTestContext) {
         _ = window.draw(cx);
     });
     cx.run_until_parked();
+}
+
+fn wait_until_root(
+    root: &Entity<RootView>,
+    cx: &mut VisualTestContext,
+    predicate: impl Fn(&RootView) -> bool,
+) {
+    for _ in 0..200 {
+        draw_root(cx);
+        if root.read_with(cx, |root, _| predicate(root)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("timed out waiting for async UI task completion");
 }
 
 fn visible_bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<gpui::Pixels> {
@@ -218,7 +234,7 @@ fn delete_confirmation_dispatches_confirm_and_removes_item(cx: &mut TestAppConte
     );
     assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
 
-    cx.dispatch_action(ConfirmDialog);
+    cx.dispatch_action(Confirm { secondary: false });
     draw_root(cx);
 
     assert!(
@@ -236,6 +252,7 @@ fn delete_confirmation_dispatches_confirm_and_removes_item(cx: &mut TestAppConte
 
 #[gpui::test]
 fn local_reset_runs_asynchronously_and_replaces_the_service_state(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
     let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
     let service = ready_test_service(&runtime);
     runtime
@@ -258,7 +275,7 @@ fn local_reset_runs_asynchronously_and_replaces_the_service_state(cx: &mut TestA
         root.confirm_local_reset_value(cx);
         assert!(root.security.storage_task_in_progress);
     });
-    draw_root(cx);
+    wait_until_root(&root, cx, |root| !root.security.storage_task_in_progress);
 
     assert!(
         runtime
@@ -271,6 +288,180 @@ fn local_reset_runs_asynchronously_and_replaces_the_service_state(cx: &mut TestA
         assert!(root.loaded_items.is_empty());
         assert!(root.state.items.is_empty());
         assert!(matches!(root.state.status, AppStatus::Ready));
+    });
+}
+
+#[gpui::test]
+fn password_unlock_is_blocked_while_biometric_unlock_is_busy(cx: &mut TestAppContext) {
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let service = ready_test_service(&runtime);
+    let (root, cx) = open_test_root(cx, runtime, service);
+
+    root.update(cx, |root, cx| {
+        root.security.biometric_unlock_busy = true;
+        root.security
+            .unlock_password
+            .update(cx, |input, cx| input.set_text("some-password", cx));
+        root.submit_local_storage_unlock(cx);
+        assert!(!root.security.storage_task_in_progress);
+    });
+}
+
+#[gpui::test]
+fn encrypted_export_keeps_captured_password_even_after_modal_is_cleared(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let service = ready_test_service(&runtime);
+    runtime
+        .block_on(service.add_item(ItemDraft {
+            entry_type: EntryType::Totp,
+            issuer: "Example".to_string(),
+            name: "alice@example.com".to_string(),
+            note: String::new(),
+            period: 30,
+            digits: 6,
+            algorithm: OtpAlgorithm::Sha1,
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+        }))
+        .expect("test item should be created");
+    let (root, cx) = open_test_root(cx, runtime.clone(), service);
+    let export_path = std::env::temp_dir().join(format!(
+        "baryon-export-test-{}-{}.json",
+        std::process::id(),
+        super::unix_now()
+    ));
+
+    root.update(cx, |root, cx| {
+        root.activate_modal(ActiveModal::Export, cx);
+        root.export
+            .password
+            .update(cx, |input, cx| input.set_text("export-secret", cx));
+        let captured = ExportProtection::Encrypted(zeroize::Zeroizing::new(
+            root.export.password.read(cx).text(),
+        ));
+        // Closing the modal clears the UI password field before the async export starts.
+        root.dismiss_modal(ActiveModalKind::Export, cx);
+        assert!(root.export.password.read(cx).text().is_empty());
+        root.export_to_path(export_path.clone(), captured, cx);
+    });
+    wait_until_root(&root, cx, |root| !root.export.in_progress);
+
+    let exported = std::fs::read_to_string(&export_path).expect("export file should exist");
+    std::fs::remove_file(&export_path).ok();
+    assert!(
+        !exported.contains("JBSWY3DPEHPK3PXP"),
+        "captured encrypted export must never degrade to plaintext"
+    );
+    let verify_service = ready_test_service(&runtime);
+    let imported = runtime
+        .block_on(verify_service.import_from_bytes(
+            ImportProvider::ProtonAuthenticatorEncryptedJson,
+            exported.as_bytes(),
+            Some("export-secret"),
+        ))
+        .expect("captured password should decrypt exported file");
+    assert_eq!(imported.imported.len(), 1);
+}
+
+#[gpui::test]
+fn committed_reset_with_secret_cleanup_failure_still_clears_cached_items(cx: &mut TestAppContext) {
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let service = ready_test_service(&runtime);
+    runtime
+        .block_on(service.add_item(ItemDraft {
+            entry_type: EntryType::Totp,
+            issuer: "Example".to_string(),
+            name: "alice@example.com".to_string(),
+            note: String::new(),
+            period: 30,
+            digits: 6,
+            algorithm: OtpAlgorithm::Sha1,
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+        }))
+        .expect("test item should be created");
+    let (root, cx) = open_test_root(cx, runtime.clone(), service);
+    draw_root(cx);
+    assert_eq!(root.read_with(cx, |root, _| root.loaded_items.len()), 1);
+
+    let reset_service = ready_test_service(&runtime);
+    root.update(cx, |root, cx| {
+        root.finish_storage_mutation_for_reset_cleanup_warning_test(reset_service, cx);
+    });
+    draw_root(cx);
+
+    root.read_with(cx, |root, _| {
+        assert!(root.loaded_items.is_empty());
+        assert!(root.state.items.is_empty());
+        assert!(matches!(root.state.status, AppStatus::Ready));
+        assert!(
+            root.state
+                .notification
+                .as_deref()
+                .is_some_and(|msg| msg.contains("keyring busy"))
+        );
+    });
+}
+
+#[gpui::test]
+fn cancelling_backup_modal_does_not_mark_backups_enabled(cx: &mut TestAppContext) {
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let service = ready_test_service(&runtime);
+    let (root, cx) = open_test_root(cx, runtime, service);
+
+    root.update(cx, |root, cx| {
+        root.activate_modal(ActiveModal::Backup, cx);
+        root.backup.draft_directory = Some(PathBuf::from("/tmp/unsaved-backup"));
+        root.backup
+            .password
+            .update(cx, |input, cx| input.set_text("backup-secret", cx));
+        root.dismiss_modal(ActiveModalKind::Backup, cx);
+
+        assert!(root.backup.directory.is_none());
+        assert!(root.backup.draft_directory.is_none());
+        assert!(root.backup.password.read(cx).text().is_empty());
+    });
+}
+
+#[gpui::test]
+fn add_form_qr_scan_ids_remain_monotonic_across_reopens(cx: &mut TestAppContext) {
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let service = ready_test_service(&runtime);
+    let (root, cx) = open_test_root(cx, runtime, service);
+
+    let (first_id, second_id) = root.update(cx, |root, cx| {
+        root.show_add_form(cx);
+        let first_id = root.modals.add_form().unwrap().qr_scan_id;
+        root.close_add_form(cx);
+        root.show_add_form(cx);
+        let second_id = root.modals.add_form().unwrap().qr_scan_id;
+        (first_id, second_id)
+    });
+    assert!(second_id > first_id);
+}
+
+#[gpui::test]
+fn dismissing_sync_modal_clears_proton_credentials(cx: &mut TestAppContext) {
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let service = ready_test_service(&runtime);
+    let (root, cx) = open_test_root(cx, runtime, service);
+
+    root.update(cx, |root, cx| {
+        root.activate_modal(ActiveModal::Sync, cx);
+        root.proton
+            .password
+            .update(cx, |input, cx| input.set_text("proton-pw", cx));
+        root.proton
+            .second_factor_code
+            .update(cx, |input, cx| input.set_text("123456", cx));
+        root.proton
+            .key_password
+            .update(cx, |input, cx| input.set_text("mailbox-pw", cx));
+
+        root.dismiss_modal(ActiveModalKind::Sync, cx);
+
+        assert!(root.proton.password.read(cx).text().is_empty());
+        assert!(root.proton.second_factor_code.read(cx).text().is_empty());
+        assert!(root.proton.key_password.read(cx).text().is_empty());
     });
 }
 

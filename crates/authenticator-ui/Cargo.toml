@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 authenticator-app.workspace = true
 authenticator-domain.workspace = true
 authenticator-security.workspace = true
@@ -22,6 +23,7 @@ rust-i18n.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 unicode-segmentation = "1"
+zeroize.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

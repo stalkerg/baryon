@@ -37,11 +37,8 @@ pub fn parse_qr_code(input: &[u8]) -> Option<String> {
 
 fn convert_image_to_luma(data: &[u8]) -> Vec<u8> {
     let mut luma_data = Vec::with_capacity(data.len() / 4);
-    for src_pixel in data.chunks_exact(4) {
-        let [red, green, blue, alpha] = src_pixel else {
-            continue;
-        };
-        let pixel = if *alpha == 0 {
+    for &[red, green, blue, alpha] in data.as_chunks::<4>().0 {
+        let pixel = if alpha == 0 {
             // white, so we know its luminance is 255
             0xFF
         } else {
@@ -49,8 +46,7 @@ fn convert_image_to_luma(data: &[u8]) -> Vec<u8> {
             // (306*R) >> 10 is approximately equal to R*0.299, and so on.
             // 0x200 >> 10 is 0.5, it implements rounding.
 
-            ((306 * (*red as u64) + 601 * (*green as u64) + 117 * (*blue as u64) + 0x200) >> 10)
-                as u8
+            ((306 * (red as u64) + 601 * (green as u64) + 117 * (blue as u64) + 0x200) >> 10) as u8
         };
         luma_data.push(pixel);
     }

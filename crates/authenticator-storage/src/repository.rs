@@ -228,6 +228,7 @@ impl LibsqlItemRepository {
         old_key: &StorageKey,
         new_key: &StorageKey,
         new_key_ref: &StorageKeyRef,
+        backup_state_update: Option<(&str, &str)>,
     ) -> Result<(), StorageError> {
         let rows = self.read_encrypted_item_rows(None).await?;
         let mut decrypted = Vec::with_capacity(rows.len());
@@ -261,6 +262,13 @@ impl LibsqlItemRepository {
             tx.execute(
                 "INSERT INTO items (id, issuer, name, order_index, encrypted_data) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![id, issuer, name, order, encrypted],
+            )
+            .await?;
+        }
+        if let Some((backup_key, backup_value)) = backup_state_update {
+            tx.execute(
+                "INSERT OR REPLACE INTO backup_state (key, value) VALUES (?1, ?2)",
+                params![backup_key.to_string(), backup_value.to_string()],
             )
             .await?;
         }
@@ -599,14 +607,26 @@ mod tests {
         repo.upsert_item(&item, &old_key).await.unwrap();
 
         let new_ref = StorageKeyRef::new_fallback(&new_key);
-        repo.rotate_storage_key(&old_key, &new_key, &new_ref)
-            .await
-            .unwrap();
+        repo.rotate_storage_key(
+            &old_key,
+            &new_key,
+            &new_ref,
+            Some(("automatic_backup_password", "reencrypted-value")),
+        )
+        .await
+        .unwrap();
 
         assert!(repo.get_item(&item.id, &old_key).await.is_err());
         let restored = repo.get_item(&item.id, &new_key).await.unwrap();
         assert_eq!(restored.secret, item.secret);
         assert_eq!(repo.get_storage_key_ref().await.unwrap(), new_ref);
+        assert_eq!(
+            repo.get_backup_state("automatic_backup_password")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("reencrypted-value")
+        );
     }
 
     #[tokio::test]

@@ -73,13 +73,13 @@ pub(super) fn add_form_item_from_authenticator_uri(
     ItemDraft::from_uri(trimmed, note).map_err(|error| error.to_string())
 }
 
-fn cancel_add_form_qr_scan(form: &mut AddForm) {
+fn cancel_add_form_qr_scan(form: &mut AddForm, next_scan_id: u64) {
     if let Some(cancelled) = form.qr_cancel.take() {
         cancelled.store(true, Ordering::Relaxed);
     }
     form.qr_scanning = false;
     form.qr_preview = None;
-    form.qr_scan_id = form.qr_scan_id.wrapping_add(1);
+    form.qr_scan_id = next_scan_id;
 }
 
 fn populate_add_form_from_draft(form: &mut AddForm, draft: ItemDraft, cx: &mut Context<RootView>) {
@@ -110,8 +110,9 @@ impl RootView {
     }
 
     pub(super) fn cancel_add_qr_scan(&mut self) {
+        let next_scan_id = self.next_qr_scan_id();
         if let Some(form) = self.modals.add_form_mut() {
-            cancel_add_form_qr_scan(form);
+            cancel_add_form_qr_scan(form, next_scan_id);
         }
     }
 
@@ -125,27 +126,31 @@ impl RootView {
         let secret_placeholder = self.i18n.text("secret-key-placeholder");
         let uri_placeholder = self.i18n.text("authenticator-uri-placeholder");
         let note_placeholder = self.i18n.text("note-placeholder");
-        self.set_add_form(AddForm {
-            editing_id: None,
-            mode: AddFormMode::Manual,
-            entry_type: EntryType::Totp,
-            issuer: cx.new(move |cx| TextInput::new(issuer_placeholder, cx)),
-            name: cx.new(move |cx| TextInput::new(name_placeholder, cx)),
-            secret: cx.new(move |cx| TextInput::new(secret_placeholder, cx)),
-            qr_uri: cx.new(move |cx| TextInput::new(uri_placeholder, cx)),
-            note: cx.new(move |cx| TextInput::new(note_placeholder, cx)),
-            period: 30,
-            digits: 6,
-            algorithm: OtpAlgorithm::Sha1,
-            show_advanced: false,
-            error: None,
-            qr_scanning: false,
-            qr_scan_id: 0,
-            qr_cancel: None,
-            qr_preview: None,
-            qr_status: None,
-            scroll_handle: ScrollHandle::new(),
-        });
+        let qr_scan_id = self.next_qr_scan_id();
+        self.set_add_form(
+            AddForm {
+                editing_id: None,
+                mode: AddFormMode::Manual,
+                entry_type: EntryType::Totp,
+                issuer: cx.new(move |cx| TextInput::new(issuer_placeholder, cx)),
+                name: cx.new(move |cx| TextInput::new(name_placeholder, cx)),
+                secret: cx.new(move |cx| TextInput::new(secret_placeholder, cx)),
+                qr_uri: cx.new(move |cx| TextInput::new(uri_placeholder, cx)),
+                note: cx.new(move |cx| TextInput::new(note_placeholder, cx)),
+                period: 30,
+                digits: 6,
+                algorithm: OtpAlgorithm::Sha1,
+                show_advanced: false,
+                error: None,
+                qr_scanning: false,
+                qr_scan_id,
+                qr_cancel: None,
+                qr_preview: None,
+                qr_status: None,
+                scroll_handle: ScrollHandle::new(),
+            },
+            cx,
+        );
         self.apply_text_input_theme(cx);
         cx.notify();
     }
@@ -180,27 +185,31 @@ impl RootView {
         let note = cx.new(move |cx| TextInput::new(note_placeholder, cx));
         note.update(cx, |input, cx| input.set_text(item.note.clone(), cx));
 
-        self.set_add_form(AddForm {
-            editing_id: Some(item.id),
-            mode: AddFormMode::Manual,
-            entry_type: item.entry_type,
-            issuer,
-            name,
-            secret,
-            qr_uri,
-            note,
-            period: item.period,
-            digits: item.digits,
-            algorithm: item.algorithm,
-            show_advanced: false,
-            error: None,
-            qr_scanning: false,
-            qr_scan_id: 0,
-            qr_cancel: None,
-            qr_preview: None,
-            qr_status: None,
-            scroll_handle: ScrollHandle::new(),
-        });
+        let qr_scan_id = self.next_qr_scan_id();
+        self.set_add_form(
+            AddForm {
+                editing_id: Some(item.id),
+                mode: AddFormMode::Manual,
+                entry_type: item.entry_type,
+                issuer,
+                name,
+                secret,
+                qr_uri,
+                note,
+                period: item.period,
+                digits: item.digits,
+                algorithm: item.algorithm,
+                show_advanced: false,
+                error: None,
+                qr_scanning: false,
+                qr_scan_id,
+                qr_cancel: None,
+                qr_preview: None,
+                qr_status: None,
+                scroll_handle: ScrollHandle::new(),
+            },
+            cx,
+        );
         self.apply_text_input_theme(cx);
         cx.notify();
     }
@@ -211,7 +220,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_add_form();
+        self.close_add_form(cx);
         cx.notify();
     }
 
@@ -304,8 +313,9 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let next_scan_id = self.next_qr_scan_id();
         if let Some(form) = self.modals.add_form_mut() {
-            cancel_add_form_qr_scan(form);
+            cancel_add_form_qr_scan(form, next_scan_id);
             form.mode = AddFormMode::Manual;
             form.error = None;
             form.qr_status = None;
@@ -335,6 +345,7 @@ impl RootView {
     }
 
     pub(super) fn start_add_qr_camera_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next_scan_id = self.next_qr_scan_id();
         let Some(form) = self.modals.add_form_mut() else {
             return;
         };
@@ -342,7 +353,7 @@ impl RootView {
             return;
         }
 
-        cancel_add_form_qr_scan(form);
+        cancel_add_form_qr_scan(form, next_scan_id);
         form.mode = AddFormMode::ScanQr;
         form.scroll_handle
             .set_offset(point(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
@@ -405,11 +416,12 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let next_scan_id = self.next_qr_scan_id();
         if let Some(form) = self.modals.add_form_mut()
             && form.qr_scanning
         {
             tracing::debug!("cancelling add-code camera QR scan");
-            cancel_add_form_qr_scan(form);
+            cancel_add_form_qr_scan(form, next_scan_id);
             form.mode = AddFormMode::ScanQr;
             form.qr_status = Some(self.i18n.text("notification-camera-scan-cancelled"));
             self.state.notification = Some(self.i18n.text("notification-camera-scan-cancelled"));
@@ -489,18 +501,20 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let next_scan_id = self.next_qr_scan_id();
         let Some(form) = self.modals.add_form_mut() else {
             return;
         };
         if form.editing_id.is_some() {
             return;
         }
-        cancel_add_form_qr_scan(form);
+        cancel_add_form_qr_scan(form, next_scan_id);
         form.mode = AddFormMode::ScanQr;
         form.scroll_handle
             .set_offset(point(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
         form.error = None;
         form.qr_status = Some(self.i18n.text("notification-choose-qr-image"));
+        let scan_id = form.qr_scan_id;
 
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -513,30 +527,40 @@ impl RootView {
             .spawn(cx, async move |cx| {
                 let result = receiver.await;
                 let _ = cx.update(|_, cx| {
-                    view.update(cx, |view, cx| match result {
-                        Ok(Ok(Some(paths))) => {
-                            if let Some(path) = paths.into_iter().next() {
-                                view.apply_add_qr_image(path, cx);
-                            }
+                    view.update(cx, |view, cx| {
+                        let still_matching = view.modals.add_form().is_some_and(|form| {
+                            form.qr_scan_id == scan_id && form.editing_id.is_none()
+                        });
+                        if !still_matching {
+                            tracing::debug!(scan_id, "discarding stale add-code QR picker result");
+                            return;
                         }
-                        Ok(Ok(None)) => {
-                            cx.notify();
-                        }
-                        Ok(Err(err)) => {
-                            if let Some(form) = view.modals.add_form_mut() {
-                                form.error = Some(view.i18n.text_with_str(
-                                    "notification-file-picker-failed",
-                                    "error",
-                                    &err.to_string(),
-                                ));
+                        match result {
+                            Ok(Ok(Some(paths))) => {
+                                if let Some(path) = paths.into_iter().next() {
+                                    view.apply_add_qr_image(path, cx);
+                                }
                             }
-                            cx.notify();
-                        }
-                        Err(_) => {
-                            if let Some(form) = view.modals.add_form_mut() {
-                                form.error = Some(view.i18n.text("notification-qr-dialog-closed"));
+                            Ok(Ok(None)) => {
+                                cx.notify();
                             }
-                            cx.notify();
+                            Ok(Err(err)) => {
+                                if let Some(form) = view.modals.add_form_mut() {
+                                    form.error = Some(view.i18n.text_with_str(
+                                        "notification-file-picker-failed",
+                                        "error",
+                                        &err.to_string(),
+                                    ));
+                                }
+                                cx.notify();
+                            }
+                            Err(_) => {
+                                if let Some(form) = view.modals.add_form_mut() {
+                                    form.error =
+                                        Some(view.i18n.text("notification-qr-dialog-closed"));
+                                }
+                                cx.notify();
+                            }
                         }
                     });
                 });
@@ -558,10 +582,11 @@ impl RootView {
             return;
         }
 
+        let next_scan_id = self.next_qr_scan_id();
         let Some(form) = self.modals.add_form_mut() else {
             return;
         };
-        cancel_add_form_qr_scan(form);
+        cancel_add_form_qr_scan(form, next_scan_id);
         form.mode = AddFormMode::ScanQr;
         form.qr_scanning = true;
         form.qr_status = Some(self.i18n.text("add-reading-qr-image"));
@@ -690,7 +715,7 @@ impl RootView {
 
                 match result {
                     Ok(_) => {
-                        self.close_add_form();
+                        self.close_add_form(cx);
                         self.reload_after_syncable_local_change(
                             self.i18n.text("notification-saved-local-entry"),
                             cx,

@@ -44,7 +44,8 @@ pub(super) async fn scan_with_camera_portal(
     camera
         .request_access(Default::default())
         .await
-        .map_err(|error| format!("camera access was not granted: {error}"))?;
+        .and_then(|request| request.response())
+        .map_err(|error| classify_camera_access_error("camera access was not granted", error))?;
     if cancelled.load(Ordering::Relaxed) {
         return Err(CameraScanError::Cancelled);
     }
@@ -61,8 +62,20 @@ async fn open_camera_pipewire_remote(camera: &Camera) -> Result<OwnedFd, CameraS
         .open_pipe_wire_remote(Default::default())
         .await
         .map_err(|error| {
-            CameraScanError::Technical(format!("failed to open camera PipeWire remote: {error}"))
+            classify_camera_access_error("failed to open camera PipeWire remote", error)
         })
+}
+
+fn classify_camera_access_error(prefix: &str, error: ashpd::Error) -> CameraScanError {
+    match error {
+        ashpd::Error::Response(
+            ashpd::desktop::ResponseError::Cancelled | ashpd::desktop::ResponseError::Other,
+        )
+        | ashpd::Error::Portal(
+            ashpd::PortalError::NotAllowed(_) | ashpd::PortalError::Cancelled(_),
+        ) => CameraScanError::PermissionDenied(format!("{prefix}: {error}")),
+        other => CameraScanError::Technical(format!("{prefix}: {other}")),
+    }
 }
 
 async fn run_native_pipewire_reader(
@@ -457,9 +470,7 @@ fn with_pipewire_data_slice<R>(
         ));
     }
 
-    if data_type != pw::spa::buffer::DataType::MemFd
-        && data_type != pw::spa::buffer::DataType::DmaBuf
-    {
+    if data_type != pw::spa::buffer::DataType::MemFd {
         return Err(format!(
             "PipeWire buffer has unsupported unmapped data type {data_type:?}"
         ));
@@ -766,4 +777,42 @@ struct PipeWireUserData {
     reported_buffer_params: bool,
     reported_buffer_layout: bool,
     reported_unmapped_data: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify_camera_access_error;
+    use crate::camera_import::CameraScanError;
+
+    #[test]
+    fn portal_denials_are_classified_as_permission_denied() {
+        assert!(matches!(
+            classify_camera_access_error(
+                "denied",
+                ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled),
+            ),
+            CameraScanError::PermissionDenied(_)
+        ));
+        assert!(matches!(
+            classify_camera_access_error(
+                "denied",
+                ashpd::Error::Portal(ashpd::PortalError::NotAllowed("blocked".to_string())),
+            ),
+            CameraScanError::PermissionDenied(_)
+        ));
+        assert!(matches!(
+            classify_camera_access_error(
+                "denied",
+                ashpd::Error::Portal(ashpd::PortalError::Cancelled("cancelled".to_string())),
+            ),
+            CameraScanError::PermissionDenied(_)
+        ));
+        assert!(matches!(
+            classify_camera_access_error(
+                "failed",
+                ashpd::Error::Portal(ashpd::PortalError::Failed("backend".to_string())),
+            ),
+            CameraScanError::Technical(_)
+        ));
+    }
 }

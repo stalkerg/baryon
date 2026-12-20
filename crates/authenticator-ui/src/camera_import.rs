@@ -26,6 +26,7 @@ pub(crate) enum CameraScanStatus {
 pub(crate) enum CameraScanError {
     NoQrInImage,
     Cancelled,
+    PermissionDenied(String),
     NoPortalCamera,
     Timeout,
     StreamEnded,

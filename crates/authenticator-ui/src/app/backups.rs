@@ -6,6 +6,7 @@ pub(super) struct BackupUiState {
     pub(super) password: Entity<TextInput>,
     pub(super) password_confirmation: Entity<TextInput>,
     pub(super) directory: Option<PathBuf>,
+    pub(super) draft_directory: Option<PathBuf>,
     pub(super) last_backup_epoch: Option<i64>,
     pub(super) in_progress: bool,
     pub(super) pending_auto_notification: Option<String>,
@@ -33,6 +34,7 @@ impl RootView {
                     .ok()
                     .flatten()
             });
+        self.backup.draft_directory = self.backup.directory.clone();
         self.backup.last_backup_epoch = load_last_backup_epoch(&self.runtime, &self.service);
     }
 
@@ -164,12 +166,12 @@ impl RootView {
             }
             (None, Ok(Err(error))) => {
                 if publish_result {
-                    self.state = AuthenticatorAppState::new(AppStatus::Error(error.to_string()));
+                    self.state.notification = Some(error.to_string());
                 }
             }
             (None, Err(error)) => {
                 if publish_result {
-                    self.state = AuthenticatorAppState::new(AppStatus::Error(error));
+                    self.state.notification = Some(error);
                 }
             }
         }
@@ -191,7 +193,8 @@ impl RootView {
         if self.security.storage_task_in_progress {
             return;
         }
-        self.activate_modal(ActiveModal::Backup);
+        self.backup.draft_directory = self.backup.directory.clone();
+        self.activate_modal(ActiveModal::Backup, cx);
         cx.notify();
     }
 
@@ -217,13 +220,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.dismiss_modal(ActiveModalKind::Backup);
-        self.backup
-            .password
-            .update(cx, |input, cx| input.set_text("", cx));
-        self.backup
-            .password_confirmation
-            .update(cx, |input, cx| input.set_text("", cx));
+        self.dismiss_modal(ActiveModalKind::Backup, cx);
         cx.notify();
     }
 
@@ -250,7 +247,7 @@ impl RootView {
                     view.update(cx, |view, cx| match result {
                         Ok(Ok(Some(paths))) => {
                             if let Some(path) = paths.into_iter().next() {
-                                view.backup.directory = Some(path);
+                                view.backup.draft_directory = Some(path);
                                 cx.notify();
                             }
                         }
@@ -258,14 +255,13 @@ impl RootView {
                             cx.notify();
                         }
                         Ok(Err(err)) => {
-                            view.state =
-                                AuthenticatorAppState::new(AppStatus::Error(err.to_string()));
+                            view.state.notification = Some(err.to_string());
+                            view.notification_lifetime = NotificationLifetime::default();
                             cx.notify();
                         }
                         Err(_) => {
-                            view.state = AuthenticatorAppState::new(AppStatus::Error(
-                                view.i18n.text("backup-dialog-closed"),
-                            ));
+                            view.state.notification = Some(view.i18n.text("backup-dialog-closed"));
+                            view.notification_lifetime = NotificationLifetime::default();
                             cx.notify();
                         }
                     });
@@ -283,7 +279,7 @@ impl RootView {
         if self.backup.in_progress || self.security.storage_task_in_progress {
             return;
         }
-        let Some(directory) = self.backup.directory.clone() else {
+        let Some(directory) = self.backup.draft_directory.clone() else {
             self.state.notification = Some(self.i18n.text("backup-choose-folder-first"));
             cx.notify();
             return;
@@ -348,21 +344,19 @@ impl RootView {
         self.backup.in_progress = false;
         match result {
             Ok(Ok(())) => {
-                self.backup.directory = Some(directory);
-                self.dismiss_modal(ActiveModalKind::Backup);
-                self.backup
-                    .password
-                    .update(cx, |input, cx| input.set_text("", cx));
-                self.backup
-                    .password_confirmation
-                    .update(cx, |input, cx| input.set_text("", cx));
+                self.backup.directory = Some(directory.clone());
+                self.backup.draft_directory = Some(directory);
+                self.dismiss_modal(ActiveModalKind::Backup, cx);
+                self.clear_backup_modal_inputs(cx);
                 self.start_configured_backup(Some(self.i18n.text("backup-configured")), cx);
             }
             Ok(Err(error)) => {
-                self.state = AuthenticatorAppState::new(AppStatus::Error(error.to_string()));
+                self.state.notification = Some(error.to_string());
+                self.notification_lifetime = NotificationLifetime::default();
             }
             Err(error) => {
-                self.state = AuthenticatorAppState::new(AppStatus::Error(error));
+                self.state.notification = Some(error);
+                self.notification_lifetime = NotificationLifetime::default();
             }
         }
         cx.notify();
@@ -414,22 +408,20 @@ impl RootView {
         match result {
             Ok(Ok(())) => {
                 self.backup.directory = None;
+                self.backup.draft_directory = None;
                 self.backup.last_backup_epoch = None;
                 self.backup.pending_auto_notification = None;
-                self.dismiss_modal(ActiveModalKind::Backup);
-                self.backup
-                    .password
-                    .update(cx, |input, cx| input.set_text("", cx));
-                self.backup
-                    .password_confirmation
-                    .update(cx, |input, cx| input.set_text("", cx));
+                self.dismiss_modal(ActiveModalKind::Backup, cx);
+                self.clear_backup_modal_inputs(cx);
                 self.state.notification = Some(self.i18n.text("backup-disabled-notification"));
             }
             Ok(Err(error)) => {
-                self.state = AuthenticatorAppState::new(AppStatus::Error(error.to_string()));
+                self.state.notification = Some(error.to_string());
+                self.notification_lifetime = NotificationLifetime::default();
             }
             Err(error) => {
-                self.state = AuthenticatorAppState::new(AppStatus::Error(error));
+                self.state.notification = Some(error);
+                self.notification_lifetime = NotificationLifetime::default();
             }
         }
         cx.notify();

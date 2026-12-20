@@ -32,11 +32,21 @@ impl AuthenticatorCryptoSyncError {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct RemoteEncryptionKey {
     pub id: String,
     pub user_key_id: String,
     pub key_bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for RemoteEncryptionKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteEncryptionKey")
+            .field("id", &self.id)
+            .field("user_key_id", &self.user_key_id)
+            .field("key_bytes", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -361,5 +371,18 @@ mod tests {
 
         assert!(parsed.entries.is_empty());
         assert_eq!(parsed.skipped, 1);
+    }
+
+    #[test]
+    fn remote_encryption_key_debug_redacts_key_bytes() {
+        let key = RemoteEncryptionKey {
+            id: "key-1".to_string(),
+            user_key_id: "user-key-1".to_string(),
+            key_bytes: vec![0xde, 0xad, 0xbe, 0xef],
+        };
+        let debug = format!("{key:?}");
+        assert!(debug.contains("key-1"));
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("222"));
     }
 }

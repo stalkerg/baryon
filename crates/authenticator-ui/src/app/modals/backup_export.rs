@@ -4,10 +4,7 @@ use super::*;
 
 pub(crate) fn backup_modal(
     theme: Theme,
-    backup_password: Entity<TextInput>,
-    backup_password_confirmation: Entity<TextInput>,
-    backup_directory: Option<PathBuf>,
-    backup_in_progress: bool,
+    backup: &BackupUiState,
     i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -19,16 +16,7 @@ pub(crate) fn backup_modal(
             theme,
             px(520.0),
             i18n.text("modal-backups-title"),
-            backup_panel(
-                theme,
-                backup_password,
-                backup_password_confirmation,
-                backup_directory,
-                backup_in_progress,
-                i18n,
-                cx,
-            )
-            .into_any_element(),
+            backup_panel(theme, backup, i18n, cx).into_any_element(),
             cx.listener(RootView::close_backup_modal),
         ),
     )
@@ -135,18 +123,20 @@ fn export_panel(
 
 fn backup_panel(
     theme: Theme,
-    backup_password: Entity<TextInput>,
-    backup_password_confirmation: Entity<TextInput>,
-    backup_directory: Option<PathBuf>,
-    backup_in_progress: bool,
+    backup: &BackupUiState,
     i18n: &I18n,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
-    let directory_label = backup_directory
+    let backup_configured = backup.directory.is_some();
+    let backup_in_progress = backup.in_progress;
+    let backup_password = backup.password.clone();
+    let backup_password_confirmation = backup.password_confirmation.clone();
+    let directory_label = backup
+        .draft_directory
         .as_ref()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| i18n.text("backup-folder-empty"));
-    let primary_label = if backup_directory.is_some() {
+    let primary_label = if backup_configured {
         i18n.text("backup-update")
     } else {
         i18n.text("backup-enable")
@@ -188,7 +178,7 @@ fn backup_panel(
                 .flex()
                 .justify_end()
                 .gap_2()
-                .children(backup_directory.is_some().then(|| {
+                .children(backup_configured.then(|| {
                     if backup_in_progress {
                         disabled_button(theme, i18n.text("backup-run-now")).into_any_element()
                     } else {
@@ -199,7 +189,7 @@ fn backup_panel(
                         .into_any_element()
                     }
                 }))
-                .children(backup_directory.is_some().then(|| {
+                .children(backup_configured.then(|| {
                     if backup_in_progress {
                         disabled_button(theme, i18n.text("backup-disable")).into_any_element()
                     } else {

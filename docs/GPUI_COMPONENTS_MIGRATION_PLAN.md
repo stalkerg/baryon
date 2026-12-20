@@ -2,7 +2,7 @@
 
 SPDX-License-Identifier: GPL-3.0-only
 
-Last updated: 2026-08-04
+Last updated: 2026-12-20
 
 ## Current implementation notes
 
@@ -15,9 +15,9 @@ Implemented now:
   `gpui-component`;
 - generic button call sites go through `components::controls` and render native
   `gpui-component::Button` instances;
-- GPUI, its Linux platform crate, and `gpui-component` now use current Git snapshots. The
-  `gpui-component` revision is pinned in `Cargo.toml`; the matching Zed/GPUI revision is pinned by
-  `Cargo.lock`;
+- GPUI (`0.3.0`, from the standalone `zed-industries/gpui` repository), `gpui_platform` (`0.3.0`),
+  and `gpui-component` (`1.0.0`, `longbridge/gpui-kit`) now use published crates.io releases pinned
+  by `Cargo.lock`;
 - generic buttons use the upstream native `gpui-component::Button` implementation. The old local
   hover-color patch and both vendored UI dependency trees have been removed;
 - Baryon's theme setting and core palette are mirrored into `gpui-component` so native controls

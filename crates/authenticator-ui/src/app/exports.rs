@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
+use zeroize::Zeroizing;
+
+pub(super) enum ExportProtection {
+    Plaintext,
+    Encrypted(Zeroizing<String>),
+}
+
+impl ExportProtection {
+    fn password(&self) -> Option<&str> {
+        match self {
+            Self::Plaintext => None,
+            Self::Encrypted(password) => Some(password.as_str()),
+        }
+    }
+}
 
 pub(super) struct ExportUiState {
     pub(super) password: Entity<TextInput>,
@@ -25,7 +40,7 @@ impl RootView {
         if self.security.storage_task_in_progress {
             return;
         }
-        self.activate_modal(ActiveModal::Export);
+        self.activate_modal(ActiveModal::Export, cx);
         self.set_export_passwords_visible(false, cx);
         cx.notify();
     }
@@ -36,14 +51,7 @@ impl RootView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.dismiss_modal(ActiveModalKind::Export);
-        self.export
-            .password
-            .update(cx, |input, cx| input.set_text("", cx));
-        self.export
-            .password_confirmation
-            .update(cx, |input, cx| input.set_text("", cx));
-        self.set_export_passwords_visible(false, cx);
+        self.dismiss_modal(ActiveModalKind::Export, cx);
         cx.notify();
     }
 
@@ -88,7 +96,11 @@ impl RootView {
             cx.notify();
             return;
         }
-        self.open_export_dialog(window, cx);
+        self.open_export_dialog(
+            ExportProtection::Encrypted(Zeroizing::new(password)),
+            window,
+            cx,
+        );
     }
 
     pub(super) fn choose_export_without_password(
@@ -107,10 +119,15 @@ impl RootView {
             .password_confirmation
             .update(cx, |input, cx| input.set_text("", cx));
         self.set_export_passwords_visible(false, cx);
-        self.open_export_dialog(window, cx);
+        self.open_export_dialog(ExportProtection::Plaintext, window, cx);
     }
 
-    fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_export_dialog(
+        &mut self,
+        protection: ExportProtection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let directory = default_dialog_dir();
         let receiver = cx.prompt_for_new_path(&directory, Some("baryon-export.json"));
         let view = cx.entity();
@@ -119,19 +136,18 @@ impl RootView {
                 let result = receiver.await;
                 let _ = cx.update(|_, cx| {
                     view.update(cx, |view, cx| match result {
-                        Ok(Ok(Some(path))) => view.export_to_path(path, cx),
+                        Ok(Ok(Some(path))) => view.export_to_path(path, protection, cx),
                         Ok(Ok(None)) => {
                             cx.notify();
                         }
                         Ok(Err(err)) => {
-                            view.state =
-                                AuthenticatorAppState::new(AppStatus::Error(err.to_string()));
+                            view.state.notification = Some(err.to_string());
+                            view.notification_lifetime = NotificationLifetime::default();
                             cx.notify();
                         }
                         Err(_) => {
-                            view.state = AuthenticatorAppState::new(AppStatus::Error(
-                                view.i18n.text("export-dialog-closed"),
-                            ));
+                            view.state.notification = Some(view.i18n.text("export-dialog-closed"));
+                            view.notification_lifetime = NotificationLifetime::default();
                             cx.notify();
                         }
                     });
@@ -140,12 +156,15 @@ impl RootView {
             .detach();
     }
 
-    fn export_to_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn export_to_path(
+        &mut self,
+        path: PathBuf,
+        protection: ExportProtection,
+        cx: &mut Context<Self>,
+    ) {
         if self.export.in_progress || self.security.storage_task_in_progress {
             return;
         }
-        let password = self.export.password.read(cx).text();
-        let password = (!password.is_empty()).then_some(password);
 
         match self.service.as_ref() {
             Ok(service) if service.is_ready() => {
@@ -154,7 +173,7 @@ impl RootView {
                 self.export.in_progress = true;
                 let task = self.runtime.spawn(async move {
                     let json = service
-                        .export_to_proton_json(password.as_deref())
+                        .export_to_proton_json(protection.password())
                         .await
                         .map_err(ExportTaskError::Export)?;
                     fs::write(path, json.as_bytes()).map_err(ExportTaskError::Write)
@@ -186,14 +205,8 @@ impl RootView {
         self.export.in_progress = false;
         match result {
             Ok(()) => {
-                self.dismiss_modal(ActiveModalKind::Export);
-                self.export
-                    .password
-                    .update(cx, |input, cx| input.set_text("", cx));
-                self.export
-                    .password_confirmation
-                    .update(cx, |input, cx| input.set_text("", cx));
-                self.set_export_passwords_visible(false, cx);
+                self.dismiss_modal(ActiveModalKind::Export, cx);
+                self.clear_export_modal_inputs(cx);
                 self.state.notification = Some(self.i18n.text_with_str(
                     "export-success",
                     "file",
@@ -201,17 +214,20 @@ impl RootView {
                 ));
             }
             Err(ExportTaskError::Write(err)) => {
-                self.state = AuthenticatorAppState::new(AppStatus::Error(self.i18n.text_with_str(
+                self.state.notification = Some(self.i18n.text_with_str(
                     "export-write-failed",
                     "error",
                     &err.to_string(),
-                )));
+                ));
+                self.notification_lifetime = NotificationLifetime::default();
             }
             Err(ExportTaskError::Export(err)) => {
-                self.state = AuthenticatorAppState::new(AppStatus::Error(err.to_string()));
+                self.state.notification = Some(err.to_string());
+                self.notification_lifetime = NotificationLifetime::default();
             }
             Err(ExportTaskError::Task(err)) => {
-                self.state = AuthenticatorAppState::new(AppStatus::Error(err));
+                self.state.notification = Some(err);
+                self.notification_lifetime = NotificationLifetime::default();
             }
         }
         cx.notify();

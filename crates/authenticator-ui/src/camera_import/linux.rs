@@ -66,6 +66,7 @@ pub(crate) async fn scan_google_authenticator_qr_from_camera(
     match scan_with_camera_portal(timeout, events.clone(), cancelled.clone()).await {
         Ok(text) => Ok(text),
         Err(error) if cancelled.load(Ordering::Relaxed) => Err(error),
+        Err(error @ CameraScanError::PermissionDenied(_)) => Err(error),
         Err(portal_error) => {
             tracing::warn!(error = ?portal_error, "camera portal scan failed; falling back to V4L2");
             send_status(&events, CameraScanStatus::PortalFallback);
