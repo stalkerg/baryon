@@ -3,7 +3,7 @@
 use crate::crypto::{CipherTag, decrypt, encrypt};
 use crate::storage_key::StorageKey;
 use argon2::{Algorithm, Argon2, ParamsBuilder, Version};
-use rand::{RngCore, rngs::OsRng};
+use rand::{TryRng, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -69,7 +69,9 @@ impl PasswordVerifier {
 
     pub fn create(&self, password: &str) -> Result<(StorageKey, OfflineVerifier), PasswordError> {
         let mut salt = vec![0_u8; 16];
-        OsRng.fill_bytes(&mut salt);
+        SysRng
+            .try_fill_bytes(&mut salt)
+            .map_err(|e| PasswordError::Verifier(e.to_string()))?;
         let key = self.kdf.derive_key(password, &salt)?;
         let encrypted_payload = encrypt(VERIFIER_PAYLOAD, &key, CipherTag::OfflineVerifier)
             .map_err(|e| PasswordError::Verifier(e.to_string()))?;

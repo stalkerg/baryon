@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use rand::{RngCore, rngs::OsRng};
+use rand::{TryRng, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
@@ -14,7 +14,7 @@ pub struct StorageKey([u8; STORAGE_KEY_LEN]);
 impl StorageKey {
     pub fn generate() -> Self {
         let mut bytes = [0_u8; STORAGE_KEY_LEN];
-        OsRng.fill_bytes(&mut bytes);
+        SysRng.try_fill_bytes(&mut bytes).expect("OS CSPRNG failed");
         Self(bytes)
     }
 
@@ -131,7 +131,7 @@ impl StorageKeyRef {
 
 fn random_salt() -> Vec<u8> {
     let mut salt = vec![0_u8; 16];
-    OsRng.fill_bytes(&mut salt);
+    SysRng.try_fill_bytes(&mut salt).expect("OS CSPRNG failed");
     salt
 }
 

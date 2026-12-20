@@ -4,8 +4,7 @@ use futures::StreamExt;
 use std::fmt;
 use std::time::Duration;
 use tokio::time::timeout;
-use zbus::zvariant::OwnedObjectPath;
-use zbus::{Connection, Proxy};
+use zbus::{Connection, OwnedObjectPath, Proxy};
 
 const FPRINT_SERVICE: &str = "net.reactivated.Fprint";
 const FPRINT_MANAGER_PATH: &str = "/net/reactivated/Fprint/Manager";

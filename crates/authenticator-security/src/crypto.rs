@@ -3,7 +3,7 @@
 use crate::storage_key::StorageKey;
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
-use rand::{RngCore, rngs::OsRng};
+use rand::{TryRng, rngs::SysRng};
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, CryptoError>;
@@ -40,11 +40,13 @@ pub enum CryptoError {
 pub fn encrypt(plaintext: &[u8], key: &StorageKey, tag: CipherTag) -> Result<Vec<u8>> {
     let cipher = Aes256Gcm::new_from_slice(key.as_bytes()).map_err(|_| CryptoError::Encrypt)?;
     let mut nonce_bytes = [0_u8; 12];
-    OsRng.fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    SysRng
+        .try_fill_bytes(&mut nonce_bytes)
+        .map_err(|_| CryptoError::Encrypt)?;
+    let nonce = Nonce::from(nonce_bytes);
     let ciphertext = cipher
         .encrypt(
-            nonce,
+            &nonce,
             Payload {
                 msg: plaintext,
                 aad: tag.aad(),
@@ -62,10 +64,10 @@ pub fn decrypt(ciphertext: &[u8], key: &StorageKey, tag: CipherTag) -> Result<Ve
     }
     let (nonce_bytes, encrypted) = ciphertext.split_at(12);
     let cipher = Aes256Gcm::new_from_slice(key.as_bytes()).map_err(|_| CryptoError::Decrypt)?;
-    let nonce = Nonce::from_slice(nonce_bytes);
+    let nonce = Nonce::try_from(nonce_bytes).map_err(|_| CryptoError::CiphertextTooShort)?;
     cipher
         .decrypt(
-            nonce,
+            &nonce,
             Payload {
                 msg: encrypted,
                 aad: tag.aad(),

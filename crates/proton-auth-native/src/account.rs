@@ -7,7 +7,7 @@
 use crate::secret::SessionSecretCache;
 use crate::session::ProtonAPISession;
 use crate::users::{DefaultUsersApiClient, UserKeyDto, UserResponse, UsersApiClient};
-use proton_rpgp::{AccessKeyInfo, DataEncoding, LockedPrivateKey, PrivateKey};
+use proton_rpgp::{AccessKeyInfo, DataEncoding, KeyLock, LockedPrivateKey, PrivateKey};
 use std::sync::Arc;
 use thiserror::Error;
 use tokio::sync::RwLock;
@@ -76,7 +76,7 @@ async fn unlock_user_keys_from_response(
 
         let locked_key = LockedPrivateKey::import(key.private_key.as_bytes(), DataEncoding::Auto)?;
         if !locked_key.is_locked() {
-            unlocked.push(locked_key.unlock(&[])?);
+            unlocked.push(locked_key.unlock(&[], KeyLock::NotRequired)?);
             continue;
         }
 
@@ -110,7 +110,7 @@ async fn unlock_user_keys_from_response(
 
         let mut key_unlocked = false;
         for passphrase in candidate_passphrases {
-            match locked_key.unlock(&passphrase) {
+            match locked_key.unlock(&passphrase, KeyLock::Expected) {
                 Ok(unlocked_user_key) => {
                     for lookup_id in &lookup_ids {
                         session_secrets

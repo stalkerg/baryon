@@ -36,32 +36,32 @@ proton-auth-native = { path = "crates/proton-auth-native" }
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 gpui-component = "1.0.0"
-lucide-icons = "1.17.0"
-libsql = { version = "0.9", default-features = false, features = ["core"] }
+lucide-icons = "1.94.0"
+libsql = { version = "0.10", default-features = false, features = ["core"] }
 keyring-core = "1"
 zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
-zbus = "5.16.0"
+zbus = "6.8"
 
-argon2 = "0.5"
-aes-gcm = "0.10"
+argon2 = "0.6"
+aes-gcm = "0.11"
 anyhow = "1"
-base64 = "0.22"
+base64 = "0.23"
 
 async-trait = "0.1"
-ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "camera"] }
-dashmap = "6.1"
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "camera"] }
+dashmap = "6.2"
 futures = "0.3"
-http = "1.4"
+http = "1.6"
 image = { version = "0.25.8", default-features = false, features = ["png", "jpeg"] }
 libc = "0.2"
 log = "0.4"
-pipewire = "0.10.0"
-proton-rpgp = "0.3"
+pipewire = "0.10.1"
+proton-rpgp = "0.9"
 proton-srp = { version = "0.8", features = ["pgpinternal"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 directories = "6"
-rand = "0.8"
-reqwest = { version = "0.13.4", features = ["json"] }
+rand = "0.10"
+reqwest = { version = "0.13.5", features = ["json"] }
 rscam = { version = "0.5.5", features = ["no_wrapper"] }
 rust-i18n = "4"
 serde = { version = "1", features = ["derive"] }

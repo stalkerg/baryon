@@ -36,7 +36,7 @@ Not imported:
 
 - Project: https://lucide.dev/
 - Crate: `lucide-icons`
-- Donor release: crates.io `lucide-icons` version `1.17.0`
+- Donor release: crates.io `lucide-icons` version `1.94.0`
 - License: MIT AND ISC
 - Local license text: `LICENSES/MIT.txt` and `LICENSES/ISC.txt`
 
