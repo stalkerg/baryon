@@ -18,7 +18,9 @@ pub use crypto::{
 pub use operations::{
     LocalSyncEntry, RemoteSyncEntry, SyncError, SyncOperation, calculate_sync_operations,
 };
+pub use proton_auth_native::PasswordMode;
 pub use proton_auth_native::auth::TokenRefreshError;
+pub use proton_auth_native::ser::StoredCredentials;
 pub use proton_auth_native::session::{
     ProtonAPISession, ProtonKeyFailureKind, SessionAuthenticationError,
 };

@@ -16,7 +16,11 @@ fn should_publish_backup_result(
     notification: Option<&str>,
     current_notification: Option<&str>,
     has_queued_backup: bool,
+    is_error: bool,
 ) -> bool {
+    if is_error {
+        return true;
+    }
     !has_queued_backup
         && notification.is_none_or(|notification| current_notification == Some(notification))
 }
@@ -92,10 +96,12 @@ impl RootView {
     ) {
         self.backup.in_progress = false;
         let queued_notification = self.backup.pending_auto_notification.take();
+        let is_error = matches!(&result, Ok(Err(_)) | Err(_));
         let publish_result = should_publish_backup_result(
             notification.as_deref(),
             self.state.notification.as_deref(),
             queued_notification.is_some(),
+            is_error,
         );
 
         match (notification, result) {
@@ -348,7 +354,10 @@ impl RootView {
                 self.backup.draft_directory = Some(directory);
                 self.dismiss_modal(ActiveModalKind::Backup, cx);
                 self.clear_backup_modal_inputs(cx);
-                self.start_configured_backup(Some(self.i18n.text("backup-configured")), cx);
+                let configured = self.i18n.text("backup-configured");
+                self.state.notification = Some(configured.clone());
+                self.notification_lifetime = NotificationLifetime::default();
+                self.start_configured_backup(Some(configured), cx);
             }
             Ok(Err(error)) => {
                 self.state.notification = Some(error.to_string());
@@ -446,18 +455,38 @@ mod tests {
         assert!(should_publish_backup_result(
             Some("saved"),
             Some("saved"),
+            false,
             false
         ));
         assert!(!should_publish_backup_result(
             Some("saved"),
             Some("syncing"),
+            false,
             false
         ));
         assert!(!should_publish_backup_result(
             Some("saved"),
             Some("saved"),
+            true,
+            false
+        ));
+        assert!(should_publish_backup_result(
+            None,
+            Some("anything"),
+            false,
+            false
+        ));
+        assert!(should_publish_backup_result(
+            Some("saved"),
+            Some("syncing"),
+            false,
             true
         ));
-        assert!(should_publish_backup_result(None, Some("anything"), false));
+        assert!(should_publish_backup_result(
+            Some("saved"),
+            Some("saved"),
+            true,
+            true
+        ));
     }
 }

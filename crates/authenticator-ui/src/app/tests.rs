@@ -2,22 +2,23 @@ use super::exports::ExportProtection;
 use super::{
     ActiveModal, ActiveModalKind, AppSecretStore, AutoProtonSyncAction, BARYON_APP_ICON_PNG,
     BARYON_ISSUES_URL, BARYON_PROJECT_URL, CameraScanError, CameraScanStatus,
-    ComponentDialogRequest, DEFAULT_WINDOW_WIDTH, DigitStyle, IMPORT_SOURCE_ORDER,
-    ISSUER_FALLBACK_GRADIENT_SLICES, ISSUER_FALLBACK_WARM_BOTTOM_HEX, ImportFailureReason,
-    ImportRunReport, ImportSource, NOTIFICATION_VISIBLE_TICKS, NotificationLifetime,
-    PROTON_SIGNUP_URL, ProtonAuthStatus, ProtonKeyFailureKind, READY_SIDEBAR_WIDTH, ReadyTab,
-    RootView, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP, TOKEN_GRID_GAP,
-    TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
+    ComponentDialogRequest, DEFAULT_WINDOW_WIDTH, DatabaseInstanceLock, DigitStyle,
+    IMPORT_SOURCE_ORDER, ISSUER_FALLBACK_GRADIENT_SLICES, ISSUER_FALLBACK_WARM_BOTTOM_HEX,
+    ImportFailureReason, ImportRunReport, ImportSource, NOTIFICATION_VISIBLE_TICKS,
+    NotificationLifetime, PROTON_SIGNUP_URL, ProtonAuthStatus, ProtonKeyFailureKind,
+    READY_SIDEBAR_WIDTH, ReadyTab, RootView, TOKEN_CARD_BASIS, TOKEN_DRAG_AUTOSCROLL_STEP,
+    TOKEN_GRID_GAP, TOKEN_GRID_LEFT_PADDING, TOKEN_GRID_RIGHT_PADDING, TOKEN_GRID_SCROLLBAR_WIDTH,
     about_baryon_unofficial_note, about_baryon_version_label, add_form_item_from_authenticator_uri,
     app_lock_detail, auto_proton_sync_action, backup_settings_detail, bool_from_setting,
-    bool_setting_value, compact_notification_error, countdown_label, import_failure_message,
-    import_result_notification, import_run_detail, import_source_allows_multiple_files,
-    import_source_can_retry_with_password, import_source_extension_error, import_source_file_hint,
-    import_source_has_valid_extension, import_source_instruction, import_source_label,
-    import_source_provider_for_path, import_source_supported,
-    inferred_user_legacy_keyring_service_name, interpolate_rgba, issuer_fallback_background,
-    issuer_fallback_border, issuer_fallback_gradient_color, issuer_fallback_warm_bottom,
-    issuer_icon_url, issuer_initials, item_display_name, item_sync_indicator_enabled,
+    bool_setting_value, compact_notification_error, countdown_label, database_filename,
+    import_failure_message, import_result_notification, import_run_detail,
+    import_source_allows_multiple_files, import_source_can_retry_with_password,
+    import_source_extension_error, import_source_file_hint, import_source_has_valid_extension,
+    import_source_instruction, import_source_label, import_source_provider_for_path,
+    import_source_supported, inferred_user_legacy_keyring_service_name, interpolate_rgba,
+    issuer_fallback_background, issuer_fallback_border, issuer_fallback_gradient_color,
+    issuer_fallback_warm_bottom, issuer_icon_url, issuer_initials, item_display_name,
+    item_sync_indicator_enabled, keyring_fallback_service_names_for, keyring_service_name,
     language_label, language_preference_label, last_backup_relative_label, localize_camera_error,
     localize_camera_status, looks_like_supported_authenticator_uri, next_focus_index,
     normalize_item_draft, ordered_ids_after_drag_drop, ordered_ids_after_move,
@@ -66,7 +67,7 @@ fn open_test_root(
 
     let mut root_view = None;
     let (_, visual_cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| RootView::new(runtime, Ok(service), window.appearance(), cx));
+        let view = cx.new(|cx| RootView::new(runtime, Ok(service), None, window.appearance(), cx));
         root_view = Some(view.clone());
         ComponentRoot::new(view, window, cx)
     });
@@ -1107,21 +1108,508 @@ fn proton_key_unlock_copy_stays_compact_for_modal_layout() {
 #[test]
 fn automatic_proton_sync_starts_only_when_session_and_storage_are_ready() {
     assert_eq!(
-        auto_proton_sync_action(true, true, false),
+        auto_proton_sync_action(true, true, false, false),
         AutoProtonSyncAction::Start
     );
     assert_eq!(
-        auto_proton_sync_action(true, true, true),
+        auto_proton_sync_action(true, true, true, false),
         AutoProtonSyncAction::Queue
     );
     assert_eq!(
-        auto_proton_sync_action(false, true, false),
+        auto_proton_sync_action(true, true, false, true),
         AutoProtonSyncAction::Skip
     );
     assert_eq!(
-        auto_proton_sync_action(true, false, false),
+        auto_proton_sync_action(false, true, false, false),
         AutoProtonSyncAction::Skip
     );
+    assert_eq!(
+        auto_proton_sync_action(true, false, false, false),
+        AutoProtonSyncAction::Skip
+    );
+}
+
+#[test]
+fn database_filename_and_keyring_namespace_isolate_debug_and_release_builds() {
+    assert_eq!(database_filename(true), "authenticator-dev.libsql");
+    assert_eq!(database_filename(false), "authenticator.libsql");
+    assert_eq!(keyring_service_name(true), "app.baryon.baryon.dev");
+    assert_eq!(keyring_service_name(false), "app.baryon.baryon");
+    assert!(
+        keyring_fallback_service_names_for(true, Some("alice"), None).is_empty(),
+        "isolated debug vault must not inherit legacy debug keyring namespaces on upgrade"
+    );
+    assert_eq!(
+        keyring_fallback_service_names_for(false, Some("alice"), None),
+        vec!["dev.alice.baryon".to_string()]
+    );
+}
+
+#[test]
+fn database_instance_lock_prevents_concurrent_process_access() {
+    let dir = std::env::temp_dir().join(format!(
+        "baryon-lock-test-{}-{}",
+        std::process::id(),
+        super::unix_now()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("authenticator.libsql");
+
+    let first = DatabaseInstanceLock::acquire(&db_path).expect("first lock should succeed");
+    let second = DatabaseInstanceLock::acquire(&db_path);
+    assert!(second.is_err(), "second lock on same DB must fail");
+
+    drop(first);
+    let third = DatabaseInstanceLock::acquire(&db_path)
+        .expect("lock should succeed after previous lock is released");
+    drop(third);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn startup_blocks_proton_session_restore_when_signout_is_pending(cx: &mut TestAppContext) {
+    use authenticator_sync::{PasswordMode, ProtonSessionService, StoredCredentials};
+
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let repo = runtime
+        .block_on(LibsqlItemRepository::open_in_memory())
+        .expect("in-memory repository should open");
+    let store = MemorySecretStore::default();
+    let mut service = runtime
+        .block_on(LocalAuthenticatorService::open(
+            repo.clone(),
+            store.clone(),
+            false,
+        ))
+        .expect("service should open");
+    runtime
+        .block_on(service.enable_password_lock("secret-pass"))
+        .expect("password lock should enable");
+
+    let mut locked = runtime
+        .block_on(LocalAuthenticatorService::open(
+            repo.clone(),
+            store.clone(),
+            false,
+        ))
+        .expect("locked service should open");
+    let old_vault_id = locked.vault_id().to_string();
+    runtime
+        .block_on(locked.reset_local_data())
+        .expect("locked reset should succeed");
+    assert_ne!(locked.vault_id(), old_vault_id);
+    assert_eq!(
+        runtime
+            .block_on(locked.proton_signout_pending_vault_id())
+            .expect("signout pending should be readable")
+            .as_deref(),
+        Some(old_vault_id.as_str())
+    );
+
+    let session_store = MemorySecretStore::default();
+    let session_service = ProtonSessionService::new(session_store);
+    let saved = StoredCredentials::new(
+        "uid-1".to_string(),
+        "alice@proton.me".to_string(),
+        "user-1".to_string(),
+        "access".to_string(),
+        "refresh".to_string(),
+        vec!["full".to_string()],
+        false,
+        PasswordMode::Single,
+    );
+    session_service
+        .with_vault_id(&old_vault_id)
+        .store()
+        .save_credentials(&saved)
+        .expect("session should be saved");
+
+    cx.update(gpui_component::init);
+    let mut root_view = None;
+    let (_, visual_cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            RootView::new_with_session_service(
+                runtime.clone(),
+                Ok(locked.clone()),
+                None,
+                session_service.clone(),
+                window.appearance(),
+                cx,
+            )
+        });
+        root_view = Some(view.clone());
+        ComponentRoot::new(view, window, cx)
+    });
+    let root = root_view.expect("root view should be captured");
+
+    root.read_with(visual_cx, |root, _| {
+        assert!(!root.proton.has_session());
+        assert_eq!(root.proton.auth_status, ProtonAuthStatus::SignedOut);
+    });
+    assert!(
+        session_service
+            .with_vault_id(&old_vault_id)
+            .store()
+            .load_credentials()
+            .expect("session store should remain readable")
+            .is_none(),
+        "lingering Proton session must be removed on startup"
+    );
+    assert!(
+        !runtime
+            .block_on(locked.proton_signout_pending())
+            .expect("signout pending should be readable"),
+        "pending sign-out flag should be cleared once sign-out succeeds"
+    );
+}
+
+#[gpui::test]
+fn startup_skips_proton_session_restore_when_database_initialization_failed(
+    cx: &mut TestAppContext,
+) {
+    use authenticator_sync::{PasswordMode, ProtonSessionService, StoredCredentials};
+
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let session_store = MemorySecretStore::default();
+    let session_service = ProtonSessionService::new(session_store);
+    let saved = StoredCredentials::new(
+        "uid-locked".to_string(),
+        "alice@proton.me".to_string(),
+        "user-locked".to_string(),
+        "access".to_string(),
+        "refresh".to_string(),
+        vec!["full".to_string()],
+        false,
+        PasswordMode::Single,
+    );
+    session_service
+        .store()
+        .save_credentials(&saved)
+        .expect("session should be saved");
+
+    cx.update(gpui_component::init);
+    let mut root_view = None;
+    let (_, visual_cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            RootView::new_with_session_service(
+                runtime.clone(),
+                Err("Another Baryon instance is already running".to_string()),
+                None,
+                session_service.clone(),
+                window.appearance(),
+                cx,
+            )
+        });
+        root_view = Some(view.clone());
+        ComponentRoot::new(view, window, cx)
+    });
+    let root = root_view.expect("root view should be captured");
+
+    root.read_with(visual_cx, |root, _| {
+        assert!(!root.proton.has_session());
+        assert_eq!(root.proton.auth_status, ProtonAuthStatus::SignedOut);
+    });
+    assert!(
+        session_service
+            .store()
+            .load_account_binding()
+            .expect("binding lookup should work")
+            .is_none(),
+        "rejected startup must not mutate Proton account binding"
+    );
+}
+
+#[gpui::test]
+fn unlocked_password_vault_reset_via_settings_drops_live_proton_session(cx: &mut TestAppContext) {
+    use authenticator_sync::{PasswordMode, ProtonSessionService, StoredCredentials};
+
+    cx.executor().allow_parking();
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let repo = runtime
+        .block_on(LibsqlItemRepository::open_in_memory())
+        .expect("in-memory repository should open");
+    let store = MemorySecretStore::default();
+    let mut service = runtime
+        .block_on(LocalAuthenticatorService::open(repo, store, false))
+        .expect("service should open");
+    runtime
+        .block_on(service.enable_password_lock("secret-pass"))
+        .expect("password lock should enable");
+
+    let session_service = ProtonSessionService::new(MemorySecretStore::default());
+    let old_vault_id = service.vault_id().to_string();
+    let saved = StoredCredentials::new(
+        "uid-settings".to_string(),
+        "alice@proton.me".to_string(),
+        "user-settings".to_string(),
+        "access".to_string(),
+        "refresh".to_string(),
+        vec!["full".to_string()],
+        false,
+        PasswordMode::Single,
+    );
+    session_service
+        .with_vault_id(&old_vault_id)
+        .store()
+        .save_credentials(&saved)
+        .expect("session should be saved");
+
+    cx.update(gpui_component::init);
+    let mut root_view = None;
+    let (_, visual_cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            RootView::new_with_session_service(
+                runtime.clone(),
+                Ok(service.clone()),
+                None,
+                session_service.clone(),
+                window.appearance(),
+                cx,
+            )
+        });
+        root_view = Some(view.clone());
+        ComponentRoot::new(view, window, cx)
+    });
+    let root = root_view.expect("root view should be captured");
+
+    assert!(root.read_with(visual_cx, |root, _| root.proton.has_session()));
+    root.update(visual_cx, |root, cx| {
+        root.confirm_local_reset_value(cx);
+    });
+    wait_until_root(&root, visual_cx, |root| {
+        !root.security.storage_task_in_progress
+    });
+
+    root.read_with(visual_cx, |root, _| {
+        assert!(
+            !root.proton.has_session(),
+            "resetting an unlocked password-protected vault must drop the live Proton session"
+        );
+        assert_eq!(root.proton.auth_status, ProtonAuthStatus::SignedOut);
+    });
+    assert!(
+        session_service
+            .with_vault_id(&old_vault_id)
+            .store()
+            .load_credentials()
+            .expect("store should remain readable")
+            .is_none()
+    );
+    assert!(
+        !runtime
+            .block_on(service.proton_signout_pending())
+            .expect("signout pending should be readable")
+    );
+}
+
+#[gpui::test]
+fn pending_proton_signout_clears_before_allowing_fresh_login_and_survives_error(
+    cx: &mut TestAppContext,
+) {
+    use authenticator_sync::{PasswordMode, ProtonSessionService, StoredCredentials};
+
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let repo = runtime
+        .block_on(LibsqlItemRepository::open_in_memory())
+        .expect("in-memory repository should open");
+    let store = MemorySecretStore::default();
+    let mut service = runtime
+        .block_on(LocalAuthenticatorService::open(
+            repo.clone(),
+            store.clone(),
+            false,
+        ))
+        .expect("service should open");
+    runtime
+        .block_on(service.enable_password_lock("secret-pass"))
+        .expect("password lock should enable");
+
+    let mut locked = runtime
+        .block_on(LocalAuthenticatorService::open(repo, store, false))
+        .expect("locked service should open");
+    let old_vault_id = locked.vault_id().to_string();
+    runtime
+        .block_on(locked.reset_local_data())
+        .expect("locked reset should mark signout pending");
+
+    let session_service = ProtonSessionService::new(MemorySecretStore::default());
+    let saved = StoredCredentials::new(
+        "uid-old".to_string(),
+        "alice@proton.me".to_string(),
+        "user-old".to_string(),
+        "access".to_string(),
+        "refresh".to_string(),
+        vec!["full".to_string()],
+        false,
+        PasswordMode::Single,
+    );
+    session_service
+        .with_vault_id(&old_vault_id)
+        .store()
+        .save_credentials(&saved)
+        .expect("old session should be saved");
+
+    // Simulate a failed startup where the pending marker is still set while storage is unavailable.
+    cx.update(gpui_component::init);
+    let mut root_view = None;
+    let (_, visual_cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            RootView::new_with_session_service(
+                runtime.clone(),
+                Err("database unavailable".to_string()),
+                None,
+                session_service.clone(),
+                window.appearance(),
+                cx,
+            )
+        });
+        root_view = Some(view.clone());
+        ComponentRoot::new(view, window, cx)
+    });
+    let root = root_view.expect("root view should be captured");
+
+    root.update(visual_cx, |root, cx| {
+        assert!(root.ensure_pending_proton_signout_resolved().is_err());
+        // Once the database is back, resolving pending sign-out clears both the stale session
+        // and the pending flag so a subsequent login is not wiped on next launch.
+        root.service = Ok(locked.clone());
+        root.ensure_pending_proton_signout_resolved()
+            .expect("pending sign-out cleanup should succeed once storage is available");
+        let _ = cx;
+    });
+
+    assert!(
+        session_service
+            .with_vault_id(&old_vault_id)
+            .store()
+            .load_credentials()
+            .unwrap()
+            .is_none()
+    );
+    assert!(!runtime.block_on(locked.proton_signout_pending()).unwrap());
+}
+
+#[gpui::test]
+fn separate_vaults_sharing_one_keyring_do_not_restore_or_delete_each_others_sessions(
+    cx: &mut TestAppContext,
+) {
+    use authenticator_sync::{PasswordMode, ProtonSessionService, StoredCredentials};
+
+    cx.executor().allow_parking();
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let shared_keyring = MemorySecretStore::default();
+
+    let repo_native = runtime
+        .block_on(LibsqlItemRepository::open_in_memory())
+        .expect("native repo should open");
+    let mut native_service = runtime
+        .block_on(LocalAuthenticatorService::open(
+            repo_native,
+            shared_keyring.clone(),
+            false,
+        ))
+        .expect("native service should open");
+    runtime
+        .block_on(native_service.enable_password_lock("secret-pass"))
+        .expect("native password lock should enable");
+
+    let repo_flatpak = runtime
+        .block_on(LibsqlItemRepository::open_in_memory())
+        .expect("flatpak repo should open");
+    let flatpak_service = runtime
+        .block_on(LocalAuthenticatorService::open(
+            repo_flatpak,
+            shared_keyring.clone(),
+            false,
+        ))
+        .expect("flatpak service should open");
+
+    assert_ne!(native_service.vault_id(), flatpak_service.vault_id());
+
+    let shared_session_service = ProtonSessionService::new(shared_keyring);
+    let saved = StoredCredentials::new(
+        "uid-native".to_string(),
+        "alice@proton.me".to_string(),
+        "user-native".to_string(),
+        "access".to_string(),
+        "refresh".to_string(),
+        vec!["full".to_string()],
+        false,
+        PasswordMode::Single,
+    );
+    shared_session_service
+        .with_vault_id(native_service.vault_id())
+        .store()
+        .save_credentials(&saved)
+        .expect("native session should be saved");
+
+    // Starting the separate Flatpak vault against the same host keyring must not restore
+    // the native vault's Proton session.
+    cx.update(gpui_component::init);
+    let mut flatpak_root = None;
+    let (_, visual_cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            RootView::new_with_session_service(
+                runtime.clone(),
+                Ok(flatpak_service.clone()),
+                None,
+                shared_session_service.clone(),
+                window.appearance(),
+                cx,
+            )
+        });
+        flatpak_root = Some(view.clone());
+        ComponentRoot::new(view, window, cx)
+    });
+    let flatpak_root = flatpak_root.expect("flatpak root view should be captured");
+
+    flatpak_root.read_with(visual_cx, |root, _| {
+        assert!(!root.proton.has_session());
+        assert_eq!(root.proton.auth_status, ProtonAuthStatus::SignedOut);
+    });
+
+    // Resetting the Flatpak vault must not delete the native vault's Proton session.
+    flatpak_root.update(visual_cx, |root, cx| {
+        root.confirm_local_reset_value(cx);
+    });
+    wait_until_root(&flatpak_root, visual_cx, |root| {
+        !root.security.storage_task_in_progress
+    });
+
+    assert_eq!(
+        shared_session_service
+            .with_vault_id(native_service.vault_id())
+            .store()
+            .load_credentials()
+            .expect("native session store should remain readable"),
+        Some(saved)
+    );
+}
+
+#[gpui::test]
+fn sign_out_proton_is_blocked_while_sync_is_in_progress(cx: &mut TestAppContext) {
+    let runtime = Arc::new(Runtime::new().expect("Tokio runtime should start"));
+    let service = ready_test_service(&runtime);
+    let (root, visual_cx) = open_test_root(cx, runtime, service);
+
+    visual_cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            root.proton.sync_in_progress = true;
+            root.proton.auth_status = ProtonAuthStatus::Authenticated {
+                username: "alice@proton.me".to_string(),
+            };
+            root.sign_out_proton(&gpui::ClickEvent::default(), window, cx);
+            assert!(
+                matches!(
+                    root.proton.auth_status,
+                    ProtonAuthStatus::Authenticated { .. }
+                ),
+                "sign-out must not start a second concurrent sync while sync is already running"
+            );
+            assert!(root.state.notification.is_some());
+        });
+    });
 }
 
 #[test]

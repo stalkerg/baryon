@@ -9,8 +9,13 @@ cargo run
 ```
 
 The app stores its local libSQL database under the platform-specific user data directory for
-`app/baryon/Baryon`. It also writes native logs to the platform-specific state directory under
-`app/baryon/Baryon/logs/baryon.log`; Settings → Support → View logs opens that folder.
+`app/baryon/Baryon`: `authenticator.libsql` for release builds (`app.baryon.baryon` keyring
+namespace) and `authenticator-dev.libsql` for debug builds (`app.baryon.baryon.dev` keyring
+namespace). If you have a pre-release local dev database stored at `authenticator.libsql`, move it
+to `authenticator-dev.libsql` for debug runs or pass
+`BARYON_KEYRING_FALLBACK_SERVICES=app.baryon.baryon.dev` for a release build. Native logs are
+written to the platform-specific state directory under `app/baryon/Baryon/logs/baryon.log`;
+Settings → Support → View logs opens that folder.
 
 For KDE/other desktop shells to show Baryon's icon for `cargo run`, install the development
 desktop entry and hicolor icons into your user icon theme once:

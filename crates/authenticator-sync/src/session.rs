@@ -59,9 +59,8 @@ impl<S> PersistentSessionSecretCache<S>
 where
     S: SecretStore,
 {
-    fn new(secret_store: S, user_id: impl Into<String>) -> Self {
+    fn new(secret_store: S, user_id: impl Into<String>, storage_key_id: String) -> Self {
         let user_id = user_id.into();
-        let storage_key_id = account_key_passphrases_key_id(&user_id);
         Self {
             secret_store,
             user_id,
@@ -151,12 +150,14 @@ where
     }
 }
 
-fn account_key_passphrases_key_id(user_id: &str) -> String {
-    format!(
-        "{}{}",
-        PROTON_ACCOUNT_KEY_PASSPHRASES_PREFIX,
-        URL_SAFE_NO_PAD.encode(user_id)
-    )
+fn account_key_passphrases_key_id(vault_id: Option<&str>, user_id: &str) -> String {
+    let encoded_user = URL_SAFE_NO_PAD.encode(user_id);
+    match vault_id {
+        Some(vault_id) => format!(
+            "adapter::proton-session::vault::{vault_id}::account-key-passphrases::{encoded_user}"
+        ),
+        None => format!("{PROTON_ACCOUNT_KEY_PASSPHRASES_PREFIX}{encoded_user}"),
+    }
 }
 
 #[derive(Debug, Error)]
@@ -205,7 +206,31 @@ where
     S: SecretStore,
 {
     secret_store: S,
+    vault_id: Option<String>,
     credential_lock: Arc<Mutex<()>>,
+}
+
+impl<S> ProtonSessionStore<S>
+where
+    S: SecretStore,
+{
+    /// Copies a legacy unscoped account binding into a vault-scoped binding when an existing
+    /// pre-`vaultId` database upgrades, without migrating session credentials.
+    pub fn migrate_legacy_account_binding(
+        secret_store: &S,
+        vault_id: &str,
+    ) -> Result<bool, ProtonSessionError> {
+        let bytes = match secret_store.get_secret(PROTON_ACCOUNT_BINDING_KEY_ID) {
+            Ok(bytes) => bytes,
+            Err(SecretStoreError::NotFound) => return Ok(false),
+            Err(err) => return Err(ProtonSessionError::SecretStore(err)),
+        };
+        let scoped_key_id = format!("adapter::proton-session::vault::{vault_id}::account-binding");
+        secret_store
+            .set_secret(&scoped_key_id, &bytes)
+            .map_err(ProtonSessionError::from)?;
+        Ok(true)
+    }
 }
 
 impl<S> ProtonSessionStore<S>
@@ -215,8 +240,45 @@ where
     pub fn new(secret_store: S) -> Self {
         Self {
             secret_store,
+            vault_id: None,
             credential_lock: Arc::new(Mutex::new(())),
         }
+    }
+
+    pub fn for_vault(secret_store: S, vault_id: impl Into<String>) -> Self {
+        Self {
+            secret_store,
+            vault_id: Some(vault_id.into()),
+            credential_lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    pub fn with_vault_id(&self, vault_id: impl Into<String>) -> Self {
+        Self {
+            secret_store: self.secret_store.clone(),
+            vault_id: Some(vault_id.into()),
+            credential_lock: self.credential_lock.clone(),
+        }
+    }
+
+    fn session_key_id(&self) -> String {
+        match self.vault_id.as_deref() {
+            Some(vault_id) => format!("adapter::proton-session::vault::{vault_id}::current"),
+            None => PROTON_SESSION_KEY_ID.to_string(),
+        }
+    }
+
+    fn account_binding_key_id(&self) -> String {
+        match self.vault_id.as_deref() {
+            Some(vault_id) => {
+                format!("adapter::proton-session::vault::{vault_id}::account-binding")
+            }
+            None => PROTON_ACCOUNT_BINDING_KEY_ID.to_string(),
+        }
+    }
+
+    fn account_key_passphrases_key_id(&self, user_id: &str) -> String {
+        account_key_passphrases_key_id(self.vault_id.as_deref(), user_id)
     }
 
     pub fn save_credentials(
@@ -235,8 +297,9 @@ where
         credentials: &StoredCredentials,
     ) -> Result<(), ProtonSessionError> {
         let bytes = serde_json::to_vec(credentials)?;
+        let key_id = self.session_key_id();
         self.secret_store
-            .set_secret(PROTON_SESSION_KEY_ID, &bytes)
+            .set_secret(&key_id, &bytes)
             .map_err(ProtonSessionError::from)
     }
 
@@ -249,7 +312,8 @@ where
     }
 
     fn load_credentials_unlocked(&self) -> Result<Option<StoredCredentials>, ProtonSessionError> {
-        match self.secret_store.get_secret(PROTON_SESSION_KEY_ID) {
+        let key_id = self.session_key_id();
+        match self.secret_store.get_secret(&key_id) {
             Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
             Err(SecretStoreError::NotFound) => Ok(None),
             Err(err) => Err(ProtonSessionError::SecretStore(err)),
@@ -288,13 +352,15 @@ where
 
     pub fn save_account_binding(&self, user_id: &str) -> Result<(), ProtonSessionError> {
         let bytes = serde_json::to_vec(user_id)?;
+        let key_id = self.account_binding_key_id();
         self.secret_store
-            .set_secret(PROTON_ACCOUNT_BINDING_KEY_ID, &bytes)
+            .set_secret(&key_id, &bytes)
             .map_err(ProtonSessionError::from)
     }
 
     pub fn load_account_binding(&self) -> Result<Option<String>, ProtonSessionError> {
-        match self.secret_store.get_secret(PROTON_ACCOUNT_BINDING_KEY_ID) {
+        let key_id = self.account_binding_key_id();
+        match self.secret_store.get_secret(&key_id) {
             Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
             Err(SecretStoreError::NotFound) => Ok(None),
             Err(err) => Err(ProtonSessionError::SecretStore(err)),
@@ -302,10 +368,8 @@ where
     }
 
     pub fn delete_account_binding(&self) -> Result<(), ProtonSessionError> {
-        match self
-            .secret_store
-            .delete_secret(PROTON_ACCOUNT_BINDING_KEY_ID)
-        {
+        let key_id = self.account_binding_key_id();
+        match self.secret_store.delete_secret(&key_id) {
             Ok(()) | Err(SecretStoreError::NotFound) => Ok(()),
             Err(err) => Err(ProtonSessionError::SecretStore(err)),
         }
@@ -320,7 +384,11 @@ where
             return Ok(());
         }
 
-        let cache = PersistentSessionSecretCache::new(self.secret_store.clone(), user_id);
+        let cache = PersistentSessionSecretCache::new(
+            self.secret_store.clone(),
+            user_id,
+            self.account_key_passphrases_key_id(user_id),
+        );
         let mut persisted = cache.load_persisted()?;
         for passphrase in passphrases {
             persisted.add_passphrase(passphrase);
@@ -329,10 +397,8 @@ where
     }
 
     pub fn delete_account_key_passphrases(&self, user_id: &str) -> Result<(), ProtonSessionError> {
-        match self
-            .secret_store
-            .delete_secret(&account_key_passphrases_key_id(user_id))
-        {
+        let key_id = self.account_key_passphrases_key_id(user_id);
+        match self.secret_store.delete_secret(&key_id) {
             Ok(()) | Err(SecretStoreError::NotFound) => Ok(()),
             Err(err) => Err(ProtonSessionError::SecretStore(err)),
         }
@@ -343,7 +409,8 @@ where
             .credential_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match self.secret_store.delete_secret(PROTON_SESSION_KEY_ID) {
+        let key_id = self.session_key_id();
+        match self.secret_store.delete_secret(&key_id) {
             Ok(()) | Err(SecretStoreError::NotFound) => Ok(()),
             Err(err) => Err(ProtonSessionError::SecretStore(err)),
         }
@@ -370,6 +437,20 @@ where
         }
     }
 
+    pub fn for_vault(secret_store: S, vault_id: impl Into<String>) -> Self {
+        Self {
+            store: ProtonSessionStore::for_vault(secret_store, vault_id),
+            app_version: AppVersionConfiguration::new("baryon", 0, 1, 0),
+        }
+    }
+
+    pub fn with_vault_id(&self, vault_id: impl Into<String>) -> Self {
+        Self {
+            store: self.store.with_vault_id(vault_id),
+            app_version: self.app_version.clone(),
+        }
+    }
+
     pub fn store(&self) -> &ProtonSessionStore<S> {
         &self.store
     }
@@ -382,6 +463,8 @@ where
         let session_secret_cache = Arc::new(PersistentSessionSecretCache::new(
             self.store.secret_store.clone(),
             credentials.user_id().to_string(),
+            self.store
+                .account_key_passphrases_key_id(credentials.user_id()),
         ));
         let session = ProtonAPISession::resume_with_options(
             SessionId::new(credentials.session_id().to_string()),
@@ -705,14 +788,22 @@ mod tests {
     #[tokio::test]
     async fn persistent_session_secret_cache_restores_passphrases_from_secret_store() {
         let secret_store = MemorySecretStore::default();
-        let cache = PersistentSessionSecretCache::new(secret_store.clone(), "user-id");
+        let cache = PersistentSessionSecretCache::new(
+            secret_store.clone(),
+            "user-id",
+            account_key_passphrases_key_id(None, "user-id"),
+        );
 
         cache
             .set_account_key_passphrase("salt-id", b"derived-key-password")
             .await
             .unwrap();
 
-        let restored = PersistentSessionSecretCache::new(secret_store, "user-id");
+        let restored = PersistentSessionSecretCache::new(
+            secret_store,
+            "user-id",
+            account_key_passphrases_key_id(None, "user-id"),
+        );
         assert_eq!(
             restored
                 .try_get_all_account_key_passphrases()
@@ -789,7 +880,7 @@ mod tests {
             Err(SecretStoreError::NotFound)
         ));
         assert!(matches!(
-            secret_store.get_secret(&account_key_passphrases_key_id("user-id")),
+            secret_store.get_secret(&account_key_passphrases_key_id(None, "user-id")),
             Err(SecretStoreError::NotFound)
         ));
         assert!(matches!(
@@ -816,7 +907,7 @@ mod tests {
         ));
         assert!(
             secret_store
-                .get_secret(&account_key_passphrases_key_id("user-id"))
+                .get_secret(&account_key_passphrases_key_id(None, "user-id"))
                 .is_ok()
         );
         assert_eq!(
@@ -904,5 +995,78 @@ mod tests {
                 .unwrap()
         );
         assert!(store.load_credentials().unwrap().is_none());
+    }
+
+    #[test]
+    fn vault_scoped_stores_isolate_credentials_and_signout_on_shared_keyring() {
+        let shared_keyring = MemorySecretStore::default();
+        let vault_a = ProtonSessionService::for_vault(shared_keyring.clone(), "vault-a");
+        let vault_b = ProtonSessionService::for_vault(shared_keyring, "vault-b");
+
+        let creds = StoredCredentials::new(
+            "session-a".to_string(),
+            "alice@example.test".to_string(),
+            "user-a".to_string(),
+            "access-a".to_string(),
+            "refresh-a".to_string(),
+            vec!["full".to_string()],
+            false,
+            PasswordMode::Single,
+        );
+        vault_a.store().save_credentials(&creds).unwrap();
+        vault_a.store().save_account_binding("user-a").unwrap();
+        vault_a
+            .store()
+            .save_account_key_passphrases("user-a", &[b"pass-a".to_vec()])
+            .unwrap();
+
+        assert!(vault_b.restore_saved_session().unwrap().is_none());
+        assert!(vault_b.store().load_account_binding().unwrap().is_none());
+
+        vault_b.sign_out().unwrap();
+        assert_eq!(vault_a.store().load_credentials().unwrap(), Some(creds));
+        assert_eq!(
+            vault_a.store().load_account_binding().unwrap().as_deref(),
+            Some("user-a")
+        );
+    }
+
+    #[test]
+    fn sign_out_propagates_keyring_delete_failure() {
+        #[derive(Clone)]
+        struct DeleteFailingStore(MemorySecretStore);
+
+        impl SecretStore for DeleteFailingStore {
+            fn set_secret(&self, key_id: &str, secret: &[u8]) -> Result<(), SecretStoreError> {
+                self.0.set_secret(key_id, secret)
+            }
+
+            fn get_secret(&self, key_id: &str) -> Result<Vec<u8>, SecretStoreError> {
+                self.0.get_secret(key_id)
+            }
+
+            fn delete_secret(&self, _key_id: &str) -> Result<(), SecretStoreError> {
+                Err(SecretStoreError::Keyring("delete blocked".to_string()))
+            }
+        }
+
+        let service =
+            ProtonSessionService::for_vault(DeleteFailingStore(MemorySecretStore::default()), "v1");
+        let creds = StoredCredentials::new(
+            "session-1".to_string(),
+            "alice@example.test".to_string(),
+            "user-1".to_string(),
+            "access".to_string(),
+            "refresh".to_string(),
+            vec!["full".to_string()],
+            false,
+            PasswordMode::Single,
+        );
+        service.store().save_credentials(&creds).unwrap();
+
+        let err = service
+            .sign_out()
+            .expect_err("keyring deletion error must fail sign-out");
+        assert!(matches!(err, ProtonSessionError::SecretStore(_)));
     }
 }

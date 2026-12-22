@@ -35,7 +35,7 @@ enum StorageMutation {
     EnableBiometricUnlock,
     DisableBiometricUnlock,
     UnlockWithBiometric,
-    ResetLocalData { reset_from_locked_storage: bool },
+    ResetLocalData,
 }
 
 impl RootView {
@@ -153,7 +153,6 @@ impl RootView {
         if self.storage_mutation_is_blocked(cx) {
             return;
         }
-        let reset_from_locked_storage = matches!(self.state.status, AppStatus::Locked);
         let Some(mut service) = self.clone_service(cx) else {
             return;
         };
@@ -162,21 +161,10 @@ impl RootView {
             let result = service.reset_local_data().await;
             StorageMutationTaskOutput { service, result }
         });
-        self.observe_storage_mutation(
-            StorageMutation::ResetLocalData {
-                reset_from_locked_storage,
-            },
-            task,
-            cx,
-        );
+        self.observe_storage_mutation(StorageMutation::ResetLocalData, task, cx);
     }
 
-    fn finish_local_reset(
-        &mut self,
-        reset_from_locked_storage: bool,
-        cleanup_warning: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    fn finish_local_reset(&mut self, cleanup_warning: Option<String>, cx: &mut Context<Self>) {
         self.loaded_items.clear();
         self.selected_item_id = None;
         self.state.search_query.clear();
@@ -192,8 +180,47 @@ impl RootView {
         self.clear_backup_modal_inputs(cx);
         self.backup.draft_directory = None;
         let mut notification = self.i18n.text("notification-local-data-reset");
-        if reset_from_locked_storage {
-            notification = self.drop_proton_session_after_local_wipe(notification, cx);
+        match self.service.as_ref() {
+            Ok(service) => {
+                let new_vault_id = service.vault_id().to_string();
+                match self
+                    .runtime
+                    .block_on(service.proton_signout_pending_vault_id())
+                {
+                    Ok(Some(pending_vault_id)) => {
+                        notification = self.drop_proton_session_after_local_wipe(
+                            notification,
+                            &pending_vault_id,
+                            cx,
+                        );
+                    }
+                    Ok(None) => {
+                        self.proton.session_service =
+                            self.proton.session_service.with_vault_id(new_vault_id);
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            %err,
+                            "failed to read pending Proton sign-out flag after local reset; preserving marker for retry"
+                        );
+                        self.proton.session_service =
+                            self.proton.session_service.with_vault_id(new_vault_id);
+                        notification = self.clear_live_proton_session_with_cleanup_error(
+                            notification,
+                            &err.to_string(),
+                            cx,
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                let err_message = err.clone();
+                notification = self.clear_live_proton_session_with_cleanup_error(
+                    notification,
+                    &err_message,
+                    cx,
+                );
+            }
         }
         if let Some(warning) = cleanup_warning {
             tracing::warn!(%warning, "obsolete secret cleanup failed after local data reset");
@@ -214,9 +241,42 @@ impl RootView {
         self.submit_local_storage_unlock(cx);
     }
 
+    fn clear_live_proton_session_with_cleanup_error(
+        &mut self,
+        notification: String,
+        error: &str,
+        cx: &mut Context<Self>,
+    ) -> String {
+        self.proton.clear_session();
+        self.proton.key_unlock_required = false;
+        self.proton.sync_queued = false;
+        self.proton.auth_feedback = None;
+        self.proton
+            .password
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.proton
+            .second_factor_code
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.proton
+            .key_password
+            .update(cx, |input, cx| input.set_text("", cx));
+        let message = self.i18n.text_with_two_str(
+            "notification-proton-session-clear-failed",
+            "message",
+            &notification,
+            "error",
+            &compact_notification_error(error, &self.i18n),
+        );
+        self.proton.auth_status = ProtonAuthStatus::Error {
+            message: message.clone(),
+        };
+        message
+    }
+
     pub(super) fn drop_proton_session_after_local_wipe(
         &mut self,
         notification: String,
+        pending_vault_id: &str,
         cx: &mut Context<Self>,
     ) -> String {
         let had_local_session = self.proton.has_session();
@@ -240,11 +300,17 @@ impl RootView {
             .key_password
             .update(cx, |input, cx| input.set_text("", cx));
 
-        let sign_out_result = self.proton.session_service.sign_out();
-        if let Some(user_id) = session_user_id.as_deref()
-            && let Err(err) = self
+        let sign_out_service = self.proton.session_service.with_vault_id(pending_vault_id);
+        if let Ok(service) = self.service.as_ref() {
+            self.proton.session_service = self
                 .proton
                 .session_service
+                .with_vault_id(service.vault_id());
+        }
+
+        let sign_out_result = sign_out_service.sign_out();
+        if let Some(user_id) = session_user_id.as_deref()
+            && let Err(err) = sign_out_service
                 .store()
                 .delete_account_key_passphrases(user_id)
         {
@@ -255,15 +321,28 @@ impl RootView {
         }
 
         match sign_out_result {
-            Ok(()) if had_local_session => {
-                tracing::info!("cleared Proton session after local storage wipe");
-                self.i18n.text_with_str(
-                    "notification-proton-session-cleared",
-                    "message",
-                    &notification,
-                )
+            Ok(()) => {
+                if let Ok(service) = self.service.as_ref()
+                    && let Err(err) = self
+                        .runtime
+                        .block_on(service.clear_proton_signout_pending())
+                {
+                    tracing::warn!(
+                        %err,
+                        "failed to clear pending Proton sign-out flag after local storage wipe"
+                    );
+                }
+                if had_local_session {
+                    tracing::info!("cleared Proton session after local storage wipe");
+                    self.i18n.text_with_str(
+                        "notification-proton-session-cleared",
+                        "message",
+                        &notification,
+                    )
+                } else {
+                    notification
+                }
             }
-            Ok(()) => notification,
             Err(err) => {
                 tracing::warn!(%err, "failed to clear Proton session after local storage wipe");
                 self.i18n.text_with_two_str(
@@ -359,10 +438,45 @@ impl RootView {
                 self.set_unlock_password_visible(false, cx);
                 self.loaded_items.clear();
                 self.state.search_query.clear();
-                let notification = self.drop_proton_session_after_local_wipe(
-                    self.i18n.text("notification-max-unlock-attempts-reset"),
-                    cx,
-                );
+                let base_notification = self.i18n.text("notification-max-unlock-attempts-reset");
+                let notification = match self.service.as_ref() {
+                    Ok(service) => {
+                        let new_vault_id = service.vault_id().to_string();
+                        match self
+                            .runtime
+                            .block_on(service.proton_signout_pending_vault_id())
+                        {
+                            Ok(Some(pending_vault_id)) => self
+                                .drop_proton_session_after_local_wipe(
+                                    base_notification,
+                                    &pending_vault_id,
+                                    cx,
+                                ),
+                            Ok(None) => {
+                                self.proton.session_service =
+                                    self.proton.session_service.with_vault_id(new_vault_id);
+                                base_notification
+                            }
+                            Err(err) => {
+                                self.proton.session_service =
+                                    self.proton.session_service.with_vault_id(new_vault_id);
+                                self.clear_live_proton_session_with_cleanup_error(
+                                    base_notification,
+                                    &err.to_string(),
+                                    cx,
+                                )
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let err_message = err.clone();
+                        self.clear_live_proton_session_with_cleanup_error(
+                            base_notification,
+                            &err_message,
+                            cx,
+                        )
+                    }
+                };
                 self.security.biometric_unlock_busy = false;
                 self.refresh_security_state();
                 self.refresh_backup_state();
@@ -787,25 +901,13 @@ impl RootView {
                     cx,
                 );
             }
+            (StorageMutation::ResetLocalData, Ok(())) => self.finish_local_reset(None, cx),
             (
-                StorageMutation::ResetLocalData {
-                    reset_from_locked_storage,
-                },
-                Ok(()),
-            ) => self.finish_local_reset(reset_from_locked_storage, None, cx),
-            (
-                StorageMutation::ResetLocalData {
-                    reset_from_locked_storage,
-                },
+                StorageMutation::ResetLocalData,
                 Err(AppError::SecretCleanupFailed { cleanup_error, .. }),
-            ) => self.finish_local_reset(reset_from_locked_storage, Some(cleanup_error), cx),
-            (
-                StorageMutation::ResetLocalData {
-                    reset_from_locked_storage,
-                },
-                Err(AppError::PostWipeKeyInitFailed(error)),
-            ) => {
-                self.finish_local_reset(reset_from_locked_storage, None, cx);
+            ) => self.finish_local_reset(Some(cleanup_error), cx),
+            (StorageMutation::ResetLocalData, Err(AppError::PostWipeKeyInitFailed(error))) => {
+                self.finish_local_reset(None, cx);
                 self.state = AuthenticatorAppState::new(AppStatus::Error(error));
             }
             (StorageMutation::SecureFallbackStorage, Err(error)) => {
@@ -842,9 +944,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.finish_storage_mutation(
-            StorageMutation::ResetLocalData {
-                reset_from_locked_storage: false,
-            },
+            StorageMutation::ResetLocalData,
             Ok(StorageMutationTaskOutput {
                 service,
                 result: Err(AppError::SecretCleanupFailed {

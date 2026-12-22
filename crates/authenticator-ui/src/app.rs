@@ -222,7 +222,10 @@ static BARYON_APP_ICON: OnceLock<Arc<Image>> = OnceLock::new();
 
 pub fn run() {
     let runtime = Arc::new(Runtime::new().expect("failed to create Tokio runtime"));
-    let service = runtime.block_on(open_service(false));
+    let (service, instance_lock) = match runtime.block_on(open_service(false)) {
+        Ok((service, lock)) => (Ok(service), Some(lock)),
+        Err(error) => (Err(error), None),
+    };
     let http_client =
         BaryonGpuiHttpClient::new(runtime.clone()).expect("failed to create GPUI HTTP client");
     gpui_platform::application()
@@ -244,6 +247,7 @@ pub fn run() {
             );
             let mut runtime = Some(runtime);
             let mut service = Some(service);
+            let mut instance_lock = Some(instance_lock);
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -257,6 +261,7 @@ pub fn run() {
                         let mut view = RootView::new(
                             runtime.take().expect("runtime consumed once"),
                             service.take().expect("service consumed once"),
+                            instance_lock.take().expect("instance lock consumed once"),
                             system_appearance,
                             cx,
                         );
@@ -280,32 +285,95 @@ type AppSecretStore = KeyringSecretStore;
 #[cfg(test)]
 type AppSecretStore = MemorySecretStore;
 
+struct DatabaseInstanceLock {
+    #[allow(dead_code)]
+    file: fs::File,
+}
+
+impl DatabaseInstanceLock {
+    fn acquire(db_path: &std::path::Path) -> Result<Self, String> {
+        let lock_path = database_lock_path(db_path);
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|err| {
+                format!(
+                    "could not open database lock file {}: {err}",
+                    lock_path.display()
+                )
+            })?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { file }),
+            Err(fs::TryLockError::WouldBlock) => Err(
+                "Another Baryon instance is already running for this vault. Close the other window before starting Baryon again."
+                    .to_string(),
+            ),
+            Err(fs::TryLockError::Error(err)) => Err(format!(
+                "could not lock database file {}: {err}",
+                lock_path.display()
+            )),
+        }
+    }
+}
+
+fn database_lock_path(db_path: &std::path::Path) -> PathBuf {
+    let mut name = db_path
+        .file_name()
+        .map(std::ffi::OsString::from)
+        .unwrap_or_else(|| std::ffi::OsString::from("authenticator.libsql"));
+    name.push(".lock");
+    db_path.with_file_name(name)
+}
+
+fn database_filename(debug_build: bool) -> &'static str {
+    if debug_build {
+        "authenticator-dev.libsql"
+    } else {
+        "authenticator.libsql"
+    }
+}
+
 async fn open_service(
     allow_fallback_creation: bool,
-) -> Result<LocalAuthenticatorService<AppSecretStore>, String> {
+) -> Result<
+    (
+        LocalAuthenticatorService<AppSecretStore>,
+        DatabaseInstanceLock,
+    ),
+    String,
+> {
     let db_path = database_path()?;
+    let lock = DatabaseInstanceLock::acquire(&db_path)?;
     let repo = LibsqlItemRepository::open(&db_path)
         .await
         .map_err(|e| e.to_string())?;
     let keyring = app_secret_store();
-    LocalAuthenticatorService::open(repo, keyring, allow_fallback_creation)
+    let service = LocalAuthenticatorService::open(repo, keyring, allow_fallback_creation)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok((service, lock))
 }
 
 #[cfg(not(test))]
 fn app_secret_store() -> AppSecretStore {
-    let service_name = if cfg!(debug_assertions) {
-        KeyringSecretStore::DEV_SERVICE_NAME
-    } else {
-        KeyringSecretStore::SERVICE_NAME
-    };
+    let service_name = keyring_service_name(cfg!(debug_assertions));
     let fallback_service_names = keyring_fallback_service_names(cfg!(debug_assertions));
 
     if fallback_service_names.is_empty() {
         KeyringSecretStore::new(service_name)
     } else {
         KeyringSecretStore::with_fallback_service_names(service_name, fallback_service_names)
+    }
+}
+
+fn keyring_service_name(debug_build: bool) -> &'static str {
+    if debug_build {
+        authenticator_security::KeyringSecretStore::DEV_SERVICE_NAME
+    } else {
+        authenticator_security::KeyringSecretStore::SERVICE_NAME
     }
 }
 
@@ -316,13 +384,26 @@ fn app_secret_store() -> AppSecretStore {
 
 #[cfg(not(test))]
 fn keyring_fallback_service_names(debug_build: bool) -> Vec<String> {
-    let env_fallbacks = std::env::var("BARYON_KEYRING_FALLBACK_SERVICES")
-        .ok()
-        .map(|value| parse_keyring_fallback_service_names(&value))
+    let env_value = std::env::var("BARYON_KEYRING_FALLBACK_SERVICES").ok();
+    let username = std::env::var("USER").ok();
+    keyring_fallback_service_names_for(debug_build, username.as_deref(), env_value.as_deref())
+}
+
+fn keyring_fallback_service_names_for(
+    debug_build: bool,
+    username: Option<&str>,
+    env_value: Option<&str>,
+) -> Vec<String> {
+    let env_fallbacks = env_value
+        .map(parse_keyring_fallback_service_names)
         .unwrap_or_default();
-    let inferred_legacy_fallback = std::env::var("USER")
-        .ok()
-        .and_then(|username| inferred_user_legacy_keyring_service_name(&username, debug_build));
+    // Debug builds use an isolated database (`authenticator-dev.libsql`) and dedicated keyring
+    // namespace (`app.baryon.baryon.dev`), so they do not infer legacy pre-rename namespaces.
+    let inferred_legacy_fallback = if debug_build {
+        None
+    } else {
+        username.and_then(|name| inferred_user_legacy_keyring_service_name(name, false))
+    };
 
     deduplicate_keyring_service_names(
         inferred_legacy_fallback
@@ -374,7 +455,7 @@ fn database_path() -> Result<PathBuf, String> {
         .ok_or_else(|| "could not determine application data directory".to_string())?;
     let data_dir = dirs.data_local_dir();
     fs::create_dir_all(data_dir).map_err(|e| format!("could not create data directory: {e}"))?;
-    Ok(data_dir.join("authenticator.libsql"))
+    Ok(data_dir.join(database_filename(cfg!(debug_assertions))))
 }
 
 pub fn log_dir() -> Result<PathBuf, String> {
@@ -879,20 +960,30 @@ struct TokenDragPreview {
     display_name: String,
     position: gpui::Point<gpui::Pixels>,
     theme: Theme,
+    privacy_hide_inactive: bool,
 }
 
 impl TokenDragPreview {
-    fn new(display_name: String, position: gpui::Point<gpui::Pixels>, theme: Theme) -> Self {
+    fn new(
+        display_name: String,
+        position: gpui::Point<gpui::Pixels>,
+        theme: Theme,
+        privacy_hide_inactive: bool,
+    ) -> Self {
         Self {
             display_name,
             position,
             theme,
+            privacy_hide_inactive,
         }
     }
 }
 
 impl Render for TokenDragPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if self.privacy_hide_inactive && !window.is_window_active() {
+            return div();
+        }
         div()
             .pl(self.position.x - px(150.0))
             .pt(self.position.y - px(32.0))
@@ -1034,8 +1125,9 @@ fn auto_proton_sync_action(
     has_session: bool,
     service_ready: bool,
     sync_in_progress: bool,
+    auth_busy: bool,
 ) -> AutoProtonSyncAction {
-    if !has_session || !service_ready {
+    if !has_session || !service_ready || auth_busy {
         AutoProtonSyncAction::Skip
     } else if sync_in_progress {
         AutoProtonSyncAction::Queue
@@ -1212,6 +1304,7 @@ impl ReadyTab {
 struct RootView {
     runtime: Arc<Runtime>,
     service: UiService,
+    _instance_lock: Option<DatabaseInstanceLock>,
     proton: ProtonUiState,
     loaded_items: Vec<AuthenticatorItem>,
     state: AuthenticatorAppState,
@@ -1258,6 +1351,25 @@ impl RootView {
     fn new(
         runtime: Arc<Runtime>,
         service: UiService,
+        instance_lock: Option<DatabaseInstanceLock>,
+        system_appearance: WindowAppearance,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_session_service(
+            runtime,
+            service,
+            instance_lock,
+            ProtonSessionService::new(app_secret_store()),
+            system_appearance,
+            cx,
+        )
+    }
+
+    fn new_with_session_service(
+        runtime: Arc<Runtime>,
+        service: UiService,
+        instance_lock: Option<DatabaseInstanceLock>,
+        proton_session_service: ProtonSessionService<AppSecretStore>,
         system_appearance: WindowAppearance,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1330,24 +1442,76 @@ impl RootView {
         ] {
             input.update(cx, |input, cx| input.set_theme(initial_input_theme, cx));
         }
-        let proton_session_service = ProtonSessionService::new(app_secret_store());
-        let (proton_session_state, proton_auth_status, startup_notification) =
-            match runtime.block_on(async { proton_session_service.restore_saved_session() }) {
-                Ok(Some(session)) => {
-                    let username = session.username.clone();
-                    (
-                        ProtonSessionState::Authenticated(session),
-                        ProtonAuthStatus::Authenticated { username },
-                        String::new(),
-                    )
+        let proton_session_service = match service.as_ref() {
+            Ok(local_service) => proton_session_service.with_vault_id(local_service.vault_id()),
+            Err(_) => proton_session_service,
+        };
+        let (proton_session_state, proton_auth_status, startup_notification) = match service
+            .as_ref()
+        {
+            Err(_) => (
+                ProtonSessionState::SignedOut,
+                ProtonAuthStatus::SignedOut,
+                String::new(),
+            ),
+            Ok(local_service) => match runtime
+                .block_on(local_service.proton_signout_pending_vault_id())
+            {
+                Ok(Some(pending_vault_id)) => {
+                    match proton_session_service
+                        .with_vault_id(&pending_vault_id)
+                        .sign_out()
+                    {
+                        Ok(()) => {
+                            match runtime.block_on(local_service.clear_proton_signout_pending()) {
+                                Ok(()) => (
+                                    ProtonSessionState::SignedOut,
+                                    ProtonAuthStatus::SignedOut,
+                                    String::new(),
+                                ),
+                                Err(err) => {
+                                    tracing::warn!(%err, "failed to clear pending Proton sign-out flag");
+                                    let message = i18n.text_with_two_str(
+                                        "notification-proton-session-clear-failed",
+                                        "message",
+                                        &i18n.text("notification-local-data-reset"),
+                                        "error",
+                                        &compact_notification_error(&err.to_string(), &i18n),
+                                    );
+                                    (
+                                        ProtonSessionState::SignedOut,
+                                        ProtonAuthStatus::Error {
+                                            message: message.clone(),
+                                        },
+                                        message,
+                                    )
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                %err,
+                                "failed to clear pending Proton session after prior local storage wipe"
+                            );
+                            let message = i18n.text_with_two_str(
+                                "notification-proton-session-clear-failed",
+                                "message",
+                                &i18n.text("notification-local-data-reset"),
+                                "error",
+                                &compact_notification_error(&err.to_string(), &i18n),
+                            );
+                            (
+                                ProtonSessionState::SignedOut,
+                                ProtonAuthStatus::Error {
+                                    message: message.clone(),
+                                },
+                                message,
+                            )
+                        }
+                    }
                 }
-                Ok(None) => (
-                    ProtonSessionState::SignedOut,
-                    ProtonAuthStatus::SignedOut,
-                    String::new(),
-                ),
                 Err(err) => {
-                    tracing::warn!("Proton session restore failed: {err}");
+                    tracing::warn!(%err, "failed to read pending Proton sign-out state");
                     let message = i18n.text("notification-proton-session-restore-failed");
                     (
                         ProtonSessionState::SignedOut,
@@ -1357,10 +1521,41 @@ impl RootView {
                         message,
                     )
                 }
-            };
+                Ok(None) => {
+                    match runtime.block_on(async { proton_session_service.restore_saved_session() })
+                    {
+                        Ok(Some(session)) => {
+                            let username = session.username.clone();
+                            (
+                                ProtonSessionState::Authenticated(session),
+                                ProtonAuthStatus::Authenticated { username },
+                                String::new(),
+                            )
+                        }
+                        Ok(None) => (
+                            ProtonSessionState::SignedOut,
+                            ProtonAuthStatus::SignedOut,
+                            String::new(),
+                        ),
+                        Err(err) => {
+                            tracing::warn!("Proton session restore failed: {err}");
+                            let message = i18n.text("notification-proton-session-restore-failed");
+                            (
+                                ProtonSessionState::SignedOut,
+                                ProtonAuthStatus::Error {
+                                    message: message.clone(),
+                                },
+                                message,
+                            )
+                        }
+                    }
+                }
+            },
+        };
         let mut this = Self {
             runtime,
             service,
+            _instance_lock: instance_lock,
             proton: ProtonUiState {
                 session_service: proton_session_service,
                 session_state: proton_session_state,
@@ -3156,6 +3351,7 @@ fn tokens_page(
                     search_query: &props.state.search_query,
                     i18n: props.i18n,
                     drag_enabled,
+                    privacy_hide_inactive: props.settings.privacy_hide_inactive,
                     syncing: item_sync_indicator_enabled(
                         props.sync_enabled,
                         item.has_sync_metadata,
@@ -4135,6 +4331,7 @@ struct TokenCardProps<'a> {
     search_query: &'a str,
     i18n: &'a I18n,
     drag_enabled: bool,
+    privacy_hide_inactive: bool,
     syncing: bool,
 }
 
@@ -4220,11 +4417,14 @@ fn item_card(
                 .flex()
                 .items_start()
                 .gap_2()
-                .children(
-                    props
-                        .drag_enabled
-                        .then(|| token_drag_handle(theme, drag_info.clone(), drag_preview_theme)),
-                )
+                .children(props.drag_enabled.then(|| {
+                    token_drag_handle(
+                        theme,
+                        drag_info.clone(),
+                        drag_preview_theme,
+                        props.privacy_hide_inactive,
+                    )
+                }))
                 .child(otp_logo(theme, &item.issuer, props.syncing))
                 .child(
                     div()
@@ -4328,6 +4528,7 @@ fn token_drag_handle(
     theme: Theme,
     drag_info: TokenDragInfo,
     drag_preview_theme: Theme,
+    privacy_hide_inactive: bool,
 ) -> impl IntoElement {
     div()
         .id(SharedString::from(format!(
@@ -4350,7 +4551,12 @@ fn token_drag_handle(
         .on_click(|_, _, cx| cx.stop_propagation())
         .on_drag(drag_info, move |info, position, _, cx| {
             cx.new(|_| {
-                TokenDragPreview::new(info.display_name.clone(), position, drag_preview_theme)
+                TokenDragPreview::new(
+                    info.display_name.clone(),
+                    position,
+                    drag_preview_theme,
+                    privacy_hide_inactive,
+                )
             })
         })
         .child(lucide_icon(LucideIcon::GripVertical, 16.0))

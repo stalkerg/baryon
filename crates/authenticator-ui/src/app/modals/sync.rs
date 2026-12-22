@@ -166,10 +166,12 @@ fn proton_sync_panel(
                                     .flex()
                                     .justify_end()
                                     .gap_2()
-                                    .child(secondary_button(
-                                        i18n.text("sync-disable"),
-                                        cx.listener(RootView::sign_out_proton),
-                                    ))
+                                    .children((!props.sync_in_progress).then(|| {
+                                        secondary_button(
+                                            i18n.text("sync-disable"),
+                                            cx.listener(RootView::sign_out_proton),
+                                        )
+                                    }))
                                     .child(primary_button(
                                         i18n.text("sync-unlock-keys"),
                                         cx.listener(RootView::unlock_proton_keys),
@@ -205,10 +207,12 @@ fn proton_sync_panel(
                                     cx.listener(RootView::sync_proton_now),
                                 )
                             }))
-                            .child(secondary_button(
-                                i18n.text("sync-disable"),
-                                cx.listener(RootView::sign_out_proton),
-                            )),
+                            .children((!props.sync_in_progress).then(|| {
+                                secondary_button(
+                                    i18n.text("sync-disable"),
+                                    cx.listener(RootView::sign_out_proton),
+                                )
+                            })),
                     )
                     .into_any_element()
             }

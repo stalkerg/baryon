@@ -176,7 +176,8 @@ impl RootView {
                         .export_to_proton_json(protection.password())
                         .await
                         .map_err(ExportTaskError::Export)?;
-                    fs::write(path, json.as_bytes()).map_err(ExportTaskError::Write)
+                    authenticator_app::write_private_file_atomically(&path, json.as_bytes())
+                        .map_err(ExportTaskError::Write)
                 });
                 cx.spawn(async move |view: WeakEntity<RootView>, cx: &mut AsyncApp| {
                     let result = task

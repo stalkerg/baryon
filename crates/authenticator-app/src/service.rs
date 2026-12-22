@@ -4,7 +4,7 @@ use authenticator_domain::{
     AuthenticatorItem, GeneratedCode, ItemDraft, LocalEntryState, generate_codes,
 };
 use authenticator_import::{
-    ImportProvider, ImportSummary, automatic_backup_file_name, export_items,
+    ImportFailure, ImportProvider, ImportSummary, automatic_backup_file_name, export_items,
     export_items_with_password, import_items, plan_backup_pruning,
 };
 use authenticator_security::{
@@ -37,6 +37,8 @@ const BACKUP_PASSWORD_KEY: &str = "password";
 const LAST_BACKUP_EPOCH_KEY: &str = "lastBackupEpoch";
 const FAILED_UNLOCK_ATTEMPTS_KEY: &str = "failedUnlockAttempts";
 const BIOMETRIC_UNLOCK_KEY_ID_KEY: &str = "biometricUnlockKeyId";
+const VAULT_ID_KEY: &str = "vaultId";
+const PROTON_SIGNOUT_PENDING_KEY: &str = "protonSignoutPending";
 const BIOMETRIC_UNLOCK_SECRET_PREFIX: &str = "adapter::biometric::";
 const MAX_FAILED_UNLOCK_ATTEMPTS: u8 = 10;
 
@@ -210,6 +212,7 @@ where
 {
     repository: LibsqlItemRepository,
     secret_store: S,
+    vault_id: String,
     storage_key: Option<StorageKey>,
     startup_status: StartupStatus,
     password_verifier: PasswordVerifier,
@@ -226,6 +229,7 @@ where
         Self {
             repository: self.repository.clone(),
             secret_store: self.secret_store.clone(),
+            vault_id: self.vault_id.clone(),
             storage_key: self.storage_key.clone(),
             startup_status: self.startup_status.clone(),
             password_verifier: self.password_verifier.clone(),
@@ -260,9 +264,35 @@ where
         allow_fallback_creation: bool,
         password_kdf: PasswordKdf,
     ) -> Result<Self, AppError> {
+        let vault_id = match repository.get_setting(VAULT_ID_KEY).await? {
+            Some(existing) if !existing.is_empty() => existing,
+            _ => {
+                let existing_key_ref = match repository.get_storage_key_ref().await {
+                    Ok(key_ref) => Some(key_ref),
+                    Err(StorageError::StorageKeyRefNotFound) => None,
+                    Err(error) => return Err(error.into()),
+                };
+                let generated = Uuid::new_v4().to_string();
+                if let Some(key_ref) = existing_key_ref
+                    && let Err(error) =
+                        authenticator_sync::ProtonSessionStore::migrate_legacy_account_binding(
+                            &secret_store,
+                            &generated,
+                        )
+                    && key_ref.source != StorageKeySource::Fallback
+                {
+                    return Err(AppError::SecretStore(SecretStoreError::Keyring(format!(
+                        "failed to preserve legacy Proton account binding during vault upgrade: {error}"
+                    ))));
+                }
+                repository.put_setting(VAULT_ID_KEY, &generated).await?;
+                generated
+            }
+        };
         let mut service = Self {
             repository,
             secret_store,
+            vault_id,
             storage_key: None,
             startup_status: StartupStatus::Ready,
             password_verifier: PasswordVerifier::new(password_kdf),
@@ -273,6 +303,10 @@ where
         service.resolve_storage_key(allow_fallback_creation).await?;
         service.failed_unlock_attempts = service.load_failed_unlock_attempts().await?;
         Ok(service)
+    }
+
+    pub fn vault_id(&self) -> &str {
+        &self.vault_id
     }
 
     pub fn startup_status(&self) -> &StartupStatus {
@@ -510,6 +544,34 @@ where
         }
     }
 
+    pub async fn proton_signout_pending_vault_id(&self) -> Result<Option<String>, AppError> {
+        let Some(value) = self
+            .repository
+            .get_setting(PROTON_SIGNOUT_PENDING_KEY)
+            .await?
+        else {
+            return Ok(None);
+        };
+        if value.is_empty() {
+            Ok(None)
+        } else if value == "1" {
+            Ok(Some(self.vault_id.clone()))
+        } else {
+            Ok(Some(value))
+        }
+    }
+
+    pub async fn proton_signout_pending(&self) -> Result<bool, AppError> {
+        Ok(self.proton_signout_pending_vault_id().await?.is_some())
+    }
+
+    pub async fn clear_proton_signout_pending(&self) -> Result<(), AppError> {
+        self.repository
+            .delete_setting(PROTON_SIGNOUT_PENDING_KEY)
+            .await?;
+        Ok(())
+    }
+
     pub async fn reset_local_data(&mut self) -> Result<(), AppError> {
         let previous_key_ref = match self.repository.get_storage_key_ref().await {
             Ok(key_ref) => Some(key_ref),
@@ -520,8 +582,29 @@ where
             .repository
             .get_setting(BIOMETRIC_UNLOCK_KEY_ID_KEY)
             .await?;
+        let already_pending_vault_id = self.proton_signout_pending_vault_id().await?;
+        let require_proton_signout = already_pending_vault_id.is_some()
+            || matches!(self.startup_status, StartupStatus::Locked)
+            || previous_key_ref
+                .as_ref()
+                .is_some_and(|key_ref| key_ref.source == StorageKeySource::Password);
+        let next_vault_id = if require_proton_signout {
+            Uuid::new_v4().to_string()
+        } else {
+            self.vault_id.clone()
+        };
+        let pending_vault_id = if require_proton_signout {
+            Some(already_pending_vault_id.unwrap_or_else(|| self.vault_id.clone()))
+        } else {
+            None
+        };
+        let mut initial_settings: Vec<(&str, &str)> = vec![(VAULT_ID_KEY, next_vault_id.as_str())];
+        if let Some(pending) = pending_vault_id.as_deref() {
+            initial_settings.push((PROTON_SIGNOUT_PENDING_KEY, pending));
+        }
 
-        self.repository.reset_local_data().await?;
+        self.repository.reset_local_data(&initial_settings).await?;
+        self.vault_id = next_vault_id;
         self.storage_key = None;
         self.failed_unlock_attempts = 0;
         if let Err(error) = self.create_first_run_key(false).await {
@@ -684,8 +767,28 @@ where
         for item in &mut summary.imported {
             item.order = order;
             order += 1.0;
-            self.repository.upsert_item(item, key).await?;
         }
+        let inserted_flags = self
+            .repository
+            .insert_items_ignoring_conflicts(&summary.imported, key)
+            .await?;
+        let mut newly_imported = Vec::with_capacity(summary.imported.len());
+        for (item, inserted) in summary.imported.into_iter().zip(inserted_flags) {
+            if inserted {
+                newly_imported.push(item);
+            } else {
+                let context = if item.issuer.is_empty() {
+                    item.name
+                } else {
+                    format!("{} ({})", item.issuer, item.name)
+                };
+                summary.skipped.push(ImportFailure {
+                    context,
+                    message: "entry with the same id already exists".to_string(),
+                });
+            }
+        }
+        summary.imported = newly_imported;
         Ok(summary)
     }
 
@@ -869,7 +972,7 @@ where
             reject_symlink(&path)?;
         }
         let json = self.encrypted_backup_json(password).await?;
-        fs::write(&path, json.as_bytes())?;
+        write_private_file_atomically(&path, json.as_bytes())?;
 
         let paths = fs::read_dir(directory)?
             .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -1389,13 +1492,171 @@ async fn execute_remote_sync_plan(
 }
 
 fn validate_backup_directory(directory: &Path, home_dir: &Path) -> Result<PathBuf, AppError> {
+    let portal_doc_dir = xdg_documents_portal_dir();
+    validate_backup_directory_with_portal(directory, home_dir, portal_doc_dir.as_deref())
+}
+
+fn validate_backup_directory_with_portal(
+    directory: &Path,
+    home_dir: &Path,
+    portal_doc_dir: Option<&Path>,
+) -> Result<PathBuf, AppError> {
     reject_symlink(directory)?;
     let directory = directory.canonicalize()?;
     let home_dir = home_dir.canonicalize()?;
-    if !directory.starts_with(home_dir) {
+    let in_home = directory.starts_with(&home_dir);
+    let in_portal = portal_doc_dir
+        .and_then(|portal| portal.canonicalize().ok())
+        .is_some_and(|portal| directory.starts_with(portal));
+    if !in_home && !in_portal {
         return Err(AppError::BackupDirectoryOutsideHome);
     }
     Ok(directory)
+}
+
+fn xdg_documents_portal_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(|runtime_dir| PathBuf::from(runtime_dir).join("doc"))
+}
+
+pub fn write_private_file_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let portal_doc_dir = xdg_documents_portal_dir();
+    write_private_file_atomically_with_portal(path, contents, portal_doc_dir.as_deref())
+}
+
+fn write_private_file_atomically_with_portal(
+    path: &Path,
+    contents: &[u8],
+    portal_doc_dir: Option<&Path>,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("baryon");
+        let tmp_path = parent.join(format!(".{file_name}.tmp-{}", Uuid::new_v4()));
+        match open_private_new_file(&tmp_path) {
+            Ok(mut file) => {
+                let write_result = write_private_to_opened_file(&mut file, contents);
+                drop(file);
+                if let Err(error) = write_result {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(error);
+                }
+                if let Err(error) = fs::rename(&tmp_path, path) {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(error);
+                }
+                return Ok(());
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::PermissionDenied
+                        | std::io::ErrorKind::ReadOnlyFilesystem
+                        | std::io::ErrorKind::NotFound
+                ) && path_is_inside_portal_dir(path, portal_doc_dir) =>
+            {
+                // Documents Portal mounts may expose only the selected destination path and
+                // disallow creating sibling temp files in the parent directory.
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "destination path has no parent directory",
+        ));
+    }
+
+    let mut file = open_private_portal_file(path)?;
+    write_private_to_opened_file(&mut file, contents)
+}
+
+fn path_is_inside_portal_dir(path: &Path, portal_doc_dir: Option<&Path>) -> bool {
+    let Some(portal_root) = portal_doc_dir.and_then(|dir| dir.canonicalize().ok()) else {
+        return false;
+    };
+    let Some(parent) = path.parent().and_then(|dir| dir.canonicalize().ok()) else {
+        return false;
+    };
+    parent.starts_with(portal_root)
+}
+
+fn open_private_new_file(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+fn open_private_portal_file(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
+fn write_private_to_opened_file(file: &mut fs::File, contents: &[u8]) -> std::io::Result<()> {
+    write_private_to_opened_file_with_chmod(file, contents, set_private_file_mode)
+}
+
+#[cfg(unix)]
+fn set_private_file_mode(file: &fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn set_private_file_mode(_file: &fs::File) -> std::io::Result<()> {
+    Ok(())
+}
+
+fn write_private_to_opened_file_with_chmod(
+    file: &mut fs::File,
+    contents: &[u8],
+    chmod_private: impl FnOnce(&fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing to write secrets to a non-regular file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(err) = chmod_private(file)
+            && metadata.permissions().mode() & 0o077 != 0
+        {
+            return Err(err);
+        }
+        let updated = file.metadata()?;
+        if updated.permissions().mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing to write secrets to a file with group or world permissions",
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        chmod_private(file)?;
+    }
+
+    file.set_len(0)?;
+    file.write_all(contents)?;
+    file.sync_all()
 }
 
 fn visible_items(items: Vec<AuthenticatorItem>) -> Vec<AuthenticatorItem> {
@@ -2865,6 +3126,243 @@ mod tests {
 
         assert!(error.requires_proton_key_unlock());
         assert!(!error.requires_proton_reauthentication());
+    }
+
+    #[tokio::test]
+    async fn locked_reset_marks_proton_signout_pending_until_cleared() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let mut service = LocalAuthenticatorService::open(repo.clone(), store.clone(), false)
+            .await
+            .unwrap();
+        service.add_item(new_item("alice")).await.unwrap();
+        service.enable_password_lock("secret-pass").await.unwrap();
+
+        let mut locked = LocalAuthenticatorService::open(repo.clone(), store.clone(), false)
+            .await
+            .unwrap();
+        assert_eq!(locked.startup_status(), &StartupStatus::Locked);
+
+        locked.reset_local_data().await.unwrap();
+        assert!(locked.proton_signout_pending().await.unwrap());
+
+        // A second reset before Proton sign-out completes must preserve the pending flag even
+        // though the replacement vault is no longer password-locked.
+        locked.reset_local_data().await.unwrap();
+        assert!(locked.proton_signout_pending().await.unwrap());
+
+        let reopened = LocalAuthenticatorService::open(repo, store, false)
+            .await
+            .unwrap();
+        assert!(reopened.proton_signout_pending().await.unwrap());
+
+        reopened.clear_proton_signout_pending().await.unwrap();
+        assert!(!reopened.proton_signout_pending().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn import_from_bytes_skips_existing_ids_without_overwriting_sync_metadata() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let service = LocalAuthenticatorService::open(repo, MemorySecretStore::default(), false)
+            .await
+            .unwrap();
+        let mut existing = service
+            .add_item(new_item("existing@example.com"))
+            .await
+            .unwrap();
+        existing.sync_metadata = Some(authenticator_domain::ItemSyncMetadata {
+            entry_id: "remote-id-1".to_string(),
+            revision: 7,
+            key_id: "remote-key-1".to_string(),
+            state: LocalEntryState::Synced,
+            modify_time: 1_700_000_000,
+            local_modify_time: None,
+        });
+        let key = service.storage_key().unwrap().clone();
+        service
+            .repository
+            .upsert_item(&existing, &key)
+            .await
+            .unwrap();
+
+        let exported = service.export_to_proton_json(None).await.unwrap();
+        let summary = service
+            .import_from_bytes(
+                ImportProvider::ProtonAuthenticatorJson,
+                exported.as_bytes(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(summary.imported.is_empty());
+        assert_eq!(summary.skipped.len(), 1);
+        assert!(summary.skipped[0].message.contains("already exists"));
+
+        let stored = service
+            .repository
+            .get_item(&existing.id, &key)
+            .await
+            .unwrap();
+        assert_eq!(stored.sync_metadata, existing.sync_metadata);
+    }
+
+    #[test]
+    fn validate_backup_directory_allows_portal_doc_tree_and_rejects_outside_dirs() {
+        let root = std::env::temp_dir().join(format!("baryon-portal-test-{}", Uuid::new_v4()));
+        let home_dir = root.join("home");
+        let portal_doc_dir = root.join("runtime/doc");
+        let portal_grant = portal_doc_dir.join("abcd1234/Backups");
+        let outside_dir = root.join("outside");
+        fs::create_dir_all(&home_dir).unwrap();
+        fs::create_dir_all(&portal_grant).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+
+        let allowed =
+            validate_backup_directory_with_portal(&portal_grant, &home_dir, Some(&portal_doc_dir))
+                .expect("Flatpak Documents Portal path should be accepted");
+        assert_eq!(allowed, portal_grant.canonicalize().unwrap());
+
+        let rejected =
+            validate_backup_directory_with_portal(&outside_dir, &home_dir, Some(&portal_doc_dir));
+        assert!(matches!(
+            rejected,
+            Err(AppError::BackupDirectoryOutsideHome)
+        ));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_private_file_atomically_sets_owner_only_permissions_and_replaces_existing_file() {
+        let root = std::env::temp_dir().join(format!("baryon-private-file-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("export.json");
+
+        write_private_file_atomically(&target, b"first-secret").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"first-secret");
+
+        write_private_file_atomically(&target, b"second-secret").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"second-secret");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_file_fallback_is_portal_only_and_fails_closed_without_truncating() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = std::env::temp_dir().join(format!("baryon-portal-fallback-{}", Uuid::new_v4()));
+        let portal_root = root.join("runtime/doc");
+        let portal_grant = portal_root.join("abcd1234");
+        let outside_dir = root.join("outside");
+        fs::create_dir_all(&portal_grant).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+
+        let outside_target = outside_dir.join("export.json");
+        fs::write(&outside_target, b"original-outside").unwrap();
+        fs::set_permissions(&outside_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let outside_err = write_private_file_atomically_with_portal(
+            &outside_target,
+            b"secret-outside",
+            Some(&portal_root),
+        );
+        fs::set_permissions(&outside_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            outside_err.is_err(),
+            "non-portal read-only parent must reject instead of falling back"
+        );
+        assert_eq!(fs::read(&outside_target).unwrap(), b"original-outside");
+
+        let portal_target = portal_grant.join("export.json");
+        fs::write(&portal_target, b"initial").unwrap();
+        fs::set_permissions(&portal_target, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&portal_grant, fs::Permissions::from_mode(0o500)).unwrap();
+        write_private_file_atomically_with_portal(
+            &portal_target,
+            b"portal-secret",
+            Some(&portal_root),
+        )
+        .expect("portal fallback should tighten permissions and write");
+        fs::set_permissions(&portal_grant, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(fs::read(&portal_target).unwrap(), b"portal-secret");
+        assert_eq!(
+            fs::metadata(&portal_target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let symlink_target_real = root.join("real-target.txt");
+        fs::write(&symlink_target_real, b"untouched").unwrap();
+        let portal_link = portal_grant.join("link.json");
+        symlink(&symlink_target_real, &portal_link).unwrap();
+        fs::set_permissions(&portal_grant, fs::Permissions::from_mode(0o500)).unwrap();
+        let link_err = write_private_file_atomically_with_portal(
+            &portal_link,
+            b"should-not-write",
+            Some(&portal_root),
+        );
+        fs::set_permissions(&portal_grant, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(link_err.is_err(), "portal fallback must reject symlinks");
+        assert_eq!(fs::read(&symlink_target_real).unwrap(), b"untouched");
+
+        let broad_target = root.join("broad.json");
+        fs::write(&broad_target, b"keep-me").unwrap();
+        fs::set_permissions(&broad_target, fs::Permissions::from_mode(0o644)).unwrap();
+        let mut opened = open_private_portal_file(&broad_target).unwrap();
+        let chmod_err = write_private_to_opened_file_with_chmod(&mut opened, b"secret", |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "chmod unsupported",
+            ))
+        });
+        assert!(
+            chmod_err.is_err(),
+            "broadly readable destination must fail closed if chmod fails"
+        );
+        assert_eq!(
+            fs::read(&broad_target).unwrap(),
+            b"keep-me",
+            "destination must remain untouched when permission tightening fails"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn existing_vault_upgrade_preserves_legacy_account_binding_without_restoring_session() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let store = MemorySecretStore::default();
+        let service = LocalAuthenticatorService::open(repo.clone(), store.clone(), false)
+            .await
+            .unwrap();
+        // Simulate a pre-vaultId database that already has a storage_key_ref and legacy account
+        // binding in Secret Service, but no `vaultId` setting yet.
+        repo.delete_setting(VAULT_ID_KEY).await.unwrap();
+        let legacy_session_service = authenticator_sync::ProtonSessionService::new(store.clone());
+        legacy_session_service
+            .store()
+            .save_account_binding("legacy-user-42")
+            .unwrap();
+
+        let upgraded = LocalAuthenticatorService::open(repo, store.clone(), false)
+            .await
+            .unwrap();
+        assert_ne!(upgraded.vault_id(), service.vault_id());
+
+        let scoped =
+            authenticator_sync::ProtonSessionService::for_vault(store, upgraded.vault_id());
+        assert_eq!(
+            scoped.store().load_account_binding().unwrap().as_deref(),
+            Some("legacy-user-42")
+        );
+        assert!(scoped.restore_saved_session().unwrap().is_none());
     }
 
     #[derive(Clone, Copy, Debug)]

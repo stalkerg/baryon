@@ -230,19 +230,33 @@ impl LibsqlItemRepository {
         new_key_ref: &StorageKeyRef,
         backup_state_update: Option<(&str, &str)>,
     ) -> Result<(), StorageError> {
-        let rows = self.read_encrypted_item_rows(None).await?;
-        let mut decrypted = Vec::with_capacity(rows.len());
-        for row in rows {
+        let tx = self
+            .conn
+            .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+            .await?;
+        let mut rows = tx
+            .query(
+                "SELECT id, issuer, name, order_index, encrypted_data FROM items ORDER BY order_index ASC, issuer ASC, name ASC",
+                (),
+            )
+            .await?;
+        let mut decrypted = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let id: String = row.get(0)?;
+            let issuer: String = row.get(1)?;
+            let name: String = row.get(2)?;
+            let order: f64 = row.get(3)?;
+            let encrypted_data: Vec<u8> = row.get(4)?;
             decrypted.push((
-                row.id,
-                row.issuer,
-                row.name,
-                row.order,
-                decrypt_item(&row.encrypted_data, old_key)?,
+                id,
+                issuer,
+                name,
+                order,
+                decrypt_item(&encrypted_data, old_key)?,
             ));
         }
+        drop(rows);
 
-        let tx = self.conn.transaction().await?;
         tx.execute("DELETE FROM items", ()).await?;
         tx.execute("DELETE FROM storage_key_ref", ()).await?;
         tx.execute(
@@ -348,6 +362,36 @@ impl LibsqlItemRepository {
         Ok(())
     }
 
+    pub async fn insert_items_ignoring_conflicts(
+        &self,
+        items: &[AuthenticatorItem],
+        key: &StorageKey,
+    ) -> Result<Vec<bool>, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+            .await?;
+        let mut inserted = Vec::with_capacity(items.len());
+        for item in items {
+            let encrypted = encrypt_item(item, key)?;
+            let rows = tx
+                .execute(
+                    "INSERT OR IGNORE INTO items (id, issuer, name, order_index, encrypted_data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        item.id.clone(),
+                        item.issuer.clone(),
+                        item.name.clone(),
+                        item.order,
+                        encrypted
+                    ],
+                )
+                .await?;
+            inserted.push(rows > 0);
+        }
+        tx.commit().await?;
+        Ok(inserted)
+    }
+
     pub async fn list_items(
         &self,
         key: &StorageKey,
@@ -424,14 +468,27 @@ impl LibsqlItemRepository {
         Ok(row.get(0)?)
     }
 
-    pub async fn reset_local_data(&self) -> Result<(), StorageError> {
-        let tx = self.conn.transaction().await?;
+    pub async fn reset_local_data(
+        &self,
+        initial_settings: &[(&str, &str)],
+    ) -> Result<(), StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+            .await?;
         tx.execute("DELETE FROM items", ()).await?;
         tx.execute("DELETE FROM remote_keys", ()).await?;
         tx.execute("DELETE FROM storage_key_ref", ()).await?;
         tx.execute("DELETE FROM settings", ()).await?;
         tx.execute("DELETE FROM backup_state", ()).await?;
         tx.execute("DELETE FROM pending_order_state", ()).await?;
+        for (key, value) in initial_settings {
+            tx.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                params![(*key).to_string(), (*value).to_string()],
+            )
+            .await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -639,13 +696,48 @@ mod tests {
             .await
             .unwrap();
 
-        repo.reset_local_data().await.unwrap();
+        repo.reset_local_data(&[("protonSignoutPending", "1")])
+            .await
+            .unwrap();
 
         assert!(repo.list_items(&key).await.unwrap().is_empty());
         assert!(matches!(
             repo.get_storage_key_ref().await,
             Err(StorageError::StorageKeyRefNotFound)
         ));
+        assert_eq!(
+            repo.get_setting("protonSignoutPending")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+    }
+
+    #[tokio::test]
+    async fn insert_items_ignoring_conflicts_preserves_existing_items() {
+        let repo = LibsqlItemRepository::open_in_memory().await.unwrap();
+        let key = StorageKey::generate();
+        let original = new_test_item(1.0);
+        repo.upsert_item(&original, &key).await.unwrap();
+
+        let mut conflicting = original.clone();
+        conflicting.name = "older-backup-copy".to_string();
+        let fresh = new_test_item(2.0);
+
+        let inserted = repo
+            .insert_items_ignoring_conflicts(&[conflicting, fresh.clone()], &key)
+            .await
+            .unwrap();
+        assert_eq!(inserted, vec![false, true]);
+        assert_eq!(
+            repo.get_item(&original.id, &key).await.unwrap().name,
+            original.name
+        );
+        assert_eq!(
+            repo.get_item(&fresh.id, &key).await.unwrap().name,
+            fresh.name
+        );
     }
 
     #[tokio::test]

@@ -120,6 +120,7 @@ impl RootView {
             self.proton.has_session(),
             self.local_service_ready(),
             self.proton.sync_in_progress,
+            matches!(self.proton.auth_status, ProtonAuthStatus::Busy { .. }),
         ) {
             AutoProtonSyncAction::Skip => return,
             AutoProtonSyncAction::Queue => {
@@ -214,8 +215,46 @@ impl RootView {
         self.submit_proton_sign_in(window, cx);
     }
 
+    pub(super) fn ensure_pending_proton_signout_resolved(&mut self) -> Result<(), String> {
+        let service = match self.service.as_ref() {
+            Ok(service) => service,
+            Err(error) => return Err(error.clone()),
+        };
+        let Some(pending_vault_id) = self
+            .runtime
+            .block_on(service.proton_signout_pending_vault_id())
+            .map_err(|err| err.to_string())?
+        else {
+            return Ok(());
+        };
+        self.proton
+            .session_service
+            .with_vault_id(&pending_vault_id)
+            .sign_out()
+            .map_err(|err| err.to_string())?;
+        self.runtime
+            .block_on(service.clear_proton_signout_pending())
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
     pub(super) fn submit_proton_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.reject_if_storage_task_in_progress(cx) {
+            return;
+        }
+        if let Err(err) = self.ensure_pending_proton_signout_resolved() {
+            let message = self.i18n.text_with_two_str(
+                "notification-proton-session-clear-failed",
+                "message",
+                &self.i18n.text("notification-local-data-reset"),
+                "error",
+                &compact_notification_error(&err, &self.i18n),
+            );
+            self.proton.auth_status = ProtonAuthStatus::Error {
+                message: message.clone(),
+            };
+            self.state.notification = Some(message);
+            cx.notify();
             return;
         }
         let username = self.proton.username.read(cx).text().trim().to_string();
@@ -539,6 +578,13 @@ impl RootView {
         if self.reject_if_storage_task_in_progress(cx) {
             return;
         }
+        if self.proton.sync_in_progress
+            || matches!(self.proton.auth_status, ProtonAuthStatus::Busy { .. })
+        {
+            self.state.notification = Some(self.i18n.text("notification-device-sync-busy"));
+            cx.notify();
+            return;
+        }
         let service = match self.service.clone() {
             Ok(service) if service.is_ready() => service,
             Ok(_) => {
@@ -633,6 +679,7 @@ impl RootView {
             self.proton.has_session(),
             self.local_service_ready(),
             self.proton.sync_in_progress,
+            matches!(self.proton.auth_status, ProtonAuthStatus::Busy { .. }),
         ) {
             AutoProtonSyncAction::Skip => {
                 tracing::debug!(
@@ -664,6 +711,9 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         if self.reject_if_storage_task_in_progress(cx) {
+            return;
+        }
+        if matches!(self.proton.auth_status, ProtonAuthStatus::Busy { .. }) {
             return;
         }
         if self.proton.sync_in_progress {

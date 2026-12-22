@@ -102,8 +102,10 @@ Proton Sync.
 
 ## Security model
 
-- Authenticator entries are encrypted before being stored in the local libSQL database.
-- Linux Secret Service is used for storage keys when available.
+- Entry secrets and notes are encrypted before being stored in the local libSQL database; `issuer`
+  and `name` labels remain searchable in cleartext in the local database.
+- Linux Secret Service is used for storage keys when available; if Secret Service is unavailable,
+  Baryon asks for explicit consent before storing a local fallback key in the database.
 - Proton session credentials are stored only through Secret Service/keyring; there is no plaintext
   session fallback.
 - Proton passwords are used only for native login or key unlock and are not persisted. Derived
