@@ -48,6 +48,7 @@ modules:
           - target
           - .flatpak-builder
           - build-dir
+          - repo
       - type: file
         path: app.baryon.Baryon.desktop
       - type: file

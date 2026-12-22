@@ -7,6 +7,6 @@ Exec=baryon
 Icon=app.baryon.Baryon
 Terminal=false
 Categories=Utility;Security;
-Keywords=Baryon;Proton;Authenticator;TOTP;2FA;Security;
+Keywords=Proton;Authenticator;TOTP;2FA;Security;
 StartupNotify=true
 StartupWMClass=app.baryon.Baryon

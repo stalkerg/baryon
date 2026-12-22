@@ -85,6 +85,23 @@ cargo test --workspace --locked
 
 See [`docs/RUNNING.md`](docs/RUNNING.md) for detailed local, test, and Flatpak instructions.
 
+## Installation (Flatpak)
+
+Download `baryon-v0.1.0-x86_64.flatpak` (and `SHA256SUMS.txt`) from
+[GitHub Releases](https://github.com/stalkerg/baryon/releases), verify the checksum, and install:
+
+```sh
+sha256sum -c SHA256SUMS.txt
+flatpak install --user ./baryon-v0.1.0-x86_64.flatpak
+flatpak run app.baryon.Baryon
+```
+
+Make sure the Flathub remote is configured so Flatpak can fetch the `org.freedesktop.Platform//25.08` runtime if it is not already installed:
+
+```sh
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+```
+
 ## Flatpak development build
 
 ```sh

@@ -1,0 +1,104 @@
+name: Flatpak
+
+on:
+  push:
+    branches: [master]
+    tags:
+      - "v*"
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: flatpak-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+jobs:
+  flatpak:
+    name: Build Flatpak (x86_64)
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine bundle filename
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "bundle=baryon-${GITHUB_REF_NAME}-x86_64.flatpak" >> "$GITHUB_OUTPUT"
+            echo "branch=stable" >> "$GITHUB_OUTPUT"
+          else
+            echo "bundle=baryon-x86_64.flatpak" >> "$GITHUB_OUTPUT"
+            echo "branch=master" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Flatpak bundle
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: packaging/flatpak/app.baryon.Baryon.yml
+          bundle: ${{ steps.meta.outputs.bundle }}
+          branch: ${{ steps.meta.outputs.branch }}
+          build-dir: build-dir
+          cache: true
+          upload-artifact: false
+
+      - name: Smoke-check built Flatpak files and checksum
+        run: |
+          test -x build-dir/files/bin/baryon
+          test -f build-dir/files/share/applications/app.baryon.Baryon.desktop
+          test -f build-dir/files/share/metainfo/app.baryon.Baryon.metainfo.xml
+          test -f build-dir/files/share/icons/hicolor/scalable/apps/app.baryon.Baryon.svg
+          test -f "${{ steps.meta.outputs.bundle }}"
+          sha256sum "${{ steps.meta.outputs.bundle }}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload Flatpak bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: baryon-flatpak-x86_64
+          path: |
+            ${{ steps.meta.outputs.bundle }}
+            SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: flatpak
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Flatpak artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: baryon-flatpak-x86_64
+          path: release-assets
+
+      - name: Verify checksum
+        working-directory: release-assets
+        run: |
+          ls -la
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          BUNDLE="release-assets/baryon-${TAG}-x86_64.flatpak"
+          CHECKSUMS="release-assets/SHA256SUMS.txt"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$BUNDLE" "$CHECKSUMS" --clobber
+          else
+            gh release create "$TAG" "$BUNDLE" "$CHECKSUMS" \
+              --title "Baryon ${TAG}" \
+              --generate-notes
+          fi

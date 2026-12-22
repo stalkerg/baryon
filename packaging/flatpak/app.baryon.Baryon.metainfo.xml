@@ -26,6 +26,16 @@
     <binary>baryon</binary>
   </provides>
   <releases>
-    <release version="0.1.0" date="2026-06-02" />
+    <release version="0.1.0" date="2026-12-22">
+      <description>
+        <p>Initial public release of Baryon.</p>
+        <ul>
+          <li>Native Rust and GPUI interface with light/dark themes, search, keyboard shortcuts, and drag-and-drop reordering.</li>
+          <li>Local encrypted libSQL vault with Linux Secret Service storage keys, optional password app lock, and fingerprint unlock.</li>
+          <li>TOTP and Steam code generation, QR/URI/camera import, encrypted and plaintext exports, and automatic encrypted backups.</li>
+          <li>Native Proton Authenticator sync with SRP sign-in, 2FA, key unlock, token refresh, and per-vault session isolation.</li>
+        </ul>
+      </description>
+    </release>
   </releases>
 </component>
